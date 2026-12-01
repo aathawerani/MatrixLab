@@ -1,0 +1,57 @@
+---
+# Single-node environments only: GitLab is on this host, so its administrator token
+# (created by the gitlab role, app_settings.gitlab.bootstrap.admin_token) can be used
+# to create the runner. No token is shown or logged.
+- name: Check whether a runner is already registered
+  ansible.builtin.command: grep -c '^\[\[runners\]\]' {{ matrix_gitlab_runner_config }}
+  register: matrix_gitlab_runner_registered
+  changed_when: false
+  failed_when: matrix_gitlab_runner_registered.rc not in [0, 1]
+
+- name: Create and register the runner
+  when: matrix_gitlab_runner_registered.stdout | trim == '0'
+  block:
+    - name: Read the automation administrator token
+      ansible.builtin.slurp:
+        src: "{{ matrix_gitlab_runner_admin_token_file }}"
+      register: matrix_gitlab_runner_admin_token
+      no_log: true
+
+    - name: Create an instance runner in GitLab
+      ansible.builtin.uri:
+        url: "{{ matrix_settings.gitlab_runner.url }}/api/v4/user/runners"
+        method: POST
+        headers:
+          PRIVATE-TOKEN: "{{ matrix_gitlab_runner_admin_token.content | b64decode | trim }}"
+        body_format: json
+        body:
+          runner_type: instance_type
+          description: "{{ matrix_settings.gitlab_runner.registration.name }}"
+          tag_list: "{{ matrix_settings.gitlab_runner.registration.tags | default(['docker']) | join(',') }}"
+          run_untagged: "{{ matrix_settings.gitlab_runner.registration.run_untagged | default(true) }}"
+        validate_certs: true
+        status_code: 201
+      register: matrix_gitlab_runner_created
+      no_log: true
+
+    - name: Register this host with the new runner's token
+      ansible.builtin.command: >-
+        gitlab-runner register --non-interactive
+        --url {{ matrix_settings.gitlab_runner.url }}
+        --tls-ca-file {{ matrix_gitlab_runner_ca_dir }}/{{ matrix_settings.gitlab_runner.hostname }}.crt
+        --name {{ matrix_settings.gitlab_runner.registration.name }}
+        --executor {{ matrix_settings.gitlab_runner.registration.executor }}
+        --docker-image {{ matrix_settings.gitlab_runner.registration.default_image }}
+        --docker-cpus {{ matrix_settings.gitlab_runner.registration.docker_cpus }}
+        --docker-memory {{ matrix_settings.gitlab_runner.registration.docker_memory }}
+        --docker-extra-hosts {{ matrix_settings.gitlab_runner.hostname }}:{{ matrix_gitlab_runner_gitlab_address | trim }}
+      environment:
+        CI_SERVER_TOKEN: "{{ matrix_gitlab_runner_created.json.token }}"
+      changed_when: true
+      no_log: true
+
+    - name: Set the number of concurrent jobs
+      ansible.builtin.lineinfile:
+        path: "{{ matrix_gitlab_runner_config }}"
+        regexp: '^concurrent = '
+        line: "concurrent = {{ matrix_settings.gitlab_runner.registration.concurrent | default(1) }}"

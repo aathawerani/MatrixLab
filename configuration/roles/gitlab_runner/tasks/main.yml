@@ -137,5 +137,12 @@
     mode: "0750"
   when: matrix_settings.gitlab_runner.registration is defined
 
-# Deliberately do not run `gitlab-runner register`: registration requires a
+- name: Register the runner automatically when GitLab is on this node
+  ansible.builtin.include_tasks: auto_register.yml
+  when:
+    - matrix_settings.gitlab_runner.registration is defined
+    - matrix_settings.gitlab_runner.registration.automatic | default(false) | bool
+    - matrix_endpoints.gitlab.https.same_node | default(false)
+
+# Otherwise deliberately do not run `gitlab-runner register`: registration requires a
 # one-time token and explicit operator authorization. Existing config.toml is preserved.

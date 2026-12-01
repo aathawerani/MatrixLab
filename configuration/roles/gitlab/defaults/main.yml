@@ -18,3 +18,14 @@ matrix_gitlab_ca_script: "{{ playbook_dir }}/../../scripts/private-ca/issue-gitl
 matrix_gitlab_local_ca_certificate: /etc/gitlab/trusted-certs/matrix-dev-private-ca.crt
 # Set to false only to debug a failing reconfigure; output may include configuration values.
 matrix_gitlab_no_log: true
+
+# Bootstrap (app_settings.gitlab.bootstrap), intended for disposable environments:
+#   root_password: true  a random initial root password is generated before the first
+#                        install and kept in matrix_gitlab_root_password_file
+#   admin_token: true    an administrator API token for gitlab/configure.py is created
+#                        and kept in matrix_gitlab_admin_token_file
+# Both files are readable by root only. Delete the token file and re-run to rotate it.
+matrix_gitlab_bootstrap: "{{ matrix_settings.gitlab.bootstrap | default({}) }}"
+matrix_gitlab_root_password_file: /etc/gitlab/matrix-root-password
+matrix_gitlab_admin_token_file: /etc/gitlab/matrix-admin-token
+matrix_gitlab_admin_token_days: 90

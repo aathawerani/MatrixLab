@@ -1,0 +1,138 @@
+# GitLab operating policy as configuration: a fictional company, "acme".
+# Copy this file, change it to describe your company, and keep your copy private
+# (for example in the admin/platform-config project). Then:
+#
+#   sudo bash gitlab/opentofu/run.sh plan  <your file>
+#   sudo bash gitlab/opentofu/run.sh apply <your file>
+#
+# See documentation/gitlab-operating-policy.md for the rules this implements.
+
+gitlab:
+  url: https://gitlab.matrixlab.internal
+  ca_file: /etc/gitlab/trusted-certs/matrix-dev-private-ca.crt
+  # Administrator token with the "api" scope, readable by root only.
+  # The GITLAB_TOKEN environment variable takes precedence.
+  token_file: /etc/gitlab/matrix-admin-token
+
+instance:
+  signup_enabled: false
+  restrict_public_visibility: true
+  users_can_create_projects: false
+  users_can_create_groups: false
+  # Set to true for any real environment. False here so that lab users can sign in
+  # without enrolling a device.
+  require_two_factor: false
+  two_factor_grace_hours: 48
+
+# Top-level group names.
+groups:
+  teams: teams
+  products: products
+  customers: customers
+  sandbox: dev
+  admin: admin
+
+# People are managed here and nowhere else. Members are GitLab usernames.
+teams:
+  developers:       {members: [dana, devi]}
+  leads:            {members: [lee]}
+  architects:       {members: [ari]}
+  security:         {members: [sam]}
+  release-managers: {members: [rita]}
+  agents:           {members: [agent-coder]}
+
+# Which team gets which role in which area. On GitLab Free, protected branches
+# distinguish only Developer and Maintainer, so "who may merge" means Maintainer.
+access:
+  products:
+    developers: developer
+    leads: maintainer
+    architects: developer
+    security: developer
+    release-managers: maintainer
+    agents: developer
+  customers:
+    leads: maintainer
+    architects: developer
+    security: developer
+    release-managers: maintainer
+  sandbox:
+    developers: developer
+    leads: maintainer
+    agents: developer
+
+# One repository per product.
+products:
+  payments: {supported_releases: ["2.3"]}
+  wallet:   {supported_releases: ["1.8"]}
+
+# The customer inventory: which customer runs which release of which product.
+# States: active (in production), upgrading (being prepared), retired (locked, kept).
+# A customer that is not isolated is open to customer_default_team; an isolated
+# customer gets its own team, teams/<customer>, and only its members can see it.
+customer_default_team: developers
+customers:
+  bank-a:
+    products:
+      payments: {"2.3": active}
+      wallet:   {"1.8": active}
+  bank-b:
+    isolated: true
+    members: [devi]
+    products:
+      payments: {"2.3": active}
+
+branches:
+  customer_branch_prefix: customer/
+  # push/merge: none, developer or maintainer. Force-push is always disabled.
+  product:
+    - {pattern: main,        push: none, merge: maintainer}
+    - {pattern: "release/*", push: none, merge: maintainer}
+  customer:
+    - {pattern: main,          push: none, merge: maintainer}
+    - {pattern: "release/*",   push: none, merge: none}
+    - {pattern: "customer/*",  push: none, merge: maintainer}
+  tags:
+    - {pattern: "v*", create: maintainer}
+
+merge:
+  method: ff                    # what was tested is what merges
+  pipelines_must_succeed: true
+  threads_must_resolve: true
+  delete_source_branch: true
+
+labels:
+  - {name: "type::feature",          color: "#1f75cb"}
+  - {name: "type::fix",              color: "#dd2b0e"}
+  - {name: "type::hotfix",           color: "#ae1800"}
+  - {name: "type::tech-debt",        color: "#6e49cb"}
+  - {name: "type::customer-change",  color: "#108548"}
+  - {name: "risk::low",              color: "#108548"}
+  - {name: "risk::medium",           color: "#ab6100"}
+  - {name: "risk::high",             color: "#dd2b0e"}
+  - {name: "db::none",               color: "#737278"}
+  - {name: "db::additive",           color: "#108548"}
+  - {name: "db::transformational",   color: "#ab6100"}
+  - {name: "db::destructive",        color: "#dd2b0e"}
+  - {name: "signal::defect",             color: "#dd2b0e"}
+  - {name: "signal::gap",                color: "#ab6100"}
+  - {name: "signal::wrong-rule",         color: "#6e49cb"}
+  - {name: "signal::hidden-dependency",  color: "#1f75cb"}
+  - {name: "scope::product",         color: "#1f75cb"}
+  - {name: "scope::customer-only",   color: "#108548"}
+  - {name: "backport::needed",         color: "#dd2b0e"}
+  - {name: "backport::done",           color: "#108548"}
+  - {name: "backport::not-applicable", color: "#737278"}
+  - {name: "ai::assisted",           color: "#6e49cb"}
+  - {name: "ai::none",               color: "#737278"}
+
+# Optional. Accounts the tool creates if they are missing (random password; set a real
+# one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
+users:
+  - {username: dana,        name: Dana Developer,   email: dana@acme.example}
+  - {username: devi,        name: Devi Developer,   email: devi@acme.example}
+  - {username: lee,         name: Lee Lead,         email: lee@acme.example}
+  - {username: ari,         name: Ari Architect,    email: ari@acme.example}
+  - {username: sam,         name: Sam Security,     email: sam@acme.example}
+  - {username: rita,        name: Rita Release,     email: rita@acme.example}
+  - {username: agent-coder, name: Coding Agent,     email: agent-coder@acme.example}

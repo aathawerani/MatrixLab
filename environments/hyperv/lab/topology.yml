@@ -26,6 +26,11 @@ app_settings:
     external_url: https://gitlab.matrixlab.internal
     listen_private: true
     database: bundled
+    # Disposable environment: generate the root password and an administrator API
+    # token on the VM (root-only files) instead of asking an operator for them.
+    bootstrap:
+      root_password: true
+      admin_token: true
     tuning:
       puma_workers: 2
       sidekiq_concurrency: 10
@@ -49,3 +54,7 @@ app_settings:
       docker_cpus: "1"
       docker_memory: 1g
       concurrent: 1
+      # GitLab is on the same VM, so the build creates and registers the runner itself.
+      automatic: true
+      tags: [docker]
+      run_untagged: true

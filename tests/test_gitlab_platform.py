@@ -1,0 +1,453 @@
+"""Tests for gitlab/configure.py against an in-memory stand-in for the GitLab API."""
+import copy
+import importlib.util
+import io
+import tempfile
+import unittest
+import urllib.parse
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("gitlab_configure", REPO / "gitlab" / "configure.py")
+P = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(P)
+
+EXAMPLE = REPO / "gitlab" / "platform.example.yml"
+
+
+class FakeGitLab:
+    """Implements just the endpoints platform.py uses, with GitLab's field names."""
+
+    def __init__(self):
+        self.settings = {"signup_enabled": True, "restricted_visibility_levels": [],
+                         "default_projects_limit": 100000, "can_create_group": True,
+                         "require_two_factor_authentication": False, "two_factor_grace_period": 48}
+        self.users, self.groups, self.projects = {}, {}, {}
+        self.members, self.labels = {}, {}
+        self.pbranches, self.ptags, self.branches, self.tags = {}, {}, {}, {}
+        self.next_id = 1
+        self.writes = []
+
+    def _id(self):
+        self.next_id += 1
+        return self.next_id
+
+    def _group(self, ref):
+        ref = urllib.parse.unquote(str(ref))
+        for g in self.groups.values():
+            if str(g["id"]) == ref or g["full_path"] == ref:
+                return g
+        raise P.ApiError(404, "GET", f"/groups/{ref}", "404 Group Not Found")
+
+    def _project(self, ref):
+        ref = urllib.parse.unquote(str(ref))
+        for p in self.projects.values():
+            if str(p["id"]) == ref or p["path_with_namespace"] == ref:
+                return p
+        raise P.ApiError(404, "GET", f"/projects/{ref}", "404 Project Not Found")
+
+    # -- client interface
+    def get(self, path, params=None):
+        return self.request("GET", path, params)
+
+    def find(self, path, params=None):
+        try:
+            return self.get(path, params)
+        except P.ApiError as exc:
+            if exc.status == 404:
+                return None
+            raise
+
+    def list(self, path, params=None):
+        return self.get(path, params)
+
+    def request(self, method, path, params=None):
+        params = params or {}
+        parts = path.strip("/").split("/")
+        if method != "GET":
+            self.writes.append((method, path))
+        if parts == ["application", "settings"]:
+            if method == "PUT":
+                self.settings.update(params)
+            return dict(self.settings)
+        if parts[0] == "users":
+            if method == "GET":
+                return [u for u in self.users.values() if u["username"] == params.get("username")]
+            user = {"id": self._id(), "username": params["username"]}
+            assert params["skip_confirmation"] and len(params["password"]) >= 20
+            self.users[user["id"]] = user
+            return user
+        if parts[0] == "groups":
+            return self._groups(method, parts[1:], params)
+        if parts[0] == "projects":
+            return self._projects(method, parts[1:], params)
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    def _groups(self, method, parts, params):
+        if not parts and method == "POST":
+            parent = self.groups.get(params.get("parent_id"))
+            full = (parent["full_path"] + "/" if parent else "") + params["path"]
+            assert not any(g["full_path"] == full for g in self.groups.values()), "duplicate group"
+            group = {"id": self._id(), "full_path": full, "visibility": params["visibility"],
+                     "project_creation_level": params.get("project_creation_level", "developer"),
+                     "shared_with_groups": []}
+            self.groups[group["id"]] = group
+            return group
+        group = self._group(parts[0])
+        rest = parts[1:]
+        if not rest:
+            if method == "PUT":
+                group.update(params)
+            return group
+        if rest[0] == "share":
+            if method == "POST":
+                assert params["group_id"] in self.groups
+                assert not any(s["group_id"] == params["group_id"] for s in group["shared_with_groups"]), "already shared"
+                group["shared_with_groups"].append({
+                    "group_id": params["group_id"], "group_access_level": params["group_access"],
+                    "group_full_path": self.groups[params["group_id"]]["full_path"]})
+                return group
+            group["shared_with_groups"] = [s for s in group["shared_with_groups"] if str(s["group_id"]) != rest[1]]
+            return None
+        if rest[0] == "members":
+            members = self.members.setdefault(group["id"], [])
+            if method == "POST":
+                user = self.users[params["user_id"]]
+                members.append({"username": user["username"], "access_level": params["access_level"]})
+            return list(members)
+        if rest[0] == "labels":
+            labels = self.labels.setdefault(group["id"], [])
+            if method == "POST":
+                assert not any(l["name"] == params["name"] for l in labels), "duplicate label"
+                labels.append({"name": params["name"], "color": params["color"]})
+            return list(labels)
+        raise AssertionError(f"unexpected group call {method} {parts}")
+
+    def _new_project(self, namespace_id, path, settings):
+        group = self.groups[namespace_id]
+        full = f"{group['full_path']}/{path}"
+        assert not any(p["path_with_namespace"] == full for p in self.projects.values()), "duplicate project"
+        project = {"id": self._id(), "path_with_namespace": full, "import_status": "finished",
+                   "visibility": "private", "merge_method": "merge",
+                   "only_allow_merge_if_pipeline_succeeds": False,
+                   "only_allow_merge_if_all_discussions_are_resolved": False,
+                   "remove_source_branch_after_merge": True}
+        project.update({k: v for k, v in settings.items() if k in project})
+        self.projects[project["id"]] = project
+        self.branches[project["id"]], self.tags[project["id"]] = {"main"}, set()
+        self.pbranches[project["id"]], self.ptags[project["id"]] = {}, {}
+        return project
+
+    def _projects(self, method, parts, params):
+        if not parts and method == "POST":
+            assert params["initialize_with_readme"] and params["default_branch"] == "main"
+            return self._new_project(params["namespace_id"], params["path"], params)
+        project = self._project(parts[0])
+        pid, rest = project["id"], parts[1:]
+        if not rest:
+            if method == "PUT":
+                project.update(params)
+            return project
+        if rest[0] == "fork":
+            fork = self._new_project(params["namespace_id"], params["path"], {})
+            fork["forked_from_project"] = {"id": pid}
+            self.branches[fork["id"]] = set(self.branches[pid])
+            self.tags[fork["id"]] = set(self.tags[pid])
+            return fork
+        if rest[0] == "protected_branches":
+            store = self.pbranches[pid]
+            if method == "GET":
+                return list(store.values())
+            name = urllib.parse.unquote(rest[1]) if len(rest) > 1 else params["name"]
+            if method == "DELETE":
+                del store[name]
+                return None
+            assert name not in store, "already protected"
+            store[name] = {"name": name, "allow_force_push": params["allow_force_push"],
+                           "push_access_levels": [{"access_level": params["push_access_level"]}],
+                           "merge_access_levels": [{"access_level": params["merge_access_level"]}]}
+            return store[name]
+        if rest[0] == "protected_tags":
+            store = self.ptags[pid]
+            if method == "GET":
+                return list(store.values())
+            name = urllib.parse.unquote(rest[1]) if len(rest) > 1 else params["name"]
+            if method == "DELETE":
+                del store[name]
+                return None
+            store[name] = {"name": name, "create_access_levels": [{"access_level": params["create_access_level"]}]}
+            return store[name]
+        if rest[:2] == ["repository", "branches"]:
+            if method == "POST":
+                assert params["ref"] in self.tags[pid] | self.branches[pid], "ref missing"
+                self.branches[pid].add(params["branch"])
+                return {"name": params["branch"]}
+            name = urllib.parse.unquote(rest[2])
+            if name not in self.branches[pid]:
+                raise P.ApiError(404, "GET", "branch", "404 Branch Not Found")
+            return {"name": name}
+        if rest[:2] == ["repository", "tags"]:
+            name = urllib.parse.unquote(rest[2])
+            if name not in self.tags[pid]:
+                raise P.ApiError(404, "GET", "tag", "404 Tag Not Found")
+            return {"name": name}
+        raise AssertionError(f"unexpected project call {method} {parts}")
+
+
+def run(fake, cfg, apply):
+    out = io.StringIO()
+    platform = P.Platform(fake, cfg, apply=apply, out=lambda line: out.write(line + "\n"))
+    platform.run()
+    return platform, out.getvalue()
+
+
+class ExampleConfiguration(unittest.TestCase):
+    def setUp(self):
+        self.cfg = P.load_config(EXAMPLE)
+        self.fake = FakeGitLab()
+
+    def path_of(self, project):
+        return next(p for p in self.fake.projects.values() if p["path_with_namespace"] == project)
+
+    def test_plan_changes_nothing(self):
+        platform, _ = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(self.fake.writes, [])
+        self.assertGreater(len(platform.changes), 40)
+
+    def test_apply_builds_the_structure_and_second_apply_changes_nothing(self):
+        run(self.fake, self.cfg, apply=True)
+        groups = {g["full_path"] for g in self.fake.groups.values()}
+        for expected in ("teams/developers", "teams/agents", "teams/bank-b", "products", "dev", "admin",
+                         "customers/bank-a", "customers/bank-b"):
+            self.assertIn(expected, groups)
+        self.assertNotIn("teams/bank-a", groups)
+        projects = {p["path_with_namespace"] for p in self.fake.projects.values()}
+        self.assertEqual(projects, {
+            "admin/platform-config", "products/payments", "products/wallet",
+            "customers/bank-a/payments", "customers/bank-a/wallet", "customers/bank-a/deployment",
+            "customers/bank-b/payments", "customers/bank-b/deployment"})
+        self.assertTrue(all(g["visibility"] == "private" for g in self.fake.groups.values()))
+        self.assertEqual(self.fake.settings["signup_enabled"], False)
+        self.assertEqual(self.fake.settings["restricted_visibility_levels"], ["public"])
+        self.assertEqual(self.fake.settings["default_projects_limit"], 0)
+
+        self.fake.writes.clear()
+        again, _ = run(self.fake, self.cfg, apply=True)
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(again.changes, [])
+
+    def test_access_is_granted_to_teams_by_role(self):
+        run(self.fake, self.cfg, apply=True)
+        by_path = {g["full_path"]: g for g in self.fake.groups.values()}
+
+        def shares(path):
+            return {s["group_full_path"]: s["group_access_level"] for s in by_path[path]["shared_with_groups"]}
+
+        self.assertEqual(shares("products")["teams/leads"], 40)
+        self.assertEqual(shares("products")["teams/developers"], 30)
+        self.assertEqual(shares("products")["teams/agents"], 30)
+        self.assertNotIn("teams/agents", shares("customers"))
+        self.assertNotIn("teams/developers", shares("customers"))
+        self.assertEqual(shares("customers/bank-a"), {"teams/developers": 30})
+        self.assertEqual(shares("customers/bank-b"), {"teams/bank-b": 30})
+        self.assertEqual(shares("admin"), {})
+        self.assertEqual(by_path["dev"]["project_creation_level"], "developer")
+        self.assertEqual(by_path["products"]["project_creation_level"], "maintainer")
+
+    def test_project_rules(self):
+        run(self.fake, self.cfg, apply=True)
+        product = self.path_of("products/payments")
+        self.assertEqual(product["merge_method"], "ff")
+        self.assertTrue(product["only_allow_merge_if_pipeline_succeeds"])
+        self.assertTrue(product["only_allow_merge_if_all_discussions_are_resolved"])
+        protected = self.fake.pbranches[product["id"]]
+        self.assertEqual(set(protected), {"main", "release/*"})
+        self.assertEqual(protected["main"]["push_access_levels"], [{"access_level": 0}])
+        self.assertEqual(protected["main"]["merge_access_levels"], [{"access_level": 40}])
+        self.assertFalse(protected["main"]["allow_force_push"])
+        self.assertEqual(self.fake.ptags[product["id"]]["v*"]["create_access_levels"], [{"access_level": 40}])
+        fork = self.path_of("customers/bank-a/payments")
+        self.assertEqual(fork["forked_from_project"]["id"], product["id"])
+        self.assertEqual(set(self.fake.pbranches[fork["id"]]), {"main", "release/*", "customer/*"})
+
+    def test_customer_branch_waits_for_the_product_tag(self):
+        platform, _ = run(self.fake, self.cfg, apply=True)
+        fork = self.path_of("customers/bank-a/payments")
+        self.assertNotIn("customer/2.3", self.fake.branches[fork["id"]])
+        self.assertTrue(any("tag v2.3.0 is not in the fork" in w for w in platform.warnings))
+
+        self.fake.tags[fork["id"]].add("v2.3.0")
+        platform, _ = run(self.fake, self.cfg, apply=True)
+        self.assertIn("customer/2.3", self.fake.branches[fork["id"]])
+        self.assertIn("project customers/bank-a/payments: create branch customer/2.3 from tag v2.3.0", platform.changes)
+
+    def test_upgrade_then_retire_locks_the_old_line_and_never_deletes_it(self):
+        run(self.fake, self.cfg, apply=True)
+        fork = self.path_of("customers/bank-a/payments")
+        self.fake.tags[fork["id"]] |= {"v2.3.0", "v2.4.0"}
+        run(self.fake, self.cfg, apply=True)
+
+        cfg = copy.deepcopy(self.cfg)
+        cfg["customers"]["bank-a"]["products"]["payments"] = {"2.3": "active", "2.4": "upgrading"}
+        run(self.fake, cfg, apply=True)
+        self.assertNotIn("customer/2.4", self.fake.branches[fork["id"]])
+
+        self.fake.branches[fork["id"]].add("customer/2.4")  # the upgrade went live
+        cfg["customers"]["bank-a"]["products"]["payments"] = {"2.3": "retired", "2.4": "active"}
+        run(self.fake, cfg, apply=True)
+        self.assertIn("customer/2.3", self.fake.branches[fork["id"]])
+        locked = self.fake.pbranches[fork["id"]]["customer/2.3"]
+        self.assertEqual(locked["push_access_levels"], [{"access_level": 0}])
+        self.assertEqual(locked["merge_access_levels"], [{"access_level": 0}])
+        self.assertFalse(any(m == "DELETE" and "repository/branches" in p for m, p in self.fake.writes))
+
+    def test_drift_is_detected_and_repaired(self):
+        run(self.fake, self.cfg, apply=True)
+        product = self.path_of("products/payments")
+        product["merge_method"] = "merge"
+        self.fake.pbranches[product["id"]]["main"]["push_access_levels"] = [{"access_level": 40}]
+        self.fake.settings["signup_enabled"] = True
+        by_path = {g["full_path"]: g for g in self.fake.groups.values()}
+        rogue = by_path["teams/security"]
+        by_path["admin"]["shared_with_groups"].append(
+            {"group_id": rogue["id"], "group_access_level": 50, "group_full_path": "teams/security"})
+
+        plan, _ = run(self.fake, self.cfg, apply=False)
+        text = "\n".join(plan.changes)
+        self.assertIn("instance settings: signup_enabled=False", text)
+        self.assertIn("project products/payments: merge_method=ff", text)
+        self.assertIn("project products/payments: protect main (push: none, merge: maintainer)", text)
+        self.assertTrue(any("group admin: also shared with teams/security (owner)" in w for w in plan.warnings))
+
+        run(self.fake, self.cfg, apply=True)
+        self.assertEqual(product["merge_method"], "ff")
+        self.assertEqual(self.fake.pbranches[product["id"]]["main"]["push_access_levels"], [{"access_level": 0}])
+
+    def test_members_are_added_and_strangers_reported(self):
+        run(self.fake, self.cfg, apply=True)
+        by_path = {g["full_path"]: g for g in self.fake.groups.values()}
+        leads = self.fake.members[by_path["teams/leads"]["id"]]
+        self.assertEqual([m["username"] for m in leads], ["lee"])
+        leads.append({"username": "mallory", "access_level": 30})
+        plan, _ = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(plan.changes, [])
+        self.assertTrue(any("teams/leads: mallory is a member but is not in the file" in w for w in plan.warnings))
+
+
+class ConfigurationValidation(unittest.TestCase):
+    def load(self, mutate):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        mutate(cfg)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "c.yml"
+            path.write_text(yaml.safe_dump(cfg))
+            return P.load_config(path)
+
+    def test_unknown_team_role_product_and_state_are_rejected(self):
+        cases = [
+            (lambda c: c["access"]["products"].update({"ghosts": "developer"}), "no such team"),
+            (lambda c: c["access"]["products"].update({"leads": "owner"}), "invalid role"),
+            (lambda c: c["customers"]["bank-a"]["products"].update({"cards": {"1.0": "active"}}), "no such product"),
+            (lambda c: c["customers"]["bank-a"]["products"]["payments"].update({"2.3": "paused"}), "state must be"),
+            (lambda c: c["products"]["payments"].update({"supported_releases": [2.3]}), "quoted"),
+            (lambda c: c["merge"].update({"method": "squash"}), "merge.method"),
+            (lambda c: c["branches"]["product"][0].update({"push": "owner"}), "push must be"),
+        ]
+        for mutate, message in cases:
+            with self.assertRaises(P.ConfigError) as ctx:
+                self.load(mutate)
+            self.assertIn(message, str(ctx.exception))
+
+    def test_example_uses_only_fictional_names(self):
+        text = EXAMPLE.read_text()
+        self.assertIn("acme.example", text)
+        self.assertNotIn("token:", text.replace("token_file:", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class HttpClient(unittest.TestCase):
+    """The real client against a local HTTP server: encoding, headers, paging and errors."""
+
+    def test_requests_are_encoded_as_gitlab_expects(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self, status, payload):
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                seen.append(("GET", self.path, self.headers.get("PRIVATE-TOKEN"), None))
+                if "missing" in self.path:
+                    return self._reply(404, {"message": "404 Not Found"})
+                if "/labels" in self.path:
+                    page = int(urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)["page"][0])
+                    return self._reply(200, [{"name": f"l{page}-{i}"} for i in range(100 if page == 1 else 3)])
+                self._reply(200, {"id": 7})
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                seen.append(("POST", self.path, self.headers.get("Content-Type"), json.loads(self.rfile.read(length))))
+                self._reply(201, {"id": 8})
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            api = P.Api(f"http://127.0.0.1:{server.server_port}", "secret-token")
+            self.assertEqual(api.get(f"/groups/{P.quote('customers/bank-a')}", {"with_projects": "false"}), {"id": 7})
+            self.assertIsNone(api.find("/projects/missing"))
+            self.assertEqual(len(api.list("/groups/7/labels")), 103)
+            self.assertEqual(api.request("POST", "/groups", {"name": "x", "parent_id": 7}), {"id": 8})
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(seen[0][:3], ("GET", "/api/v4/groups/customers%2Fbank-a?with_projects=false", "secret-token"))
+        self.assertEqual(seen[-1], ("POST", "/api/v4/groups", "application/json", {"name": "x", "parent_id": 7}))
+
+
+class OpenTofuConfiguration(unittest.TestCase):
+    """Static checks only; the schema is validated by `tofu validate` in CI and on the lab."""
+
+    MAIN = REPO / "gitlab" / "opentofu" / "main.tf"
+
+    def test_every_required_yaml_key_exists_in_the_example(self):
+        import re
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        text = "\n".join(line for line in self.MAIN.read_text().splitlines() if "try(" not in line)
+        paths = set(re.findall(r"local\.cfg((?:\.[a-z_]+)+)", text))
+        self.assertIn(".products", paths)
+        for path in paths:
+            node = cfg
+            for key in path.strip(".").split("."):
+                self.assertIn(key, node, f"local.cfg{path} is not in the example file")
+                node = node[key]
+
+    def test_nothing_can_be_destroyed_by_removing_it_from_the_file(self):
+        import re
+        text = self.MAIN.read_text()
+        blocks = re.findall(r'resource "(gitlab_group|gitlab_project|gitlab_user)" "[a-z_]+" \{.*?\n\}\n', text, re.S)
+        bodies = re.findall(r'resource "(?:gitlab_group|gitlab_project|gitlab_user)" "[a-z_]+" \{(.*?)\n\}\n', text, re.S)
+        self.assertEqual(len(blocks), 8)
+        for body in bodies:
+            self.assertIn("prevent_destroy = true", body)
+
+    def test_token_is_never_written_into_the_configuration(self):
+        for name in ("main.tf", "versions.tf", "run.sh"):
+            text = (REPO / "gitlab" / "opentofu" / name).read_text()
+            self.assertNotRegex(text, r"token\s*=\s*\"")

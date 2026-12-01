@@ -58,7 +58,7 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 
 | Part | State |
 |---|---|
-| Topology, catalog, renderer, validation | working locally; 79 tests (`python3 -m unittest discover -s tests`) |
+| Topology, catalog, renderer, validation | working locally; 93 tests (`python3 -m unittest discover -s tests`) |
 | Configuration previews | PostgreSQL, GitLab HTTPS, Runner CA fragment, Caddy, SonarQube, and inventory-derived OpenProject/Nextcloud/Mattermost manifests |
 | Ansible install/config tasks | All eight application roles plus `common` implemented; `ansible-playbook --syntax-check` passes for every environment (checked in CI); `common`, `docker`, `gitlab` and `gitlab_runner` are exercised on the local lab, the other roles have not been run on a VM |
 | OpenTofu GCP/AWS/Azure stacks | written and formatted; **not yet `init`/`validate`d against real providers** |
@@ -83,6 +83,7 @@ and private name resolution. The preview does not issue certificates or change D
 - [Runbook: expose an application](documentation/runbooks/expose-application.md)
 - [Runbook: GitLab private HTTPS and Runner](documentation/runbooks/gitlab-private-https.md)
 - [Developer access (design)](documentation/developer-access.md)
+- [GitLab operating policy](documentation/gitlab-operating-policy.md) and its [configuration tool](gitlab/README.md)
 
 ## Ansible implementation status
 

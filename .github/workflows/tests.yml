@@ -41,3 +41,13 @@ jobs:
             (cd configuration && ansible-playbook -i "../$inventory" playbooks/site.yml --syntax-check)
             (cd configuration && ansible-playbook -i "../$inventory" playbooks/preview.yml --syntax-check)
           done
+
+  opentofu-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: opentofu/setup-opentofu@v1
+      - name: Download the GitLab provider
+        run: tofu -chdir=gitlab/opentofu init -backend=false -input=false
+      - name: Validate the configuration against the provider's schema
+        run: tofu -chdir=gitlab/opentofu validate

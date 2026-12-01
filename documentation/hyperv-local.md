@@ -20,7 +20,8 @@ reach a real environment.
 |---|---|
 | Hyper-V switch, NAT, VM creation, Ubuntu installation | By hand (below). PowerShell provisioning and Ubuntu Autoinstall are designed, not implemented. |
 | Root disk extension, Docker, GitLab, private CA and certificate, Runner, package holds | `scripts/lab/build.sh` (Ansible roles) |
-| GitLab `root` password, creating the Runner token | Operator actions; secrets are typed at hidden prompts |
+| GitLab `root` password, administrator API token, Runner registration | `scripts/lab/build.sh`: generated on the VM and kept in root-only files (`bootstrap` and `registration.automatic` in the topology) |
+| Groups, teams, projects, branch rules inside GitLab | OpenTofu, `gitlab/opentofu/run.sh` (see `gitlab/README.md`) |
 | Trusting the lab CA on the Windows host | By hand (below) |
 
 ## Host setup (done once, by hand)
@@ -49,10 +50,15 @@ safe to re-run; a second run should report no changes.
 
 Then:
 
-1. Set the `root` password: `sudo gitlab-rake "gitlab:password:reset[root]"`.
+1. Read the generated `root` password once: `sudo cat /etc/gitlab/matrix-root-password`.
+   (On a VM where GitLab was installed before this was automated, set one with
+   `sudo gitlab-rake "gitlab:password:reset[root]"` instead.)
 2. Trust the lab CA on the Windows host (next section) and sign in.
-3. Create an instance runner in *Admin > CI/CD > Runners*, then on the VM run
-   `sudo matrix-register-runner` and paste the token at the hidden prompt.
+3. Apply the GitLab operating policy:
+   `sudo bash gitlab/opentofu/run.sh plan gitlab/platform.example.yml`, then `apply`.
+
+The administrator token used by step 3 is in `/etc/gitlab/matrix-admin-token`, valid for 90
+days. To replace it, delete the file and run the build again.
 
 ## Reaching GitLab from the Windows host
 

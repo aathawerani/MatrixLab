@@ -4,6 +4,15 @@
 {% set tuning = matrix_settings.gitlab.tuning | default({}) %}
 external_url {{ matrix_settings.gitlab.external_url | to_json }}
 letsencrypt['enable'] = false
+{% if (matrix_settings.gitlab.bootstrap | default({})).root_password | default(false) %}
+
+# Initial root password for a first installation, generated on this host. GitLab reads it
+# only when it creates its database; afterwards the setting has no effect.
+matrix_root_password_file = "/etc/gitlab/matrix-root-password"
+if File.exist?(matrix_root_password_file)
+  gitlab_rails['initial_root_password'] = File.read(matrix_root_password_file).strip
+end
+{% endif %}
 
 {% if matrix_settings.gitlab.database | default('external') == 'bundled' %}
 # Bundled Omnibus PostgreSQL on this host (single-node environments).

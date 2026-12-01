@@ -11,3 +11,4 @@ matrix_gitlab_runner_gitlab_address: >-
   {{ matrix_private_ip if matrix_endpoints.gitlab.https.same_node | default(false)
      else matrix_endpoints.gitlab.https.host }}
 matrix_gitlab_runner_register_helper: /usr/local/sbin/matrix-register-runner
+matrix_gitlab_runner_admin_token_file: /etc/gitlab/matrix-admin-token
