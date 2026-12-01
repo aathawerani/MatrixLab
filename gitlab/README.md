@@ -10,6 +10,7 @@ YAML file. `platform.example.yml` describes a fictional company; copy it and cha
 | `policy/` | **The policy pipeline**: the checks every merge request must pass, and the pipeline that runs them |
 | `skeleton/` | **What a new product repository starts with**: folders, merge request templates, protected paths, `AGENTS.md` |
 | `configure.py` | **Independent check** of the same file, written separately against GitLab's API. Reports what OpenTofu cannot see, and creates customer branches from product tags |
+| `release.py` | **Carries product releases into customer repositories** and publishes the inventory: who runs which version |
 | `simulate.py` | **Lab only.** Acts as the example users and tries to break each rule |
 
 ## Apply the structure with OpenTofu
@@ -70,6 +71,33 @@ Limits worth knowing: the checks are as strong as a pipeline can make them. Whoe
 still a lead, sees the diff, and is the final control; a change to `.gitlab-ci.yml` or `.gitlab/`
 needs a lead's approval for that reason.
 
+## Releases and the inventory
+
+Versions are `MAJOR.MINOR.PATCH`. A release manager releases a product in GitLab itself: create
+`release/2.3` from `main` (**Code > Branches**), then publish `v2.3.0` on it (**Deploy >
+Releases**). Each later fix on that line is published as `v2.3.1`, `v2.3.2`, and so on. The
+product's Releases page is the list of its versions.
+
+A customer repository does not follow the product by itself:
+
+```bash
+sudo python3 gitlab/release.py plan --config gitlab/platform.example.yml   # show, change nothing
+sudo python3 gitlab/release.py sync --config gitlab/platform.example.yml
+```
+
+`sync` copies each release line a customer has, with its version tags, into that customer's
+repository, opens `customer/2.3` at `v2.3.0` when the line is `active`, and rewrites two pages:
+
+- `INVENTORY.md` in `<admin group>/platform-config`: products and their versions; customers with
+  release line, state, exact version in production and whether a product fix is waiting.
+- `INSTALLED.md` in each customer's `deployment` project.
+
+A fix then reaches a customer as a patch: branch `patch/WP-<id>` at the new product version,
+merge request into `customer/2.3`, deploy, merge, and tag the deployed build
+`v2.3.1+bank-a.1`. That tag is what the inventory reports as "in production".
+
+Run `sync` after every product release, or on a schedule.
+
 ## Prove it (lab only)
 
 ```bash
@@ -79,8 +107,9 @@ sudo python3 gitlab/simulate.py --config gitlab/platform.example.yml
 Acts as the example developer, lead, architect and agent, and tries each rule: direct pushes,
 tags, isolated customers, merge requests with a missing work item, wrong labels, a guardrail
 change without an ADR, an agent outside its paths, merging without approval, self-approval,
-approval by an agent, and a protected path approved by the wrong team. Prints PASS or FAIL per
-scenario. It writes test data and runs only when the YAML says `simulation: {enabled: true}`.
+approval by an agent, and a protected path approved by the wrong team. It then plays one release
+line end to end: the product is released, reaches a customer, a defect is fixed and released, the
+patch is delivered and tagged, and the inventory shows it. Prints PASS or FAIL per scenario. It writes test data and runs only when the YAML says `simulation: {enabled: true}`.
 
 ## Check it independently
 
@@ -95,9 +124,8 @@ It additionally:
 
 - warns about members, shared groups and protection rules that exist in GitLab but not in the
   file (OpenTofu only knows what it manages);
-- with `apply`, creates `customer/<release>` from tag `v<release>.0` in each customer fork for
-  releases marked `active`, once the tag is in the fork. A fork only contains the tags that
-  existed when it was created; bringing later tags in is not automated yet.
+- reports customer branches that are still waiting for a release (`gitlab/release.py sync`
+  brings releases into customer repositories and opens those branches).
 
 `verify` is `plan` with exit status 2 when anything differs, for scheduled checks.
 

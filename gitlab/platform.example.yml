@@ -91,7 +91,9 @@ branches:
     - {pattern: "release/*", push: none, merge: maintainer}
   customer:
     - {pattern: main,          push: none, merge: maintainer}
-    - {pattern: "release/*",   push: none, merge: none}
+    # A copy of the product's release line, written only by gitlab/release.py (or a
+    # release manager). Nothing is merged into it; customer/* branches are opened from it.
+    - {pattern: "release/*",   push: maintainer, merge: none}
     - {pattern: "customer/*",  push: none, merge: maintainer}
   tags:
     - {pattern: "v*", create: maintainer}

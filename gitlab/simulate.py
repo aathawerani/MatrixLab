@@ -6,7 +6,7 @@ each scenario: things that must be refused, and things that must work. Prints a 
 exits with status 1 if any scenario did not go as the policy says.
 
     sudo python3 gitlab/simulate.py --config gitlab/platform.example.yml
-    sudo python3 gitlab/simulate.py --config gitlab/platform.example.yml --only access
+    sudo python3 gitlab/simulate.py --config gitlab/platform.example.yml --only release
 
 It creates branches, merge requests and one small merged change in the first product, and
 a throw-away project in the sandbox group. It refuses to run unless the configuration file
@@ -18,6 +18,7 @@ at the end. Merge requests are closed at the end and stay visible for inspection
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import os
 import sys
@@ -28,6 +29,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from configure import Api, ApiError, ConfigError, load_config, quote, read_token  # noqa: E402
+import release as release_tool  # noqa: E402
 
 REFUSED = {400, 401, 403, 404, 405, 406, 409, 422}
 NOT_MERGEABLE = {405, 406, 422}   # the merge request is not in a state that can merge
@@ -38,12 +40,13 @@ CHECKS, GATE = "merge-request-checks", "approval-gate"
 
 class Simulation:
     def __init__(self, admin, cfg: dict, user_api, out=print, run_id: str | None = None,
-                 sleep=time.sleep, pipeline_timeout: int = 1200):
+                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None):
         self.admin, self.cfg, self.user_api, self.out, self.sleep = admin, cfg, user_api, out, sleep
+        self.releases = releases
         self.run_id = run_id or time.strftime("%m%d%H%M")
         self.timeout = pipeline_timeout
         self.results: list[tuple[str, str, str, str, bool]] = []
-        self.merge_requests: list[int] = []
+        self.merge_requests: list[tuple[int, int]] = []
         teams = cfg["teams"]
         cast = (cfg.get("simulation") or {}).get("cast") or {}
         agent_team = (cfg.get("policy") or {}).get("agent_team", "agents")
@@ -58,6 +61,7 @@ class Simulation:
         self.lead = cast.get("lead") or first("leads")
         self.architect = cast.get("architect") or first("architects")
         self.agent = cast.get("agent") or first(agent_team)
+        self.release_manager = cast.get("release_manager") or first("release-managers")
         self.product = sorted(cfg["products"])[0]
         self.project_path = f"{cfg['groups']['products']}/{self.product}"
         self.pid: int | None = None
@@ -104,14 +108,19 @@ class Simulation:
         return api.request("POST", self.project() + "/repository/commits", body)
 
     def open_mr(self, user: str, branch: str, title: str, block: dict, labels: list[str],
-                files: dict[str, str]) -> int:
+                files: dict[str, str] | None, target: str = "main", start: str | None = None) -> int:
+        """Open a merge request. With files, commit them on a new branch from `start` (default:
+        the target); without, the new branch simply points at `start` (a tag, for a patch)."""
         api = self.user_api(user)
-        self.commit(api, branch, files, title, start="main")
+        if files:
+            self.commit(api, branch, files, title, start=start or target)
+        else:
+            api.request("POST", self.project() + "/repository/branches", {"branch": branch, "ref": start})
         description = "```yaml\n" + yaml.safe_dump(block, sort_keys=False) + "```\n\nCreated by gitlab/simulate.py."
         mr = api.request("POST", self.project() + "/merge_requests", {
-            "source_branch": branch, "target_branch": "main", "title": title,
+            "source_branch": branch, "target_branch": target, "title": title,
             "description": description, "labels": ",".join(labels)})
-        self.merge_requests.append(mr["iid"])
+        self.merge_requests.append((self.pid, mr["iid"]))
         return mr["iid"]
 
     def jobs(self, iid: int) -> dict[str, dict]:
@@ -278,6 +287,134 @@ class Simulation:
         self.status("P14", f"ADR change after the architect {self.architect} approves", GATE, "success",
                     self.rerun(adr, GATE, dev))
 
+    def release(self) -> None:
+        """One release line from product to a customer's production: release, deliver, fix, patch."""
+        tool, rm, lead, dev, rid = self.releases, self.release_manager, self.lead, self.developer, self.run_id
+        product_pid = self.pid
+        chosen = None
+        for customer, entry in sorted((self.cfg.get("customers") or {}).items()):
+            lines = ((entry or {}).get("products") or {}).get(self.product) or {}
+            active = sorted(str(l) for l, state in lines.items() if state == "active")
+            if active and not (entry or {}).get("isolated"):
+                chosen = (customer, active[0])
+                break
+        if chosen is None or tool is None:
+            self.out("\nRelease flow: skipped (no open customer runs an active release of " + self.product + ")")
+            return
+        customer, line = chosen
+        fork_path = f"{self.cfg['groups']['customers']}/{customer}/{self.product}"
+        fork = self.admin.find(self.project(fork_path))
+        if fork is None:
+            raise ConfigError(f"{fork_path} does not exist: apply the configuration first")
+        prefix = (self.cfg.get("branches") or {}).get("customer_branch_prefix", "customer/")
+        rel, cust = f"release/{line}", f"{prefix}{line}"
+        self.out(f"\nRelease flow: {self.product} {line} from the product to {customer}'s production")
+
+        def branch_sha(pid: int, name: str) -> str | None:
+            found = self.admin.find(f"/projects/{pid}/repository/branches/{quote(name)}")
+            return found["commit"]["id"] if found else None
+
+        def tags(pid: int) -> dict[str, str]:
+            return {t["name"]: t["commit"]["id"] for t in self.admin.list(f"/projects/{pid}/repository/tags")}
+
+        def released() -> list[tuple]:
+            return sorted(v for v in (release_tool.version(n) for n in tags(product_pid))
+                          if v and release_tool.line_of(v) == line)
+
+        def publish(sid: str, number: str) -> None:
+            self.allowed(sid, f"{rm} (release manager) publishes {self.product} {number} from {rel}",
+                         lambda: self.user_api(rm).request("POST", f"/projects/{product_pid}/releases", {
+                             "tag_name": f"v{number}", "ref": rel, "name": f"{self.product} {number}",
+                             "description": f"Release {number}, published by the simulation run {rid}."}))
+
+        def deliver(sid: str, text: str, check) -> None:
+            try:
+                tool.sync(apply=True)
+                problem = check()
+            except (ApiError, RuntimeError) as exc:
+                problem = str(exc)[-200:]
+            self.record(sid, text, "done", "done" if not problem else f"NOT DONE ({problem})", not problem)
+
+        def approved_and_merged(sid: str, iid: int, what: str) -> None:
+            self.jobs(iid)
+            self.approve(iid, lead)
+            gate = self.rerun(iid, GATE, dev)
+            checks = self.job_status(iid, CHECKS)
+            ok = (checks, gate) == ("success", "success")
+            self.record(sid, f"{what} passes the checks and, once {lead} approves, the gate",
+                        f"{CHECKS} success, {GATE} success", f"{CHECKS} {checks}, {GATE} {gate}", ok)
+            self.allowed(sid.replace("a", "b"), f"{lead} merges it", lambda: self.merge(iid, lead, patient=True))
+
+        # -- the product is released
+        if branch_sha(product_pid, rel) is None:
+            self.allowed("R1", f"{rm} (release manager) opens the release line {rel} from main",
+                         lambda: self.user_api(rm).request("POST", f"/projects/{product_pid}/repository/branches",
+                                                           {"branch": rel, "ref": "main"}))
+        else:
+            self.record("R1", f"the release line {rel} is open", "open", "open (from an earlier run)", True)
+        if not released():
+            publish("R2", f"{line}.0")
+        else:
+            self.record("R2", f"{self.product} {line}.0 is released", "released", "released (in an earlier run)", True)
+
+        # -- it reaches the customer
+        deliver("R3", f"the release tool brings {line} into {fork_path} and opens {cust}",
+                lambda: None if f"v{line}.0" in tags(fork["id"]) and branch_sha(fork["id"], cust)
+                else f"v{line}.0 or {cust} is missing in the customer repository")
+        self.pid = fork["id"]
+        try:
+            self.refused("R4", f"{dev} commits straight to {cust} (what is in production at {customer})",
+                         lambda: self.commit(self.user_api(dev), cust, {f"sim/R4-{rid}.txt": "x"}, "direct push"))
+            self.refused("R5", f"{dev} commits to the customer's copy of {rel}",
+                         lambda: self.commit(self.user_api(dev), rel, {f"sim/R5-{rid}.txt": "x"}, "direct push"))
+        finally:
+            self.pid = product_pid
+
+        # -- a defect is fixed on the release line the customer runs
+        patch = released()[-1][2] + 1 if released() else 1
+        number, work = f"{line}.{patch}", 9100 + patch
+        fix_labels = ["type::fix", "risk::low", "db::none", "signal::defect"]
+        fix_block = self.block(work, type="fix", signal="defect")
+        fix = self.open_mr(dev, f"fix/WP-{work}-sim-{rid}", f"OP#{work} Fix a defect reported by {customer}",
+                           fix_block, fix_labels, {f"sim/fix-{number}-{rid}.txt": "fixed\n"}, target=rel)
+        approved_and_merged("R6a", fix, f"the fix on {rel}")
+        publish("R7", number)
+
+        # -- the fix is delivered to the customer as a patch
+        deliver("R8", f"the release tool brings {number} into {fork_path}",
+                lambda: None if f"v{number}" in tags(fork["id"]) else f"v{number} is missing in the customer repository")
+        self.pid = fork["id"]
+        try:
+            iid = self.open_mr(dev, f"patch/WP-{work}-{rid}", f"OP#{work} Patch {number} for {customer}",
+                               fix_block, fix_labels, None, target=cust, start=f"v{number}")
+            approved_and_merged("R9a", iid, f"the patch into {cust}")
+            want, have = tags(fork["id"]).get(f"v{number}"), branch_sha(fork["id"], cust)
+            self.record("R10", f"{cust} is now exactly product version {number}", f"at v{number}",
+                        f"at v{number}" if want and want == have else "somewhere else", bool(want) and want == have)
+            build = f"v{number}+{customer}.1"
+            self.refused("R11", f"{dev} tags the deployed build {build}",
+                         lambda: self.user_api(dev).request("POST", self.project() + "/repository/tags",
+                                                            {"tag_name": build, "ref": cust}))
+            self.allowed("R12", f"{rm} (release manager) tags the deployed build {build}",
+                         lambda: self.user_api(rm).request("POST", self.project() + "/repository/tags",
+                                                           {"tag_name": build, "ref": cust}))
+        finally:
+            self.pid = product_pid
+
+        # -- and anyone can read what the customer runs
+        expected = f"{number}+{customer}.1"
+        try:
+            tool.publish(apply=True)
+            path = f"{self.cfg['groups']['admin']}/platform-config"
+            stored = self.admin.get(self.project(path) + "/repository/files/INVENTORY.md", {"ref": "main"})
+            page = base64.b64decode(stored["content"]).decode()
+        except (ApiError, RuntimeError) as exc:
+            page = ""
+            self.out(f"        {str(exc)[-200:]}")
+        shown = expected in page
+        self.record("R13", f"the inventory shows {customer} running {self.product} {expected}",
+                    "shown", "shown" if shown else "NOT SHOWN", shown)
+
     # ------------------------------------------------------------ run
 
     def run(self, only: str | None = None) -> int:
@@ -292,10 +429,12 @@ class Simulation:
                 self.access()
             if only in (None, "pipeline"):
                 self.pipeline()
+            if only in (None, "release"):
+                self.release()
         finally:
-            for iid in self.merge_requests:
+            for pid, iid in self.merge_requests:
                 try:
-                    self.admin.request("PUT", self.project() + f"/merge_requests/{iid}", {"state_event": "close"})
+                    self.admin.request("PUT", f"/projects/{pid}/merge_requests/{iid}", {"state_event": "close"})
                 except ApiError:
                     pass
         failed = [r for r in self.results if not r[4]]
@@ -336,7 +475,7 @@ class Impersonation:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--only", choices=["access", "pipeline"], help="run one group of scenarios")
+    parser.add_argument("--only", choices=["access", "pipeline", "release"], help="run one group of scenarios")
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -352,7 +491,9 @@ def main(argv: list[str] | None = None) -> int:
     admin = Api(url, token, ca_file)
     users = Impersonation(admin, url, ca_file)
     try:
-        return Simulation(admin, cfg, users).run(args.only)
+        tool = release_tool.Releases(admin, cfg, release_tool.git_mirror(url, token, ca_file),
+                                     out=lambda line: print("      " + line))
+        return Simulation(admin, cfg, users, releases=tool).run(args.only)
     except (ConfigError, ApiError) as exc:
         print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
         return 1

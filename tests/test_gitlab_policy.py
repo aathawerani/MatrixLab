@@ -1,4 +1,5 @@
 """Tests for the merge request policy checks, the generated pipeline, the skeleton and the simulation."""
+import base64
 import contextlib
 import importlib.util
 import io
@@ -6,6 +7,7 @@ import json
 import re
 import sys
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -447,6 +449,297 @@ class SimulationScenarios(unittest.TestCase):
         self.assertEqual(len(lab.revoked), 2)
         _, _, _, text = self.run_simulation(enforce=True)
         self.assertNotIn("never-printed", text)
+
+
+R = load("matrix_release", GITLAB / "release.py")
+
+
+class RepoLab:
+    """Several repositories with commits, branches, tags and GitLab's rules for protected branches:
+    a protected branch can be created through the API only by someone allowed to merge into it,
+    and only at a commit that a protected branch already contains."""
+
+    PATHS = ["products/payments", "products/wallet", "customers/bank-a/payments", "customers/bank-a/wallet",
+             "customers/bank-b/payments", "platform/platform-config", "customers/bank-a/deployment",
+             "customers/bank-b/deployment"]
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.teams = {team: spec["members"] for team, spec in cfg["teams"].items()}
+        self.maintainers = set(self.teams["leads"]) | set(self.teams["release-managers"]) | {"root"}
+        self.parent, self.added, self.count = {"c0": None}, {"c0": []}, 0
+        self.repos = {i + 1: {"path": path, "branches": {"main": "c0"}, "tags": {}, "files": {}}
+                      for i, path in enumerate(self.PATHS)}
+        self.mrs, self.closed, self.mirrored = {}, [], []
+
+    def rules(self, pid):
+        if self.repos[pid]["path"].startswith("products/"):
+            return {"main": ("none", "maintainer"), "release/": ("none", "maintainer")}
+        return {"main": ("none", "maintainer"), "release/": ("maintainer", "none"), "customer/": ("none", "maintainer")}
+
+    def rule(self, pid, branch):
+        for pattern, rule in self.rules(pid).items():
+            if branch == pattern or (pattern.endswith("/") and branch.startswith(pattern)):
+                return rule
+        return None
+
+    def may(self, user, level):
+        return level != "none" and (level == "developer" or user in self.maintainers)
+
+    def ancestors(self, sha):
+        out = []
+        while sha:
+            out.append(sha)
+            sha = self.parent[sha]
+        return out
+
+    def resolve(self, pid, ref):
+        repo = self.repos[pid]
+        return repo["branches"].get(ref) or repo["tags"].get(ref)
+
+    def deny(self, status, path):
+        raise S.ApiError(status, "X", path, "refused")
+
+    def mirror(self, product_path, fork_path, line):
+        source = next(r for r in self.repos.values() if r["path"] == product_path)
+        target = next(r for r in self.repos.values() if r["path"] == fork_path)
+        target["branches"][f"release/{line}"] = source["branches"][f"release/{line}"]
+        target["tags"].update({n: s for n, s in source["tags"].items() if n.startswith(f"v{line}.")})
+        self.mirrored.append((fork_path, line))
+
+    def job_status(self, key, name):
+        mr = self.mrs[key]
+        pid = key[0]
+        source = self.repos[pid]["branches"].get(mr["source_branch"], mr.get("merged_sha"))
+        base = set(self.ancestors(self.repos[pid]["branches"][mr["target_branch"]])) if not mr["merged"] else set()
+        changed = [f for sha in self.ancestors(source) if sha not in base for f in self.added[sha]] if not mr["merged"] else mr["changed"]
+        mr["changed"] = changed
+        f = C.Facts(source=mr["source_branch"], target=mr["target_branch"], title=mr["title"],
+                    description=mr["description"], labels=mr["labels"], author=mr["author"], changed=changed,
+                    approvers=mr["approvers"], teams=self.teams, rules=RULES)
+        if name == "build":
+            return "success"
+        return "failed" if failures(C.check_request(f) if name == S.CHECKS else C.check_approvals(f)) else "success"
+
+    def api(self, user):
+        lab = self
+
+        class Api:
+            def get(self, path, params=None):
+                return self.request("GET", path, params)
+
+            find = list = get
+
+            def request(self, method, path, body=None):
+                body = body or {}
+                if "impersonation_tokens" in path or path == "/users":
+                    return [{"id": 5}] if path == "/users" else {"id": 1, "token": "never-printed"}
+                found = re.match(r"^/projects/([^/]+)(/.*)?$", path)
+                ref = urllib.parse.unquote(found.group(1))
+                pid = int(ref) if ref.isdigit() else next((i for i, r in lab.repos.items() if r["path"] == ref), None)
+                if pid is None:
+                    if method == "GET":
+                        return None
+                    lab.deny(404, path)
+                repo, rest = lab.repos[pid], found.group(2) or ""
+                if not rest:
+                    return {"id": pid, "path_with_namespace": repo["path"]}
+                if rest == "/repository/tags" and method == "GET":
+                    return [{"name": n, "commit": {"id": s}} for n, s in repo["tags"].items()]
+                if rest in ("/repository/tags", "/releases"):
+                    if user not in lab.maintainers:
+                        lab.deny(403, path)
+                    repo["tags"][body["tag_name"]] = lab.resolve(pid, body["ref"])
+                    return {}
+                if rest == "/repository/branches":
+                    sha, rule = lab.resolve(pid, body["ref"]), lab.rule(pid, body["branch"])
+                    if rule and not lab.may(user, rule[0]):
+                        contained = any(sha in lab.ancestors(tip) for name, tip in repo["branches"].items()
+                                        if lab.rule(pid, name))
+                        if not (lab.may(user, rule[1]) and contained):
+                            lab.deny(400, path)
+                    repo["branches"][body["branch"]] = sha
+                    return {}
+                if rest.startswith("/repository/branches/"):
+                    name = urllib.parse.unquote(rest.split("/", 3)[3])
+                    return {"commit": {"id": repo["branches"][name]}} if name in repo["branches"] else None
+                if rest == "/repository/commits":
+                    rule = lab.rule(pid, body["branch"])
+                    if rule and not (lab.may(user, rule[0]) and user != "root"):
+                        lab.deny(403, path)
+                    lab.count += 1
+                    sha = f"c{lab.count}"
+                    lab.parent[sha] = repo["branches"].get(body["branch"]) or lab.resolve(pid, body["start_branch"])
+                    lab.added[sha] = [a["file_path"] for a in body["actions"]]
+                    repo["branches"][body["branch"]] = sha
+                    return {"id": sha}
+                if rest.startswith("/repository/files/"):
+                    name = urllib.parse.unquote(rest.split("/", 3)[3])
+                    if method == "GET":
+                        if name not in repo["files"]:
+                            lab.deny(404, path)
+                        return {"content": base64.b64encode(repo["files"][name].encode()).decode()}
+                    repo["files"][name] = body["content"]
+                    return {}
+                if rest == "/merge_requests" and method == "POST":
+                    iid = 1 + sum(1 for key in lab.mrs if key[0] == pid)
+                    lab.mrs[(pid, iid)] = dict(body, author=user, approvers=[], merged=False,
+                                               labels=[l for l in body["labels"].split(",") if l])
+                    return {"iid": iid}
+                found = re.match(r"^/merge_requests/(\d+)(/\w+)?$", rest)
+                if found:
+                    key, action = (pid, int(found.group(1))), found.group(2)
+                    mr = lab.mrs[key]
+                    if action == "/pipelines":
+                        return [{"id": key[1], "status": "failed"}]
+                    if action == "/approve":
+                        mr["approvers"].append(user)
+                        return {}
+                    if action == "/merge":
+                        if not lab.may(user, lab.rule(pid, mr["target_branch"])[1]):
+                            lab.deny(401, path)
+                        if not all(lab.job_status(key, job) == "success" for job in (S.CHECKS, S.GATE)):
+                            lab.deny(405, path)
+                        source = repo["branches"].pop(mr["source_branch"])
+                        assert repo["branches"][mr["target_branch"]] in lab.ancestors(source), "not a fast-forward"
+                        repo["branches"][mr["target_branch"]] = source
+                        mr.update(merged=True, merged_sha=source)
+                        return {}
+                    lab.closed.append(key)
+                    return {}
+                found = re.match(r"^/pipelines/(\d+)/jobs$", rest)
+                if found:
+                    iid = int(found.group(1))
+                    return [{"id": iid * 10 + n, "name": name, "status": lab.job_status((pid, iid), name)}
+                            for n, name in enumerate((S.CHECKS, S.GATE, "build"))]
+                found = re.match(r"^/jobs/(\d+)(/retry)?$", rest)
+                if found:
+                    job = int(found.group(1))
+                    return {"id": job, "status": lab.job_status((pid, job // 10), (S.CHECKS, S.GATE, "build")[job % 10])}
+                raise AssertionError(f"unexpected request: {method} {path}")
+
+        return Api()
+
+
+class ReleaseStory(unittest.TestCase):
+    def play(self, lab, cfg, run_id):
+        lines = []
+        tool = R.Releases(lab.api("root"), cfg, lab.mirror, out=lines.append)
+        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id=run_id,
+                           sleep=lambda s: None, releases=tool)
+        return sim, sim.run("release"), "\n".join(lines)
+
+    def test_release_fix_patch_and_inventory(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        lab = RepoLab(cfg)
+        sim, code, text = self.play(lab, cfg, "1")
+        self.assertEqual(code, 0, text)
+        self.assertEqual([r[0] for r in sim.results],
+                         ["R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11", "R12", "R13"])
+        product, fork, other = lab.repos[1], lab.repos[3], lab.repos[5]
+        self.assertEqual(sorted(product["tags"]), ["v2.3.0", "v2.3.1"])
+        self.assertEqual(fork["branches"]["customer/2.3"], product["tags"]["v2.3.1"])
+        self.assertEqual(fork["tags"]["v2.3.1+bank-a.1"], product["tags"]["v2.3.1"])
+        self.assertEqual(other["branches"]["customer/2.3"], product["tags"]["v2.3.0"])  # bank-b has not taken the patch
+        inventory = lab.repos[6]["files"]["INVENTORY.md"]
+        self.assertIn("| bank-a | payments | 2.3 | active | 2.3.1+bank-a.1 | up to date |", inventory)
+        self.assertIn("| bank-b | payments | 2.3 | active | 2.3.0 (as released; no customer build tagged) | 2.3.1 is available |", inventory)
+        self.assertIn("| bank-a | wallet | 1.8 | active | not installed | — |", inventory)
+        self.assertIn("| payments | 2.3 | 2.3.1 | 2.3.0, 2.3.1 |", inventory)
+        self.assertIn("| wallet | 1.8 | not released yet | none |", inventory)
+        installed = lab.repos[7]["files"]["INSTALLED.md"]
+        self.assertIn("| payments | 2.3 | active | 2.3.1+bank-a.1 | up to date |", installed)
+        self.assertNotIn("bank-b", installed)
+
+        # A second run delivers the next patch on top of the first.
+        sim, code, text = self.play(lab, cfg, "2")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(fork["tags"]["v2.3.2+bank-a.1"], product["tags"]["v2.3.2"])
+        self.assertIn("| bank-a | payments | 2.3 | active | 2.3.2+bank-a.1 | up to date |", lab.repos[6]["files"]["INVENTORY.md"])
+
+    def test_a_customer_branch_can_only_open_at_a_commit_a_protected_branch_contains(self):
+        """Why the product's release line is copied into the customer repository first."""
+        lab = RepoLab(yaml.safe_load(EXAMPLE.read_text()))
+        rita = lab.api("rita")
+        rita.request("POST", "/projects/1/repository/branches", {"branch": "release/2.3", "ref": "main"})
+        lab.api("dana").request("POST", "/projects/1/repository/commits",
+                                {"branch": "fix/WP-1-x", "start_branch": "release/2.3", "actions": [{"file_path": "a"}]})
+        lab.repos[1]["branches"]["release/2.3"] = lab.repos[1]["branches"]["fix/WP-1-x"]
+        rita.request("POST", "/projects/1/releases", {"tag_name": "v2.3.0", "ref": "release/2.3"})
+        lab.repos[3]["tags"]["v2.3.0"] = lab.repos[1]["tags"]["v2.3.0"]  # the tag alone, without the branch
+        with self.assertRaises(S.ApiError):
+            lab.api("root").request("POST", "/projects/3/repository/branches", {"branch": "customer/2.3", "ref": "v2.3.0"})
+        lab.mirror("products/payments", "customers/bank-a/payments", "2.3")
+        lab.api("root").request("POST", "/projects/3/repository/branches", {"branch": "customer/2.3", "ref": "v2.3.0"})
+
+    def test_plan_changes_nothing_and_sync_is_repeatable(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        lab = RepoLab(cfg)
+        rita = lab.api("rita")
+        rita.request("POST", "/projects/1/repository/branches", {"branch": "release/2.3", "ref": "main"})
+        rita.request("POST", "/projects/1/releases", {"tag_name": "v2.3.0", "ref": "release/2.3"})
+        tool = R.Releases(lab.api("root"), cfg, lab.mirror, out=lambda line: None)
+        tool.sync(apply=False)
+        tool.publish(apply=False)
+        self.assertEqual(lab.mirrored, [])
+        self.assertNotIn("customer/2.3", lab.repos[3]["branches"])
+        self.assertIn("customers/bank-a/payments: bring in v2.3.0 from products/payments", tool.changes)
+        self.assertIn("customers/bank-a/payments: open customer/2.3 at v2.3.0", tool.changes)
+        self.assertTrue(any("wallet has no release/1.8 yet" in note for note in tool.notes))
+        tool.sync(apply=True)
+        tool.publish(apply=True)
+        again = R.Releases(lab.api("root"), cfg, lab.mirror, out=lambda line: None)
+        again.sync(apply=True)
+        again.publish(apply=True)
+        self.assertEqual(again.changes, [])
+
+
+class ReleaseTool(unittest.TestCase):
+    def test_versions(self):
+        self.assertEqual(R.version("v2.3.10"), (2, 3, 10))
+        self.assertIsNone(R.version("v2.3.1+bank-a.1"))
+        self.assertIsNone(R.version("2.3.1"))
+        self.assertTrue(R.CUSTOMER_TAG.match("v2.3.1+bank-a.12"))
+        self.assertEqual(R.refspecs("2.3"), ["refs/heads/release/2.3:refs/heads/release/2.3",
+                                             "refs/tags/v2.3.*:refs/tags/v2.3.*"])
+
+    def test_the_token_reaches_git_through_the_environment_only(self):
+        env = R.git_environment("s3cret-token", "/etc/ca.crt")
+        self.assertEqual(env["GIT_SSL_CAINFO"], "/etc/ca.crt")
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertNotIn("s3cret-token", " ".join(f"{k}={v}" for k, v in env.items()
+                                                  if k.startswith("GIT_") and k != "GIT_CONFIG_VALUE_0"))
+        self.assertEqual(base64.b64decode(env["GIT_CONFIG_VALUE_0"].split()[-1]).decode(), "oauth2:s3cret-token")
+        source = (GITLAB / "release.py").read_text()
+        self.assertNotIn("token}@", source)  # never in a URL
+
+    def test_mirroring_with_real_git(self):
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which("git"):
+            self.skipTest("git is not installed")
+        with tempfile.TemporaryDirectory() as d:
+            def git(*args, cwd=None):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                               cwd=cwd, check=True, capture_output=True)
+            work = Path(d) / "work"
+            for name in ("products/payments.git", "customers/bank-a/payments.git"):
+                git("init", "--bare", "--initial-branch=main", str(Path(d) / name))
+            git("init", "--initial-branch=main", str(work))
+            (work / "a").write_text("1")
+            git("add", "a", cwd=work)
+            git("commit", "-m", "one", cwd=work)
+            git("branch", "release/2.3", cwd=work)
+            git("tag", "v2.3.0", cwd=work)
+            git("tag", "v2.4.0", cwd=work)
+            git("push", str(Path(d) / "products/payments.git"), "main", "release/2.3", "v2.3.0", "v2.4.0", cwd=work)
+            mirror = R.git_mirror("file://" + d, "unused", None)
+            mirror("products/payments", "customers/bank-a/payments", "2.3")
+            mirror("products/payments", "customers/bank-a/payments", "2.3")  # repeatable
+            refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)"], capture_output=True, text=True,
+                                  cwd=Path(d) / "customers/bank-a/payments.git").stdout.split()
+            self.assertEqual(refs, ["refs/heads/release/2.3", "refs/tags/v2.3.0"])
 
 
 if __name__ == "__main__":

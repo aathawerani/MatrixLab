@@ -475,7 +475,7 @@ class Platform:
                 continue
             if not self.api.find(f"/projects/{fork['id']}/repository/tags/{quote(tag)}"):
                 self.warn(f"project {path}: cannot create {branch} yet; tag {tag} is not in the fork "
-                          f"(release the product, then bring the tag into the fork)")
+                          f"(release the product, then run gitlab/release.py sync)")
                 continue
             self.change(f"project {path}: create branch {branch} from tag {tag}")
             if self.apply:

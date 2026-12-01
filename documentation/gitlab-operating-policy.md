@@ -21,7 +21,8 @@ The examples use a fictional company and customers (`acme`, `bank-a`, `bank-b`).
 | Structure, teams and access, instance settings, projects, customer forks, protected branches and tags, merge settings, labels, customer inventory, drift detection (sections 2, 4, 6.1, 8, 13) | **Implemented** in `gitlab/opentofu/`, with `gitlab/configure.py` as an independent check; being exercised on the local lab |
 | Repository skeleton, merge request templates, `approval-gate`, work-item and merge-request-block checks, protected paths, agent path check (sections 3.3, 4.4, 6.2, 7, 11) | **Implemented** in `gitlab/policy/` and `gitlab/skeleton/`; being exercised on the local lab |
 | Scenario simulations for access rules and merge request rules | **Implemented** in `gitlab/simulate.py`; being exercised on the local lab |
-| Release flow: release branches and tags, bringing product tags into customer forks, customer branches, patches, upgrades, and their simulations (sections 4, 5) | Designed; not implemented |
+| Release flow: release lines and versions, carrying them into customer repositories, customer branches, patches, the generated inventory, and their simulation (sections 4, 5.1, 13) | **Implemented** in `gitlab/release.py` and `gitlab/simulate.py`; being exercised on the local lab |
+| Upgrades and retiring a release line, customer-specific changes, propagation to other release lines and customers (sections 4.3, 5.1 step 3, 5.2) | Designed; rules in place, flow not simulated |
 | Scanners, backport automation, evidence export, integrations (sections 5, 12, 14, 15) | Designed; not implemented |
 
 ---
@@ -184,6 +185,7 @@ customer/
 
 | Branch | Created from | Purpose | Who merges |
 |---|---|---|---|
+| `release/<major>.<minor>` | copied from the product | The product's release line as received; opened and updated only by the release tool or a release manager, never merged into | nobody |
 | `customer/<major>.<minor>` | product tag `v<major>.<minor>.0` | **What is in production** at this customer | Maintainers, fast-forward only |
 | `patch/WP-<id>` | `customer/<major>.<minor>` | A fix being delivered | — |
 | `upgrade/<major>.<minor>` | product tag of the new version | An upgrade being prepared | — |
@@ -192,6 +194,11 @@ customer/
 | Tag | Meaning |
 |---|---|
 | `v<major>.<minor>.<patch>+<customer>.<n>` | Build `n` of that product version for that customer, as deployed |
+
+A customer repository does not follow the product by itself. `gitlab/release.py sync` copies each
+release line the customer has, with its version tags, from the product, and opens
+`customer/<major>.<minor>` at the first version. (GitLab opens a protected branch only at a commit
+that another protected branch already contains; the copied release line is that branch.)
 
 ### 4.3 Production-truth rule
 
@@ -204,8 +211,9 @@ A change reaches `customer/*` only after it is running in that customer's produc
 4. One delivery at a time per customer branch. A second delivery is rebased onto the first once
    the first is live.
 5. A rejected deployment is never merged.
-6. When an upgrade goes live, `upgrade/2.4` becomes `customer/2.4`, and `customer/2.3` is
-   retired: protected against all pushes and kept for history.
+6. When an upgrade goes live, `customer/2.4` is opened at the product version and `upgrade/2.4`
+   is merged into it by fast-forward; `customer/2.3` is retired: protected against all pushes
+   and kept for history.
 
 ### 4.4 Work items
 
@@ -455,8 +463,16 @@ customers:
 It drives the GitLab configuration (forks, customer branches, protections), backport targets, and
 reports. Release states: `active`, `upgrading`, `retired`. A retired branch is locked, never deleted.
 
-Each customer's `deployment` repository records what is installed in each environment, by tag
-(`payments v2.3.5+bank-a.1`), updated when a delivery is confirmed.
+Two generated pages make it readable without opening branches and tags. `gitlab/release.py`
+writes them from the file and from what GitLab holds, so they cannot drift from either:
+
+- `INVENTORY.md` in `platform/platform-config`: every product with its released versions, and
+  every customer with the release line, its state, the exact version in production
+  (`2.3.5+bank-a.1`) and whether a newer product fix is available.
+- `INSTALLED.md` in each customer's `deployment` repository: the same, for that customer.
+
+"In production" is read from where `customer/<line>` points, which is why the deployed build is
+tagged (section 4.3).
 
 ---
 
