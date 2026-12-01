@@ -102,6 +102,11 @@ merge:
   threads_must_resolve: true
   delete_source_branch: true
 
+# The policy pipeline that runs on every merge request (gitlab/policy).
+policy:
+  image: python:3.12-alpine   # image the policy jobs run in
+  agent_team: agents          # members of this team are agents: they cannot approve
+
 labels:
   - {name: "type::feature",          color: "#1f75cb"}
   - {name: "type::fix",              color: "#dd2b0e"}
@@ -137,3 +142,8 @@ users:
   - {username: sam,         name: Sam Security,     email: sam@acme.example}
   - {username: rita,        name: Rita Release,     email: rita@acme.example}
   - {username: agent-coder, name: Coding Agent,     email: agent-coder@acme.example}
+
+# Lab only. Lets gitlab/simulate.py act as the example users to prove the rules.
+# It creates branches and merge requests: never enable this on a real instance.
+simulation:
+  enabled: true

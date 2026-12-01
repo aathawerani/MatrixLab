@@ -56,6 +56,10 @@ Then:
 2. Trust the lab CA on the Windows host (next section) and sign in.
 3. Apply the GitLab operating policy:
    `sudo bash gitlab/opentofu/run.sh plan gitlab/platform.example.yml`, then `apply`.
+4. Check it independently: `sudo python3 gitlab/configure.py plan --config gitlab/platform.example.yml`
+   should report nothing to change.
+5. Prove the rules: `sudo python3 gitlab/simulate.py --config gitlab/platform.example.yml`
+   (takes 15 to 20 minutes; the runner must be able to reach Docker Hub and PyPI).
 
 The administrator token used by step 3 is in `/etc/gitlab/matrix-admin-token`, valid for 90
 days. To replace it, delete the file and run the build again.

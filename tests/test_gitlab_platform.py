@@ -445,7 +445,7 @@ class OpenTofuConfiguration(unittest.TestCase):
         text = self.MAIN.read_text()
         blocks = re.findall(r'resource "(gitlab_group|gitlab_project|gitlab_user)" "[a-z_]+" \{.*?\n\}\n', text, re.S)
         bodies = re.findall(r'resource "(?:gitlab_group|gitlab_project|gitlab_user)" "[a-z_]+" \{(.*?)\n\}\n', text, re.S)
-        self.assertEqual(len(blocks), 8)
+        self.assertEqual(len(blocks), 9)
         for body in bodies:
             self.assertIn("prevent_destroy = true", body)
 

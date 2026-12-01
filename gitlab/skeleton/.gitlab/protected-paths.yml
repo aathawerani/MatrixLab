@@ -1,0 +1,32 @@
+# Protected paths: a merge request that changes one of them needs an approval from a member
+# of one of the named teams, in addition to the normal approval. Read by the approval-gate
+# job from the TARGET branch, so a merge request cannot relax the rules that judge it.
+#
+#   paths               glob patterns; * stays in one folder, ** crosses folders
+#   approvers           team names (groups under teams/); any one member is enough
+#   requires_change_in  the same merge request must also change a file matching these
+rules:
+  - paths: ["docs/specs/**", "customer/specs/deltas/**"]
+    approvers: [architects]
+    reason: A specification change is a decision.
+
+  - paths: ["docs/adr/**", "docs/architecture/**"]
+    approvers: [architects]
+    reason: Architecture memory.
+
+  - paths: ["docs/fitness/**", "tests/architecture/**"]
+    approvers: [architects]
+    requires_change_in: ["docs/adr/**"]
+    reason: A guardrail is relaxed only with a recorded reason.
+
+  - paths: ["tests/acceptance/**"]
+    approvers: [architects, leads]
+    reason: Tests are never changed to make code pass.
+
+  - paths: ["db/changelog/**"]
+    approvers: [leads]
+    reason: Forward-only schema evolution.
+
+  - paths: [".gitlab-ci.yml", ".gitlab/**"]
+    approvers: [leads]
+    reason: The pipeline is the governance.

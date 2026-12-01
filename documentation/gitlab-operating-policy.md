@@ -19,9 +19,10 @@ The examples use a fictional company and customers (`acme`, `bank-a`, `bank-b`).
 | Part of this policy | State |
 |---|---|
 | Structure, teams and access, instance settings, projects, customer forks, protected branches and tags, merge settings, labels, customer inventory, drift detection (sections 2, 4, 6.1, 8, 13) | **Implemented** in `gitlab/opentofu/`, with `gitlab/configure.py` as an independent check; being exercised on the local lab |
-| Repository skeleton, merge request templates, `approval-gate`, work-item and merge-request-block checks, protected paths, agent path check (sections 3.3, 4.4, 6.2, 7, 11) | Designed; not implemented |
-| Bringing product tags into customer forks, backport automation, evidence export, integrations (sections 5, 12, 14) | Designed; not implemented |
-| Scenario simulations for every rule | Designed; not implemented |
+| Repository skeleton, merge request templates, `approval-gate`, work-item and merge-request-block checks, protected paths, agent path check (sections 3.3, 4.4, 6.2, 7, 11) | **Implemented** in `gitlab/policy/` and `gitlab/skeleton/`; being exercised on the local lab |
+| Scenario simulations for access rules and merge request rules | **Implemented** in `gitlab/simulate.py`; being exercised on the local lab |
+| Release flow: release branches and tags, bringing product tags into customer forks, customer branches, patches, upgrades, and their simulations (sections 4, 5) | Designed; not implemented |
+| Scanners, backport automation, evidence export, integrations (sections 5, 12, 14, 15) | Designed; not implemented |
 
 ---
 

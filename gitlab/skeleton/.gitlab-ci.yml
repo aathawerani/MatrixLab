@@ -1,0 +1,11 @@
+# The product's own pipeline: build, test, scan, package.
+#
+# The policy jobs (merge-request-checks and approval-gate) are not in this file. They are
+# added by the platform's central pipeline and cannot be changed or switched off from here.
+# Keep at least one job in this file, or merge requests get no pipeline and cannot merge.
+
+build:
+  stage: build
+  image: alpine:3.21
+  script:
+    - echo "Replace this job with the product's build and tests."

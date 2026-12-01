@@ -1,0 +1,9 @@
+# Feature flags. Every flag has an owner and a removal date; a flag past its date fails review.
+#
+# flags:
+#   - name: hold-timed-out-debits
+#     owner: lee
+#     added: 2026-01-15
+#     remove_by: 2026-04-15
+#     purpose: Roll out the reconciliation hold customer by customer.
+flags: []

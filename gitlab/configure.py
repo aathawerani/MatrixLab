@@ -200,6 +200,7 @@ class Platform:
         self.changes: list[str] = []
         self.warnings: list[str] = []
         self._user_ids: dict[str, int | None] = {}
+        self._policy_installed: bool | None = None
 
     # -- reporting
     def change(self, text: str) -> None:
@@ -368,7 +369,27 @@ class Platform:
             self.change(f"project {full_path}: " + ", ".join(f"{k}={v}" for k, v in sorted(diff.items())))
             if self.apply:
                 have = self.api.request("PUT", f"/projects/{have['id']}", diff)
+        if code:
+            self.policy_pipeline(full_path, have)
         return have
+
+    def policy_pipeline(self, full_path: str, project: dict) -> None:
+        """Report (never change) whether a code repository runs the central policy pipeline.
+
+        The policy pipeline, its token and the repository skeleton are installed by OpenTofu.
+        """
+        location = f"policy.gitlab-ci.yml@{self.cfg['groups']['admin']}/ci-policy"
+        if self._policy_installed is None:
+            self._policy_installed = self.api.find(f"/projects/{quote(location.split('@')[1])}") is not None
+            if not self._policy_installed:
+                self.out("  note     the policy pipeline is not installed yet (it is applied with OpenTofu)")
+        if not self._policy_installed:
+            return
+        if project.get("ci_config_path") != location:
+            self.warn(f"project {full_path}: does not use the policy pipeline "
+                      f"(CI/CD configuration file is {project.get('ci_config_path') or 'the default'})")
+        if self.api.find(f"/projects/{project['id']}/variables/MATRIX_GATE_TOKEN") is None:
+            self.warn(f"project {full_path}: the approval gate has no token (variable MATRIX_GATE_TOKEN is missing)")
 
     def wait_for_import(self, project_id: int, timeout: int = 180) -> dict:
         deadline = time.time() + timeout
