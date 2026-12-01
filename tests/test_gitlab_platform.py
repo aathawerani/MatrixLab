@@ -115,7 +115,9 @@ class FakeGitLab:
             members = self.members.setdefault(group["id"], [])
             if method == "POST":
                 user = self.users[params["user_id"]]
-                members.append({"username": user["username"], "access_level": params["access_level"]})
+                members.append({"id": user["id"], "username": user["username"], "access_level": params["access_level"]})
+            if method == "PUT":
+                next(m for m in members if str(m["id"]) == rest[1])["access_level"] = params["access_level"]
             return list(members)
         if rest[0] == "labels":
             labels = self.labels.setdefault(group["id"], [])
@@ -283,6 +285,26 @@ class ExampleConfiguration(unittest.TestCase):
         self.assertIn("customer/2.3", self.fake.branches[fork["id"]])
         self.assertIn("project customers/bank-a/payments: create branch customer/2.3 from tag v2.3.0", platform.changes)
 
+    def test_team_members_hold_the_role_their_team_is_invited_with(self):
+        """GitLab grants the lower of the two roles, so a lead must be a Maintainer inside teams/leads."""
+        run(self.fake, self.cfg, apply=True)
+
+        def roles(team):
+            group = next(g for g in self.fake.groups.values() if g["full_path"] == f"teams/{team}")
+            return {m["username"]: m["access_level"] for m in self.fake.members[group["id"]]}
+
+        self.assertEqual(roles("leads"), {"lee": 40})
+        self.assertEqual(roles("release-managers"), {"rita": 40})
+        self.assertEqual(roles("developers"), {"dana": 30, "devi": 30})
+        self.assertEqual(roles("bank-b"), {"devi": 30})
+
+        leads = next(g for g in self.fake.groups.values() if g["full_path"] == "teams/leads")
+        self.fake.members[leads["id"]][0]["access_level"] = 30  # as an earlier version created it
+        platform, _ = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(platform.changes, ["team teams/leads: lee is developer, should be maintainer"])
+        run(self.fake, self.cfg, apply=True)
+        self.assertEqual(roles("leads"), {"lee": 40})
+
     def test_upgrade_then_retire_locks_the_old_line_and_never_deletes_it(self):
         run(self.fake, self.cfg, apply=True)
         fork = self.path_of("customers/bank-a/payments")
@@ -366,6 +388,13 @@ class ConfigurationValidation(unittest.TestCase):
         text = EXAMPLE.read_text()
         self.assertIn("acme.example", text)
         self.assertNotIn("token:", text.replace("token_file:", ""))
+
+
+class OpenTofuTeamRoles(unittest.TestCase):
+    def test_membership_role_follows_the_invitations(self):
+        main = (REPO / "gitlab" / "opentofu" / "main.tf").read_text()
+        self.assertIn("access_level = local.team_role[each.value.team]", main)
+        self.assertNotIn('access_level = "developer"', main)
 
 
 if __name__ == "__main__":

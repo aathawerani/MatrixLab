@@ -301,12 +301,27 @@ class Platform:
                 self.warn(f"group {group_path}: also shared with {share.get('group_full_path', extra_id)} "
                           f"({ACCESS_NAME.get(share['group_access_level'], share['group_access_level'])}), not in the file")
 
-    def members(self, team_path: str, team_id: int | None, usernames: list[str]) -> None:
+    def team_role(self, team: str) -> str:
+        """The role members hold inside their team group.
+
+        GitLab gives an invited team's member the LOWER of their role in the team and the role
+        the team was invited with, so members hold the highest role the team is invited with.
+        """
+        granted = [grants.get(team) for grants in (self.cfg["access"] or {}).values() if grants]
+        return "maintainer" if "maintainer" in granted else "developer"
+
+    def members(self, team_path: str, team_id: int | None, usernames: list[str], role: str = "developer") -> None:
         have = {}
         if team_id is not None:
             have = {m["username"]: m for m in self.api.list(f"/groups/{team_id}/members")}
         for username in usernames:
             if username in have:
+                current = have[username].get("access_level")
+                if current not in (ACCESS[role], ACCESS["owner"]):
+                    self.change(f"team {team_path}: {username} is {ACCESS_NAME.get(current, current)}, should be {role}")
+                    if self.apply:
+                        self.api.request("PUT", f"/groups/{team_id}/members/{have[username]['id']}",
+                                         {"access_level": ACCESS[role]})
                 continue
             uid = self.user_id(username)
             if uid is None and not any(u["username"] == username for u in self.cfg.get("users") or []):
@@ -314,7 +329,7 @@ class Platform:
                 continue
             self.change(f"team {team_path}: add {username}")
             if self.apply and team_id is not None and uid is not None:
-                self.api.request("POST", f"/groups/{team_id}/members", {"user_id": uid, "access_level": ACCESS["developer"]})
+                self.api.request("POST", f"/groups/{team_id}/members", {"user_id": uid, "access_level": ACCESS[role]})
         for username, member in have.items():
             if username not in usernames and member.get("access_level") != ACCESS["owner"]:
                 self.warn(f"team {team_path}: {username} is a member but is not in the file")
@@ -484,7 +499,7 @@ class Platform:
         for team, spec in team_names.items():
             path = f"{g['teams']}/{team}"
             team_ids[team] = self.group(path, teams_id, parent_planned=teams_id is None, project_creation_level="noone")
-            self.members(path, team_ids[team], (spec or {}).get("members") or [])
+            self.members(path, team_ids[team], (spec or {}).get("members") or [], self.team_role(team))
 
         def grants(area: str) -> dict:
             return {f"{g['teams']}/{t}": (team_ids.get(t), role) for t, role in (cfg["access"].get(area) or {}).items()}

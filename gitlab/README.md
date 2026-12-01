@@ -29,6 +29,10 @@ in the YAML (hence `sudo`; or set `GITLAB_TOKEN` yourself), and keeps the state 
   removing one from the YAML makes the plan fail. Memberships, shares, protection rules and
   labels are removed when they are removed from the file; that is how access is revoked.
 - **Drift.** A setting changed by hand in GitLab shows up in the next `plan`.
+- **Roles inside teams.** GitLab gives a member of an invited team the lower of two roles: their
+  role inside the team, and the role the team was invited with. Members are therefore given the
+  highest role their team is invited with (leads are Maintainers inside `teams/leads`). The lab
+  simulation found this: with every member a Developer, no lead could merge.
 
 ## The policy pipeline
 

@@ -30,6 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from configure import Api, ApiError, ConfigError, load_config, quote, read_token  # noqa: E402
 
 REFUSED = {400, 401, 403, 404, 405, 406, 409, 422}
+NOT_MERGEABLE = {405, 406, 422}   # the merge request is not in a state that can merge
+NOT_PERMITTED = {401, 403}        # this user may not merge it
 FINISHED = {"success", "failed", "canceled", "skipped"}
 CHECKS, GATE = "merge-request-checks", "approval-gate"
 
@@ -67,12 +69,15 @@ class Simulation:
         self.out(f"  {'PASS' if ok else 'FAIL'}  {sid}  {text}\n        expected: {expected}; observed: {observed}")
         return ok
 
-    def refused(self, sid: str, text: str, action) -> bool:
+    def refused(self, sid: str, text: str, action, because: tuple[str, set[int]] | None = None) -> bool:
+        """`because` names the reason and its HTTP statuses, when any refusal is not good enough."""
+        reason, statuses = because or ("", REFUSED)
+        expected = f"refused{' because ' + reason if reason else ''}"
         try:
             action()
         except ApiError as exc:
-            return self.record(sid, text, "refused", f"refused (HTTP {exc.status})", exc.status in REFUSED)
-        return self.record(sid, text, "refused", "ALLOWED", False)
+            return self.record(sid, text, expected, f"refused (HTTP {exc.status})", exc.status in statuses)
+        return self.record(sid, text, expected, "ALLOWED", False)
 
     def allowed(self, sid: str, text: str, action):
         try:
@@ -248,14 +253,17 @@ class Simulation:
                             self.block(9005), self.LABELS, {f"sim/P5-{rid}.txt": "x"})
         self.status("P5", "correct merge request passes the checks", CHECKS, "success", self.job_status(good, CHECKS))
         self.status("P6", "without any approval", GATE, "failed", self.job_status(good, GATE))
-        self.refused("P7", f"{self.lead} merges while the gate is red", lambda: self.merge(good, self.lead))
+        # 401 would mean the lead may not merge at all, which is a different (wrong) reason.
+        self.refused("P7", f"{self.lead} merges while the gate is red", lambda: self.merge(good, self.lead),
+                     because=("the pipeline is red", NOT_MERGEABLE))
         self.approve(good, dev)
         self.status("P8", f"after the author {dev} approves their own work", GATE, "failed", self.rerun(good, GATE, dev))
         self.approve(good, self.agent)
         self.status("P9", f"after the agent {self.agent} approves", GATE, "failed", self.rerun(good, GATE, dev))
         self.approve(good, self.lead)
         self.status("P10", f"after {self.lead} approves", GATE, "success", self.rerun(good, GATE, dev))
-        self.refused("P11", f"{dev} (a developer) merges the approved merge request", lambda: self.merge(good, dev))
+        self.refused("P11", f"{dev} (a developer) merges the approved merge request", lambda: self.merge(good, dev),
+                     because=("developers may not merge", NOT_PERMITTED))
         self.allowed("P12", f"{self.lead} merges the approved merge request",
                      lambda: self.merge(good, self.lead, patient=True))
 

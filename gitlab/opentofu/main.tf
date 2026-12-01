@@ -47,6 +47,15 @@ locals {
     { for team, spec in local.cfg.teams : team => try(spec.members, []) },
     { for cust, entry in local.customers : cust => try(entry.members, []) if try(entry.isolated, false) },
   )
+  # A member's role inside the team group caps what an invitation of that team can give:
+  # GitLab grants the lower of "role in the team" and "role the team was invited with".
+  # So members hold the highest role their team is invited with anywhere.
+  role_rank = { guest = 10, reporter = 20, developer = 30, maintainer = 40 }
+  team_role = {
+    for team, members in local.teams : team => max(30, [
+      for area, grants in local.cfg.access : local.role_rank[try(grants[team], "developer")]
+    ]...) >= 40 ? "maintainer" : "developer"
+  }
   memberships = merge([
     for team, members in local.teams : {
       for username in members : "${team}/${username}" => { team = team, username = username }
@@ -262,7 +271,7 @@ resource "gitlab_group_membership" "team" {
 
   group_id     = gitlab_group.team[each.value.team].id
   user_id      = local.user_id[each.value.username]
-  access_level = "developer"
+  access_level = local.team_role[each.value.team]
 }
 
 resource "gitlab_group_share_group" "area" {
