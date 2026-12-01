@@ -48,10 +48,40 @@ if [ -z "${GITLAB_TOKEN:-}" ]; then
   export GITLAB_TOKEN
 fi
 
+pending() {
+  # 0 = GitLab matches the file, 2 = something is still to change, anything else = error
+  set +e
+  tofu -chdir="$here" plan -input=false -detailed-exitcode -var "config_file=$config" >"$state_dir/last-plan.txt" 2>&1
+  local code=$?
+  set -e
+  return $code
+}
+
 case "$action" in
   plan)  tofu -chdir="$here" plan  -input=false -var "config_file=$config" ;;
-  # apply shows the plan again and asks for "yes" before changing anything
-  # One change at a time: GitLab fails when two forks of one project are created together.
-  apply) tofu -chdir="$here" apply -parallelism=1 -var "config_file=$config" ;;
+  apply)
+    # One change at a time: GitLab fails when two forks of one project are created together.
+    # apply shows the plan and asks for "yes" before changing anything.
+    tofu -chdir="$here" apply -parallelism=1 -var "config_file=$config"
+    # Never report success while something is still pending. On a new GitLab the instance
+    # settings (sign-up, project limits) only take effect on a second pass.
+    for pass in 2 3; do
+      if pending; then
+        echo "== Verified: GitLab matches $(basename "$config"); nothing is left to change."
+        exit 0
+      elif [ $? -ne 2 ]; then
+        cat "$state_dir/last-plan.txt" >&2
+        exit 1
+      fi
+      echo "== Some settings are still pending after that pass. Pass $pass:"
+      tofu -chdir="$here" apply -parallelism=1 -var "config_file=$config"
+    done
+    if pending; then
+      echo "== Verified: GitLab matches $(basename "$config"); nothing is left to change."
+    else
+      echo "== GitLab still differs from the file after three passes. See $state_dir/last-plan.txt" >&2
+      exit 1
+    fi
+    ;;
   *) echo "unknown action: $action" >&2; exit 1 ;;
 esac
