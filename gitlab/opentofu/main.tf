@@ -25,6 +25,15 @@ locals {
   customers = try(local.cfg.customers, {})
   users     = { for u in try(local.cfg.users, []) : u.username => u }
 
+  # Top-level paths GitLab refuses for groups.
+  reserved_top_level = [
+    "-", ".well-known", "404.html", "422.html", "500.html", "502.html", "503.html", "admin", "api",
+    "apple-touch-icon.png", "assets", "dashboard", "deploy.html", "explore", "favicon.ico",
+    "favicon.png", "files", "groups", "health_check", "help", "import", "jwt", "login", "oauth",
+    "profile", "projects", "public", "robots.txt", "s", "search", "sitemap", "sitemap.xml",
+    "sitemap.xml.gz", "slash-command-logo.png", "snippets", "unsubscribes", "uploads", "users", "v2",
+  ]
+
   top_groups = {
     teams     = { path = local.g.teams, creation = "noone" }
     products  = { path = local.g.products, creation = "maintainer" }
@@ -173,6 +182,10 @@ resource "gitlab_group" "top" {
 
   lifecycle {
     prevent_destroy = true
+    precondition {
+      condition     = !contains(local.reserved_top_level, lower(each.value.path))
+      error_message = "groups.${each.key}: '${each.value.path}' is a name GitLab reserves; choose another."
+    }
   }
 }
 

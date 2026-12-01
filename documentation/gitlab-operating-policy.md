@@ -68,7 +68,7 @@ customers/                  one subgroup per customer; Private, classified Confi
     payments
     deployment
 dev/                        sandbox: demos, proofs of concept; developers may create projects
-admin/
+platform/
   platform-config           the configuration and customer inventory that drive this setup
 ```
 
@@ -81,13 +81,14 @@ Access is granted by inviting a **team group** into a group, never by adding ind
 | `products/` | Developer | Maintainer | Developer | Developer | Maintainer | Developer |
 | `customers/<customer>/` | Developer (only if assigned) | Maintainer | Developer | Developer | Maintainer | — |
 | `dev/` | Developer, may create projects | Maintainer | — | — | — | Developer |
-| `admin/` | — | — | — | — | — | — |
+| `platform/` | — | — | — | — | — | — |
 
 - A customer subgroup is visible only to its members. By default the `developers` team is invited
   to every customer; a customer whose contract requires isolation gets its own team
   (`teams/bank-a`) instead.
 - Joining, leaving or changing role happens in `teams/` only.
-- `admin/` is restricted to platform administrators.
+- `platform/` is restricted to platform administrators. (It cannot be called `admin`: GitLab
+  reserves that name, along with `api`, `groups`, `projects`, `users` and others.)
 
 GitLab Free can restrict protected branches by **role** only (Developer or Maintainer), not to
 named people or groups. "Who merges" in this policy therefore means the Maintainer role, which is
@@ -439,7 +440,7 @@ them to every project from one definition.
 ## 13. Customer inventory
 
 The single source of truth for which customer runs which product and release is a file in
-`admin/platform-config`:
+`platform/platform-config`:
 
 ```yaml
 products:

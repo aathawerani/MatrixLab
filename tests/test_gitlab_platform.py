@@ -219,13 +219,13 @@ class ExampleConfiguration(unittest.TestCase):
     def test_apply_builds_the_structure_and_second_apply_changes_nothing(self):
         run(self.fake, self.cfg, apply=True)
         groups = {g["full_path"] for g in self.fake.groups.values()}
-        for expected in ("teams/developers", "teams/agents", "teams/bank-b", "products", "dev", "admin",
+        for expected in ("teams/developers", "teams/agents", "teams/bank-b", "products", "dev", "platform",
                          "customers/bank-a", "customers/bank-b"):
             self.assertIn(expected, groups)
         self.assertNotIn("teams/bank-a", groups)
         projects = {p["path_with_namespace"] for p in self.fake.projects.values()}
         self.assertEqual(projects, {
-            "admin/platform-config", "products/payments", "products/wallet",
+            "platform/platform-config", "products/payments", "products/wallet",
             "customers/bank-a/payments", "customers/bank-a/wallet", "customers/bank-a/deployment",
             "customers/bank-b/payments", "customers/bank-b/deployment"})
         self.assertTrue(all(g["visibility"] == "private" for g in self.fake.groups.values()))
@@ -252,7 +252,7 @@ class ExampleConfiguration(unittest.TestCase):
         self.assertNotIn("teams/developers", shares("customers"))
         self.assertEqual(shares("customers/bank-a"), {"teams/developers": 30})
         self.assertEqual(shares("customers/bank-b"), {"teams/bank-b": 30})
-        self.assertEqual(shares("admin"), {})
+        self.assertEqual(shares("platform"), {})
         self.assertEqual(by_path["dev"]["project_creation_level"], "developer")
         self.assertEqual(by_path["products"]["project_creation_level"], "maintainer")
 
@@ -311,7 +311,7 @@ class ExampleConfiguration(unittest.TestCase):
         self.fake.settings["signup_enabled"] = True
         by_path = {g["full_path"]: g for g in self.fake.groups.values()}
         rogue = by_path["teams/security"]
-        by_path["admin"]["shared_with_groups"].append(
+        by_path["platform"]["shared_with_groups"].append(
             {"group_id": rogue["id"], "group_access_level": 50, "group_full_path": "teams/security"})
 
         plan, _ = run(self.fake, self.cfg, apply=False)
@@ -319,7 +319,7 @@ class ExampleConfiguration(unittest.TestCase):
         self.assertIn("instance settings: signup_enabled=False", text)
         self.assertIn("project products/payments: merge_method=ff", text)
         self.assertIn("project products/payments: protect main (push: none, merge: maintainer)", text)
-        self.assertTrue(any("group admin: also shared with teams/security (owner)" in w for w in plan.warnings))
+        self.assertTrue(any("group platform: also shared with teams/security (owner)" in w for w in plan.warnings))
 
         run(self.fake, self.cfg, apply=True)
         self.assertEqual(product["merge_method"], "ff")
@@ -354,6 +354,8 @@ class ConfigurationValidation(unittest.TestCase):
             (lambda c: c["products"]["payments"].update({"supported_releases": [2.3]}), "quoted"),
             (lambda c: c["merge"].update({"method": "squash"}), "merge.method"),
             (lambda c: c["branches"]["product"][0].update({"push": "owner"}), "push must be"),
+            (lambda c: c["groups"].update({"admin": "admin"}), "GitLab reserves"),
+            (lambda c: c["groups"].update({"products": "projects"}), "GitLab reserves"),
         ]
         for mutate, message in cases:
             with self.assertRaises(P.ConfigError) as ctx:

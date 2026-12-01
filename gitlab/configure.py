@@ -107,6 +107,15 @@ class Api:
 
 # ---------------------------------------------------------------- configuration
 
+# Top-level paths GitLab refuses for groups (from its "reserved names" documentation).
+RESERVED_TOP_LEVEL = frozenset("""
+- .well-known 404.html 422.html 500.html 502.html 503.html admin api apple-touch-icon.png
+assets dashboard deploy.html explore favicon.ico favicon.png files groups health_check help
+import jwt login oauth profile projects public robots.txt s search sitemap sitemap.xml
+sitemap.xml.gz slash-command-logo.png snippets unsubscribes uploads users v2
+""".split())
+
+
 def load_config(path: Path) -> dict:
     cfg = yaml.safe_load(path.read_text()) or {}
     errors = []
@@ -119,6 +128,8 @@ def load_config(path: Path) -> dict:
     for key in ("teams", "products", "customers", "sandbox", "admin"):
         if key not in groups:
             errors.append(f"groups.{key} is required")
+        elif str(groups[key]).lower() in RESERVED_TOP_LEVEL:
+            errors.append(f"groups.{key}: {groups[key]!r} is a name GitLab reserves; choose another")
     teams = cfg["teams"] or {}
     for area, grants in (cfg["access"] or {}).items():
         if area not in ("products", "customers", "sandbox"):

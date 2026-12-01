@@ -1,6 +1,6 @@
 # GitLab operating policy as configuration: a fictional company, "acme".
 # Copy this file, change it to describe your company, and keep your copy private
-# (for example in the admin/platform-config project). Then:
+# (for example in the platform/platform-config project). Then:
 #
 #   sudo bash gitlab/opentofu/run.sh plan  <your file>
 #   sudo bash gitlab/opentofu/run.sh apply <your file>
@@ -24,13 +24,14 @@ instance:
   require_two_factor: false
   two_factor_grace_hours: 48
 
-# Top-level group names.
+# Top-level group names. GitLab reserves some names (admin, api, groups, projects,
+# users, help, ...); the tools refuse those before anything is created.
 groups:
   teams: teams
   products: products
   customers: customers
   sandbox: dev
-  admin: admin
+  admin: platform
 
 # People are managed here and nowhere else. Members are GitLab usernames.
 teams:

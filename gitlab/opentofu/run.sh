@@ -19,7 +19,13 @@ if ! command -v tofu >/dev/null 2>&1; then
   installer=$(mktemp)
   curl --proto '=https' --tlsv1.2 -fsSL https://get.opentofu.org/install-opentofu.sh -o "$installer"
   chmod +x "$installer"
-  "$installer" --install-method deb
+  # Ubuntu's automatic updates often hold the package lock just after boot: retry.
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    "$installer" --install-method deb && break
+    [ "$attempt" = 10 ] && { echo "OpenTofu could not be installed." >&2; exit 1; }
+    echo "== The package manager is busy; trying again in 30 seconds ($attempt/10)"
+    sleep 30
+  done
   rm -f "$installer"
 fi
 
@@ -45,6 +51,7 @@ fi
 case "$action" in
   plan)  tofu -chdir="$here" plan  -input=false -var "config_file=$config" ;;
   # apply shows the plan again and asks for "yes" before changing anything
-  apply) tofu -chdir="$here" apply -var "config_file=$config" ;;
+  # One change at a time: GitLab fails when two forks of one project are created together.
+  apply) tofu -chdir="$here" apply -parallelism=1 -var "config_file=$config" ;;
   *) echo "unknown action: $action" >&2; exit 1 ;;
 esac
