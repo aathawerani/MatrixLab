@@ -69,6 +69,9 @@ Then:
 The administrator token used by step 3 is in `/etc/gitlab/matrix-admin-token`, valid for 90
 days. To replace it, delete the file and run the build again.
 
+Once a commit is proven here, a real GitLab follows
+`documentation/runbooks/gitlab-operating-policy-rollout.md`.
+
 ## Reaching GitLab from the Windows host
 
 The host is on the lab network, so no tunnel is needed.

@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -47,6 +49,7 @@ check:
       CHECK
 """
 FINISHED = {"success", "failed", "canceled", "skipped"}
+PROOF = re.compile(r"\b([123]\. (?:the runner|PyYAML|the job) .*?)\s*(?:\x1b\[[0-9;]*m)*$")
 
 
 def trace(api: Api, project: int, job: int) -> str:
@@ -83,8 +86,9 @@ def check(api, image: str, out=print, sleep=time.sleep, timeout: int = 900, name
         lines = [line for line in log.splitlines() if line.strip()]
         if pipeline["status"] == "success":
             for line in lines:
-                if line[:2] in ("1.", "2.", "3."):
-                    out("  " + line)
+                found = PROOF.search(line)  # GitLab prefixes log lines with a timestamp and colour codes
+                if found and "echo" not in line:
+                    out("  " + found.group(1))
             out("PASSED: the runner can run the policy jobs.")
             return 0
         out(f"FAILED: the job ended as {pipeline['status']}. The end of its log:")
@@ -97,6 +101,14 @@ def check(api, image: str, out=print, sleep=time.sleep, timeout: int = 900, name
             out("Removed the temporary project.")
         except ApiError:
             out(f"Could not remove {project['path_with_namespace']}; delete it by hand.")
+        else:
+            # GitLab first schedules the deletion and renames the project; ask for it now.
+            try:
+                renamed = api.get(f"/projects/{project['id']}")["path_with_namespace"]
+                api.request("DELETE", f"/projects/{project['id']}?permanently_remove=true"
+                                      f"&full_path={urllib.parse.quote(renamed, safe='')}")
+            except (ApiError, KeyError, TypeError):
+                pass  # it is removed after GitLab's waiting period instead
 
 
 def main(argv: list[str] | None = None) -> int:

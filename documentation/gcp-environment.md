@@ -97,6 +97,25 @@ is registered with the Docker executor (`alpine:3.21`, 2 CPUs, 4 GB, one job at 
 trusts the CA. Administrators reach GitLab through `scripts/client/gitlab-tunnel.zsh`.
 See `runbooks/gitlab-private-https.md`.
 
+## GitLab structure and operating policy (25 November and 2 December 2026)
+
+- 25 November: IT chose Identity-Aware Proxy over a VPN for developer access (ports 22 and 443
+  to VM01 only; developers get no shell on any VM). A sandbox group `dev` with the projects
+  `demos` and `pocs` and one administrator-owned user account were created by hand. Access for
+  developers is not open yet.
+- 2 December: the operating policy was applied from a private platform file started from
+  `gitlab/platform.starter.yml`, following `runbooks/gitlab-operating-policy-rollout.md`. The
+  existing `dev` group was adopted, not recreated; its two projects were not touched. Result:
+  groups `teams` (six teams), `products`, `customers`, `platform`; projects
+  `platform/platform-config` (holds the private file and the inventory) and `platform/ci-policy`
+  (the generated policy pipeline). No products, customers or accounts were created.
+- The Runner on VM02 gained `extra_hosts` for GitLab's name, and `gitlab/runner_check.py`
+  passed: its jobs can pull the policy image, install PyYAML and reach GitLab's API.
+- OpenTofu is installed on VM01; its state is in `/var/lib/matrix-platform`. The tools'
+  administrator token is in `/etc/gitlab/matrix-admin-token` (90 days). The private file is
+  `/etc/matrix-platform/platform.yml`. A GitLab backup and a configuration backup were taken
+  before the apply.
+
 Also observed: Docker Engine is installed on VM01 but unused; GitLab's NGINX status page listens
 on `0.0.0.0:8060` (VM01 has no external IP; restrict to `127.0.0.1` when GitLab is managed by the
 role).

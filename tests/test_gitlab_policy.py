@@ -802,9 +802,16 @@ class RunnerCheck(unittest.TestCase):
         return code, calls, "\n".join(lines)
 
     def test_success_reports_the_three_proofs_and_removes_the_project(self):
-        code, calls, text = self.run_check("success", "noise\n1. pulled\n2. PyYAML installed\n3. reached\n")
+        stamp = "2026-12-02T11:37:01.123456Z 01O "  # GitLab prefixes every log line
+        log = (stamp + "\x1b[32;1m$ echo \"1. the runner started the job\"\x1b[0;m\n"
+               + stamp + "1. the runner started the job and pulled python:3.12-alpine\n"
+               + stamp + "2. PyYAML installed\n"
+               + stamp + "3. the job reached GitLab's API and trusts its certificate (job 12 )\n")
+        code, calls, text = self.run_check("success", log)
         self.assertEqual(code, 0)
-        self.assertIn("  3. reached", text)
+        self.assertEqual([l for l in text.splitlines() if l.startswith("  ")],
+                         ["  1. the runner started the job and pulled python:3.12-alpine", "  2. PyYAML installed",
+                          "  3. the job reached GitLab's API and trusts its certificate (job 12 )"])
         self.assertIn("PASSED", text)
         self.assertEqual(calls[-1], ("DELETE", "/projects/9"))
 
@@ -835,6 +842,53 @@ class RunnerCheck(unittest.TestCase):
                 self.assertNotIn("$token", line)
         self.assertIn("umask 077", script)
         self.assertIn("-H @<(", script)  # the header is passed through a file descriptor, not an argument
+
+
+class StatusAndStore(unittest.TestCase):
+    def test_status_reports_unmanaged_projects_and_invitations(self):
+        status = load("matrix_status", GITLAB / "status.py")
+        cfg = yaml.safe_load((GITLAB / "platform.starter.yml").read_text())
+
+        class Api:
+            def get(self, path, params=None):
+                if path == "/application/settings":
+                    return {"signup_enabled": False, "default_projects_limit": 0}
+                return {"visibility": "private", "project_creation_level": "developer",
+                        "shared_with_groups": [{"group_full_path": "teams/leads", "group_access_level": 40}]}
+
+            def list(self, path, params=None):
+                if path == "/groups":
+                    return [{"full_path": "dev"}, {"full_path": "legacy"}, {"full_path": "teams/leads"}]
+                if path == "/projects":
+                    return [{"path_with_namespace": "dev/pocs", "ci_config_path": None,
+                             "last_activity_at": "2026-11-25T07:18:00Z", "default_branch": "main"}]
+                return [{"username": "jane", "state": "active", "projects_limit": 5, "can_create_group": True}]
+
+        text = "\n".join(status.report(Api(), cfg))
+        self.assertIn("  signup_enabled: False", text)
+        self.assertIn("  legacy   (not in the file)", text)
+        self.assertIn("      invited: teams/leads as maintainer", text)
+        self.assertIn("      pipeline file: default, last activity: 2026-11-25T07:18, opens on: main", text)
+        self.assertIn("  jane: active", text)
+
+    def test_store_keeps_the_platform_file_with_the_administrators(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        lab = RepoLab(cfg)
+        tool = R.Releases(lab.api("root"), cfg, lab.mirror, out=lambda line: None)
+        tool.store(EXAMPLE)
+        self.assertEqual(lab.repos[6]["files"]["platform.yml"], EXAMPLE.read_text())
+        tool.store(EXAMPLE)
+        self.assertEqual(tool.changes, ["platform/platform-config: add platform.yml"])  # unchanged the second time
+
+    def test_the_rollout_runbook_names_commands_that_exist(self):
+        runbook = (REPO / "documentation" / "runbooks" / "gitlab-operating-policy-rollout.md").read_text()
+        for path in set(re.findall(r"(?:gitlab|scripts)/[\w./-]+\.(?:py|sh|yml)", runbook)):
+            self.assertTrue((REPO / path).exists(), path)
+        for command in ("adopt", "plan", "apply"):
+            self.assertIn(f"run.sh {command}", runbook)
+        for word in ("release.py store", "status.py", "0 to destroy", "Rollback"):
+            self.assertIn(word, runbook)
+        self.assertNotIn("gitlab-runner list", runbook.replace("do\nnot use `gitlab-runner list`", ""))
 
 
 if __name__ == "__main__":

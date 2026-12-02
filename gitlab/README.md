@@ -12,6 +12,7 @@ YAML file. `platform.example.yml` describes a fictional company; copy it and cha
 | `skeleton/` | **What a new product repository starts with**: folders, merge request templates, protected paths, `AGENTS.md` |
 | `configure.py` | **Independent check** of the same file, written separately against GitLab's API. Reports what OpenTofu cannot see, and creates customer branches from product tags |
 | `release.py` | **Carries product releases into customer repositories** and publishes the inventory: who runs which version |
+| `status.py` | **Shows what a GitLab looks like now**, read-only; saved before a first apply, it is the rollback record |
 | `runner_check.py` | **Checks the runner** can pull the policy image, install PyYAML and reach GitLab, in a temporary project |
 | `simulate.py` | **Lab only.** Acts as the example users and tries to break each rule |
 
@@ -58,6 +59,9 @@ sudo bash gitlab/opentofu/run.sh adopt <your file>           # existing groups; 
 sudo bash gitlab/opentofu/run.sh plan  <your file>           # read every line; expect "0 to destroy"
 sudo bash gitlab/opentofu/run.sh apply <your file>
 ```
+
+The full sequence, with the go/no-go checks, the backup and the rollback, is the runbook
+`documentation/runbooks/gitlab-operating-policy-rollout.md`.
 
 What is inside an adopted group is left alone: projects the file does not name are never
 changed. The plan shows any setting of the group itself that would change. Existing accounts

@@ -4,6 +4,7 @@
     sudo python3 gitlab/release.py plan      --config gitlab/platform.example.yml
     sudo python3 gitlab/release.py sync      --config gitlab/platform.example.yml
     sudo python3 gitlab/release.py inventory --config gitlab/platform.example.yml
+    sudo python3 gitlab/release.py store     --config <your private file>
 
 plan       shows what sync would do and changes nothing.
 sync       for every customer repository and every release line that customer has:
@@ -11,6 +12,9 @@ sync       for every customer repository and every release line that customer ha
                 customer repository (a customer repository never follows the product by itself);
              2. opens customer/<line> at v<line>.0 when the line is active and not yet open;
            then publishes the inventory.
+store      keeps a copy of the platform file itself as platform.yml in
+           <admin group>/platform-config (visible to administrators only), then does inventory.
+           Run it after every apply, so the file has a history and a second home.
 inventory  writes INVENTORY.md to <admin group>/platform-config, from the platform file and from
            what GitLab holds; puts each customer's version into the description of their
            repository; and writes INSTALLED.md for customers that have a deployment project.
@@ -283,6 +287,11 @@ class Releases:
                     "description": f"Build {build.group(5)} of {product} {text(build.groups()[:3])} for {customer}, "
                                    "as deployed to production."})
 
+    def store(self, config_file: Path) -> None:
+        """Keep the platform file itself in the administrators' project, with its history."""
+        self.out("Platform file")
+        self.write(True, f"{self.groups['admin']}/platform-config", "platform.yml", Path(config_file).read_text())
+
     def publish(self, apply: bool) -> dict:
         self.out("Inventory")
         data = self.gather()
@@ -314,7 +323,7 @@ class Releases:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["plan", "sync", "inventory"])
+    parser.add_argument("command", choices=["plan", "sync", "inventory", "store"])
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -330,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command in ("plan", "sync"):
             releases.sync(apply)
+        if args.command == "store":
+            releases.store(args.config)
         releases.publish(apply)
     except (ApiError, RuntimeError) as exc:
         print(f"\nStopped: {exc}", file=sys.stderr)
