@@ -12,6 +12,7 @@ YAML file. `platform.example.yml` describes a fictional company; copy it and cha
 | `skeleton/` | **What a new product repository starts with**: folders, merge request templates, protected paths, `AGENTS.md` |
 | `configure.py` | **Independent check** of the same file, written separately against GitLab's API. Reports what OpenTofu cannot see, and creates customer branches from product tags |
 | `release.py` | **Carries product releases into customer repositories** and publishes the inventory: who runs which version |
+| `runner_check.py` | **Checks the runner** can pull the policy image, install PyYAML and reach GitLab, in a temporary project |
 | `simulate.py` | **Lab only.** Acts as the example users and tries to break each rule |
 
 ## Apply the structure with OpenTofu
@@ -50,6 +51,8 @@ If the GitLab already has a top-level group with one of the names in the file (o
 sandbox), take it under management first, or the apply stops with "already taken":
 
 ```bash
+sudo bash scripts/gitlab/create-admin-token.sh               # the tools' token, in a root-only file
+sudo python3 gitlab/runner_check.py --config <your file>     # can the runner run the policy jobs?
 sudo python3 gitlab/configure.py plan --config <your file>   # preview; needs nothing installed
 sudo bash gitlab/opentofu/run.sh adopt <your file>           # existing groups; changes nothing in GitLab
 sudo bash gitlab/opentofu/run.sh plan  <your file>           # read every line; expect "0 to destroy"

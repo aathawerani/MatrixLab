@@ -780,5 +780,62 @@ class ReleaseTool(unittest.TestCase):
             self.assertEqual(refs, ["refs/heads/release/2.3", "refs/tags/v2.3.0"])
 
 
+class RunnerCheck(unittest.TestCase):
+    def setUp(self):
+        self.rc = load("matrix_runner_check", GITLAB / "runner_check.py")
+
+    def run_check(self, status, log="", pipelines=True):
+        calls, lines = [], []
+
+        class Api:
+            def request(self, method, path, body=None):
+                calls.append((method, path))
+                return {"id": 9, "path_with_namespace": "root/x", "default_branch": "main"} if path == "/projects" else None
+
+            def get(self, path, params=None):
+                if path.endswith("/pipelines"):
+                    return [{"id": 4, "status": status}] if pipelines else []
+                return [{"id": 6}]
+
+        code = self.rc.check(Api(), "python:3.12-alpine", out=lines.append, sleep=lambda s: None, timeout=0 if not pipelines else 60,
+                             name="x", read_trace=lambda api, project, job: log)
+        return code, calls, "\n".join(lines)
+
+    def test_success_reports_the_three_proofs_and_removes_the_project(self):
+        code, calls, text = self.run_check("success", "noise\n1. pulled\n2. PyYAML installed\n3. reached\n")
+        self.assertEqual(code, 0)
+        self.assertIn("  3. reached", text)
+        self.assertIn("PASSED", text)
+        self.assertEqual(calls[-1], ("DELETE", "/projects/9"))
+
+    def test_failure_shows_the_end_of_the_log_and_still_cleans_up(self):
+        code, calls, text = self.run_check("failed", "pulling\nERROR: could not resolve host\n")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR: could not resolve host", text)
+        self.assertEqual(calls[-1], ("DELETE", "/projects/9"))
+
+    def test_no_runner_is_explained(self):
+        code, calls, text = self.run_check("pending", pipelines=False)
+        self.assertEqual(code, 1)
+        self.assertIn("Is a runner online", text)
+        self.assertEqual(calls[-1], ("DELETE", "/projects/9"))
+
+    def test_the_job_does_what_the_policy_jobs_need(self):
+        pipeline = yaml.safe_load(self.rc.PIPELINE.format(image="python:3.12-alpine"))
+        script = "\n".join(pipeline["check"]["script"])
+        for needed in ("pip install", "pyyaml", "CI_SERVER_TLS_CA_FILE", "CI_API_V4_URL", "JOB-TOKEN"):
+            self.assertIn(needed, script)
+        policy = (GITLAB / "policy" / "pipeline.gitlab-ci.yml.tftpl").read_text()
+        self.assertIn("pip install --quiet --disable-pip-version-check --root-user-action=ignore pyyaml", policy)
+
+    def test_the_token_script_never_prints_the_token(self):
+        script = (REPO / "scripts" / "gitlab" / "create-admin-token.sh").read_text()
+        for line in script.splitlines():
+            if line.strip().startswith("echo"):
+                self.assertNotIn("$token", line)
+        self.assertIn("umask 077", script)
+        self.assertIn("-H @<(", script)  # the header is passed through a file descriptor, not an argument
+
+
 if __name__ == "__main__":
     unittest.main()
