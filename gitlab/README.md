@@ -92,6 +92,12 @@ repository, opens `customer/2.3` at `v2.3.0` when the line is `active`, and rewr
   release line, state, exact version in production and whether a product fix is waiting.
 - `INSTALLED.md` in each customer's `deployment` project.
 
+It also puts the version where it is seen first. Each customer repository's description reads
+"In production at bank-a: 2.3.1+bank-a.1 (release line 2.3)", so the list under
+`customers/bank-a` shows every product's version; the repository opens on `customer/2.3`, the
+code that is in production; and each tagged build is listed under its **Deploy > Releases**.
+Each product's description gives its latest version.
+
 A fix then reaches a customer as a patch: branch `patch/WP-<id>` at the new product version,
 merge request into `customer/2.3`, deploy, merge, and tag the deployed build
 `v2.3.1+bank-a.1`. That tag is what the inventory reports as "in production".

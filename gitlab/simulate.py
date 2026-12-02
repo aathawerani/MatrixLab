@@ -21,6 +21,7 @@ import argparse
 import base64
 import datetime
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -36,6 +37,8 @@ NOT_MERGEABLE = {405, 406, 422}   # the merge request is not in a state that can
 NOT_PERMITTED = {401, 403}        # this user may not merge it
 FINISHED = {"success", "failed", "canceled", "skipped"}
 CHECKS, GATE = "merge-request-checks", "approval-gate"
+# Work packages 9000-9199 belong to the simulation.
+SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-work-item-.+)$")
 
 
 class Simulation:
@@ -414,6 +417,13 @@ class Simulation:
         shown = expected in page
         self.record("R13", f"the inventory shows {customer} running {self.product} {expected}",
                     "shown", "shown" if shown else "NOT SHOWN", shown)
+        seen = self.admin.find(self.project(fork_path)) or {}
+        listed = [r["tag_name"] for r in self.admin.list(f"/projects/{fork['id']}/releases")]
+        missing = [what for what, ok in (("the version in its description", expected in (seen.get("description") or "")),
+                                         (f"{cust} as the branch it opens on", seen.get("default_branch") == cust),
+                                         (f"{expected} under Releases", f"v{expected}" in listed)) if not ok]
+        self.record("R14", f"opening {fork_path} shows what {customer} runs", "shown",
+                    "shown" if not missing else "MISSING: " + ", ".join(missing), not missing)
 
     # ------------------------------------------------------------ run
 
@@ -432,9 +442,20 @@ class Simulation:
             if only in (None, "release"):
                 self.release()
         finally:
+            projects = {self.pid}
             for pid, iid in self.merge_requests:
+                projects.add(pid)
                 try:
                     self.admin.request("PUT", f"/projects/{pid}/merge_requests/{iid}", {"state_event": "close"})
+                except ApiError:
+                    pass
+            # Remove the simulation's work branches (this run's and earlier runs'). The merge
+            # requests stay, closed, with their pipelines and changes.
+            for pid in projects:
+                try:
+                    for branch in self.admin.list(f"/projects/{pid}/repository/branches"):
+                        if SIMULATION_BRANCH.match(branch["name"]):
+                            self.admin.request("DELETE", f"/projects/{pid}/repository/branches/{quote(branch['name'])}")
                 except ApiError:
                     pass
         failed = [r for r in self.results if not r[4]]

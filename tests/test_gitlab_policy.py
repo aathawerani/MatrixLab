@@ -303,7 +303,7 @@ class FakeLab:
         self.teams = {team: spec["members"] for team, spec in cfg["teams"].items()}
         self.maintainers = set(self.teams["leads"]) | set(self.teams["release-managers"])
         self.mrs, self.job_ids, self.closed, self.revoked = {}, {}, [], []
-        self.files = {}
+        self.files, self.deleted = {}, []
 
     def deny(self, status, method, path):
         if self.enforce:
@@ -360,6 +360,11 @@ class FakeLab:
                         lab.deny(403, method, path)
                     lab.files.setdefault(body["branch"], []).extend(a["file_path"] for a in body["actions"])
                     return {"id": "sha"}
+                if method == "GET" and path == "/projects/1/repository/branches":
+                    return [{"name": name} for name in ["main", *lab.files]]
+                if method == "DELETE" and path.startswith("/projects/1/repository/branches/"):
+                    lab.deleted.append(urllib.parse.unquote(path.rsplit("/", 1)[1]))
+                    return None
                 if path == "/projects/1/repository/tags":
                     if user not in lab.maintainers:
                         lab.deny(403, method, path)
@@ -422,6 +427,7 @@ class SimulationScenarios(unittest.TestCase):
         self.assertEqual(ids, [f"A{n}" for n in range(1, 11)] + [f"P{n}" for n in range(1, 15)])
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
+        self.assertEqual(sorted(lab.deleted), sorted(lab.files))  # its work branches are removed; main is not
 
     def test_a_gitlab_that_enforces_nothing_is_caught(self):
         sim, code, _, text = self.run_simulation(enforce=False)
@@ -468,7 +474,8 @@ class RepoLab:
         self.teams = {team: spec["members"] for team, spec in cfg["teams"].items()}
         self.maintainers = set(self.teams["leads"]) | set(self.teams["release-managers"]) | {"root"}
         self.parent, self.added, self.count = {"c0": None}, {"c0": []}, 0
-        self.repos = {i + 1: {"path": path, "branches": {"main": "c0"}, "tags": {}, "files": {}}
+        self.repos = {i + 1: {"path": path, "branches": {"main": "c0"}, "tags": {}, "files": {},
+                              "releases": [], "settings": {"description": None, "default_branch": "main"}}
                       for i, path in enumerate(self.PATHS)}
         self.mrs, self.closed, self.mirrored = {}, [], []
 
@@ -543,14 +550,27 @@ class RepoLab:
                     lab.deny(404, path)
                 repo, rest = lab.repos[pid], found.group(2) or ""
                 if not rest:
-                    return {"id": pid, "path_with_namespace": repo["path"]}
+                    if method == "PUT":
+                        repo["settings"].update(body)
+                    return {"id": pid, "path_with_namespace": repo["path"], **repo["settings"]}
+                if rest == "/releases" and method == "GET":
+                    return [{"tag_name": name} for name in repo["releases"]]
                 if rest == "/repository/tags" and method == "GET":
                     return [{"name": n, "commit": {"id": s}} for n, s in repo["tags"].items()]
                 if rest in ("/repository/tags", "/releases"):
                     if user not in lab.maintainers:
                         lab.deny(403, path)
-                    repo["tags"][body["tag_name"]] = lab.resolve(pid, body["ref"])
+                    if "ref" in body:
+                        repo["tags"][body["tag_name"]] = lab.resolve(pid, body["ref"])
+                    assert body["tag_name"] in repo["tags"], "a release needs its tag"
+                    if rest == "/releases":
+                        repo["releases"].append(body["tag_name"])
                     return {}
+                if rest == "/repository/branches" and method == "GET":
+                    return [{"name": name} for name in repo["branches"]]
+                if rest.startswith("/repository/branches/") and method == "DELETE":
+                    del repo["branches"][urllib.parse.unquote(rest.split("/", 3)[3])]
+                    return None
                 if rest == "/repository/branches":
                     sha, rule = lab.resolve(pid, body["ref"]), lab.rule(pid, body["branch"])
                     if rule and not lab.may(user, rule[0]):
@@ -635,7 +655,19 @@ class ReleaseStory(unittest.TestCase):
         sim, code, text = self.play(lab, cfg, "1")
         self.assertEqual(code, 0, text)
         self.assertEqual([r[0] for r in sim.results],
-                         ["R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11", "R12", "R13"])
+                         ["R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11", "R12",
+                          "R13", "R14"])
+        self.assertEqual(lab.repos[3]["settings"], {
+            "description": "In production at bank-a: 2.3.1+bank-a.1 (release line 2.3).", "default_branch": "customer/2.3"})
+        self.assertEqual(lab.repos[5]["settings"]["description"],
+                         "In production at bank-b: 2.3.0 (as released; no customer build tagged) (release line 2.3).")
+        self.assertEqual(lab.repos[4]["settings"], {
+            "description": "In production at bank-a: not installed (release line 1.8).", "default_branch": "main"})
+        self.assertEqual(lab.repos[1]["settings"]["description"], "Latest version: 2.3.1. Supported release lines: 2.3.")
+        self.assertEqual(lab.repos[2]["settings"]["description"], "Not released yet. Supported release lines: 1.8.")
+        self.assertEqual(lab.repos[3]["releases"], ["v2.3.1+bank-a.1"])
+        self.assertEqual(sorted(lab.repos[1]["branches"]), ["main", "release/2.3"])  # work branches tidied away
+        self.assertEqual(sorted(lab.repos[3]["branches"]), ["customer/2.3", "main", "release/2.3"])
         product, fork, other = lab.repos[1], lab.repos[3], lab.repos[5]
         self.assertEqual(sorted(product["tags"]), ["v2.3.0", "v2.3.1"])
         self.assertEqual(fork["branches"]["customer/2.3"], product["tags"]["v2.3.1"])

@@ -328,6 +328,8 @@ resource "gitlab_project" "product" {
 
   lifecycle {
     prevent_destroy = true
+    # gitlab/release.py writes the latest version into the description.
+    ignore_changes = [description]
   }
 }
 
@@ -350,6 +352,9 @@ resource "gitlab_project" "fork" {
 
   lifecycle {
     prevent_destroy = true
+    # gitlab/release.py writes what is in production into the description, and makes the
+    # customer branch the one the repository opens on.
+    ignore_changes = [description, default_branch]
   }
 }
 

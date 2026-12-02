@@ -471,6 +471,10 @@ writes them from the file and from what GitLab holds, so they cannot drift from 
   (`2.3.5+bank-a.1`) and whether a newer product fix is available.
 - `INSTALLED.md` in each customer's `deployment` repository: the same, for that customer.
 
+The same tool writes the version into each customer repository's description, makes
+`customer/<line>` the branch that repository opens on, and lists each tagged build under its
+Releases page, so opening a customer's product answers "what do they run" by itself.
+
 "In production" is read from where `customer/<line>` points, which is why the deployed build is
 tagged (section 4.3).
 
