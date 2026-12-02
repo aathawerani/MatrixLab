@@ -70,8 +70,10 @@ sudo python3 nextcloud/simulate.py --config gitlab/platform.example.yml
 Signs in as the example developer, lead, release manager, security reviewer and the developer
 assigned to the isolated customer, through the same door a person's computer uses (WebDAV),
 and tries what each should and should not be able to do. Prints PASS or FAIL per scenario.
-It signs in with temporary app passwords that are never shown and are removed afterwards, and
-it removes the few files it writes. It runs only when the file says
+To sign in it replaces the passwords of the example accounts it uses with random ones, never
+shown and replaced again at the end (Nextcloud does not issue an app password without the
+account's own password). Set a password again to sign in by hand afterwards. It removes the
+few files it writes. It runs only when the file says
 `simulation: {enabled: true}`, and needs `documents.url`.
 
 ## Other settings

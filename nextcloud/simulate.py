@@ -9,9 +9,10 @@ to do: see the areas, read, write where their team owns the area, be refused els
 see or not see the isolated customer. Prints PASS or FAIL per scenario; exits 1 on any failure.
 
 It works through the same door a person's computer uses (WebDAV), so it tests what people
-actually experience, not what the configuration says. It signs in with app passwords created
-for the run, held in memory, never printed and removed afterwards; nobody's own password is
-touched. It writes and removes a few small files named sim-<run>.txt.
+actually experience, not what the configuration says. To sign in, it REPLACES THE PASSWORDS of
+the example accounts it uses with random ones (held in memory, never printed, and replaced
+again at the end). To sign in by hand afterwards, set a password again:
+occ user:resetpassword <name>. It writes and removes a few small files named sim-<run>.txt.
 
 Refuses to run unless the file says `simulation: {enabled: true}`.
 """
@@ -188,40 +189,38 @@ class Simulation:
                 self.sign_in(user).remove(path)
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")
+        self.out("The example accounts used now have random passwords; set one again to sign in by hand.")
         for sid, text, expected, observed, _ in failed:
             self.out(f"  FAIL  {sid}  {text}: expected {expected}, observed {observed}")
         return 1 if failed else 0
 
 
-class AppPasswords:
-    """Temporary app passwords for the example accounts, through occ. Never printed; removed on close()."""
+class Passwords:
+    """Signs in as the example accounts by giving each a fresh random password, through occ.
+
+    Nextcloud will not create an app password without the account's own password, so the
+    simulation replaces it. The new password is held in memory, never printed, and replaced
+    once more when the run ends, so nothing that was used stays valid.
+    """
 
     def __init__(self, occ, url: str, make_dav=Dav):
         self.occ, self.url, self.make_dav = occ, url, make_dav
         self.views: dict[str, object] = {}
-        self.before: dict[str, set] = {}
 
-    def tokens(self, user: str) -> set:
-        listed = self.occ.json("user:auth-tokens:list", user)
-        listed = listed.values() if isinstance(listed, dict) else listed
-        return {t["id"] for t in listed}
+    def reset(self, user: str) -> str:
+        password = secrets.token_urlsafe(24)
+        self.occ.occ("user:resetpassword", "--password-from-env", user, env={"NC_PASS": password, "OC_PASS": password})
+        return password
 
     def __call__(self, user: str):
         if user not in self.views:
-            self.before[user] = self.tokens(user)
-            seed = secrets.token_urlsafe(24)
-            out = self.occ.occ("user:auth-tokens:add", "--password-from-env", user, env={"NC_PASS": seed, "OC_PASS": seed})
-            lines = [line.strip() for line in out.splitlines() if line.strip()]
-            if not lines:
-                raise structure.OccError(f"no app password was returned for {user}")
-            self.views[user] = self.make_dav(self.url, user, lines[-1])
+            self.views[user] = self.make_dav(self.url, user, self.reset(user))
         return self.views[user]
 
     def close(self) -> None:
-        for user, before in self.before.items():
+        for user in self.views:
             try:
-                for token in self.tokens(user) - before:
-                    self.occ.occ("user:auth-tokens:delete", user, str(token))
+                self.reset(user)
             except structure.OccError:
                 pass
 
@@ -241,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"Configuration problem:\n{exc}", file=sys.stderr)
         return 1
-    people = AppPasswords(structure.Occ(doc.get("run") or structure.DEFAULT_RUN), doc["url"])
+    people = Passwords(structure.Occ(doc.get("run") or structure.DEFAULT_RUN), doc["url"])
     try:
         return Simulation(cfg, people).run()
     except (ConfigError, structure.OccError, urllib.error.URLError) as exc:

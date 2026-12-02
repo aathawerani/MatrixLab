@@ -48,8 +48,6 @@ class FakeNextcloud:
         return self.settings.get(name)
 
     def json(self, *args):
-        if args[0] == "user:auth-tokens:list":
-            return [{"id": i, "name": "cli"} for i in self.tokens.get(args[1], {})]
         if args[0] == "app:list":
             return {"enabled": dict(self.apps), "disabled": {}}
         if args[0] == "group:list":
@@ -75,13 +73,9 @@ class FakeNextcloud:
         if command == "config:system:set":
             self.settings[args[1]] = args[2].split("=", 1)[1]
             return ""
-        if command == "user:auth-tokens:add":
-            assert "--password-from-env" in args and env["NC_PASS"]
-            mine = self.tokens.setdefault(args[-1], {})
-            mine[len(mine) + 1 + 100 * len(self.tokens)] = f"app-password-of-{args[-1]}"
-            return f"app password:\napp-password-of-{args[-1]}\n"
-        if command == "user:auth-tokens:delete":
-            del self.tokens[args[1]][int(args[2])]
+        if command == "user:resetpassword":
+            assert "--password-from-env" in args and env["NC_PASS"] == env["OC_PASS"] and len(env["NC_PASS"]) > 20
+            self.tokens.setdefault(args[-1], []).append(env["NC_PASS"])  # every password this account has had
             return ""
         if command == "group:add":
             self.groups[args[1]] = []
@@ -242,8 +236,9 @@ class FakeDav:
     """What one person experiences, judged by the stand-in's rules."""
 
     def __init__(self, fake, user, password, enforce=True):
-        assert password == f"app-password-of-{user}"
+        assert password == fake.tokens[user][-1]  # the password in force when signing in
         self.fake, self.user, self.enforce = fake, user, enforce
+        self.password = password
         self.root = f"{DATA}/__groupfolders/1/"
 
     def split(self, path):
@@ -290,7 +285,7 @@ class NextcloudSimulation(unittest.TestCase):
         run(fake, cfg, apply=True)
         before = dict(fake.files)
         lines = []
-        people = SIM.AppPasswords(fake, "http://localhost:8081",
+        people = SIM.Passwords(fake, "http://localhost:8081",
                                   make_dav=lambda url, user, password: FakeDav(fake, user, password, enforce))
         sim = SIM.Simulation(cfg, people, out=lines.append, run_id="1")
         code = sim.run()
@@ -302,8 +297,14 @@ class NextcloudSimulation(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual([r[0] for r in sim.results], [f"D{n}" for n in range(1, 20)])
         self.assertEqual(fake.files, before)                      # its test files are removed again
-        self.assertTrue(all(not mine for mine in fake.tokens.values()))  # and so are its app passwords
-        self.assertNotIn("app-password-of", text)
+        for user, history in fake.tokens.items():
+            self.assertEqual(len(history), 2, user)        # the password used is replaced when the run ends
+            self.assertNotEqual(history[0], history[1])
+            self.assertNotIn(history[0], text)             # and was never printed
+        self.assertIn("set one again to sign in by hand", text)
+        passwords = [history[0] for history in fake.tokens.values()]
+        for args, _ in fake.calls:
+            self.assertFalse(set(passwords) & set(args))   # nor passed as an argument
 
     def test_a_nextcloud_without_the_rules_is_caught(self):
         sim, code, _, _, text = self.play(enforce=False)
