@@ -228,8 +228,7 @@ class ExampleConfiguration(unittest.TestCase):
         projects = {p["path_with_namespace"] for p in self.fake.projects.values()}
         self.assertEqual(projects, {
             "platform/platform-config", "products/payments", "products/wallet",
-            "customers/bank-a/payments", "customers/bank-a/wallet", "customers/bank-a/deployment",
-            "customers/bank-b/payments", "customers/bank-b/deployment"})
+            "customers/bank-a/payments", "customers/bank-a/wallet", "customers/bank-b/payments"})
         self.assertTrue(all(g["visibility"] == "private" for g in self.fake.groups.values()))
         self.assertEqual(self.fake.settings["signup_enabled"], False)
         self.assertEqual(self.fake.settings["restricted_visibility_levels"], ["public"])
@@ -284,6 +283,16 @@ class ExampleConfiguration(unittest.TestCase):
         platform, _ = run(self.fake, self.cfg, apply=True)
         self.assertIn("customer/2.3", self.fake.branches[fork["id"]])
         self.assertIn("project customers/bank-a/payments: create branch customer/2.3 from tag v2.3.0", platform.changes)
+
+    def test_a_deployment_project_is_created_only_when_asked_for(self):
+        cfg = copy.deepcopy(self.cfg)
+        cfg["customers"]["bank-b"]["deployment"] = True
+        run(self.fake, cfg, apply=True)
+        projects = {p["path_with_namespace"] for p in self.fake.projects.values()}
+        self.assertIn("customers/bank-b/deployment", projects)
+        self.assertNotIn("customers/bank-a/deployment", projects)
+        main = (REPO / "gitlab" / "opentofu" / "main.tf").read_text()
+        self.assertIn("cust => entry if try(entry.deployment, false)", main)
 
     def test_team_members_hold_the_role_their_team_is_invited_with(self):
         """GitLab grants the lower of the two roles, so a lead must be a Maintainer inside teams/leads."""

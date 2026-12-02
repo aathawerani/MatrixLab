@@ -72,8 +72,12 @@ products:
 # A customer that is not isolated is open to customer_default_team; an isolated
 # customer gets its own team, teams/<customer>, and only its members can see it.
 customer_default_team: developers
+#
+# deployment: true adds a project customers/<customer>/deployment for what belongs to the
+# customer but to no single product (environment settings, deployment scripts). Off by default.
 customers:
   bank-a:
+    # deployment: true
     products:
       payments: {"2.3": active}
       wallet:   {"1.8": active}

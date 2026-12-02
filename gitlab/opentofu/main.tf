@@ -358,8 +358,10 @@ resource "gitlab_project" "fork" {
   }
 }
 
+# Optional, per customer (`deployment: true`): a home for what belongs to the customer but to
+# no single product, such as environment settings and deployment scripts.
 resource "gitlab_project" "deployment" {
-  for_each = local.customers
+  for_each = { for cust, entry in local.customers : cust => entry if try(entry.deployment, false) }
 
   name                   = "deployment"
   namespace_id           = gitlab_group.customer[each.key].id

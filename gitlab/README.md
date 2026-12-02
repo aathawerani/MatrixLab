@@ -90,7 +90,9 @@ repository, opens `customer/2.3` at `v2.3.0` when the line is `active`, and rewr
 
 - `INVENTORY.md` in `<admin group>/platform-config`: products and their versions; customers with
   release line, state, exact version in production and whether a product fix is waiting.
-- `INSTALLED.md` in each customer's `deployment` project.
+- `INSTALLED.md` in a customer's `deployment` project, for customers that have one. That project
+  is optional (`deployment: true` under the customer) and off by default; it is a home for
+  environment settings and deployment scripts, not needed for seeing versions.
 
 It also puts the version where it is seen first. Each customer repository's description reads
 "In production at bank-a: 2.3.1+bank-a.1 (release line 2.3)", so the list under

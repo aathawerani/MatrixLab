@@ -65,10 +65,9 @@ customers/                  one subgroup per customer; Private, classified Confi
   bank-a/
     payments                fork of products/payments
     wallet                  fork of products/wallet
-    deployment              inventory of what is installed (section 13)
+    deployment              optional: environment settings, deployment scripts
   bank-b/
     payments
-    deployment
 dev/                        sandbox: demos, proofs of concept; developers may create projects
 platform/
   platform-config           the configuration and customer inventory that drive this setup
@@ -469,7 +468,8 @@ writes them from the file and from what GitLab holds, so they cannot drift from 
 - `INVENTORY.md` in `platform/platform-config`: every product with its released versions, and
   every customer with the release line, its state, the exact version in production
   (`2.3.5+bank-a.1`) and whether a newer product fix is available.
-- `INSTALLED.md` in each customer's `deployment` repository: the same, for that customer.
+- `INSTALLED.md` in a customer's `deployment` repository, where that customer has one (it is
+  optional, `deployment: true`): the same, for that customer.
 
 The same tool writes the version into each customer repository's description, makes
 `customer/<line>` the branch that repository opens on, and lists each tagged build under its

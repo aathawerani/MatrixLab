@@ -1,6 +1,7 @@
 """Tests for the merge request policy checks, the generated pipeline, the skeleton and the simulation."""
 import base64
 import contextlib
+import copy
 import importlib.util
 import io
 import json
@@ -679,9 +680,14 @@ class ReleaseStory(unittest.TestCase):
         self.assertIn("| bank-a | wallet | 1.8 | active | not installed | — |", inventory)
         self.assertIn("| payments | 2.3 | 2.3.1 | 2.3.0, 2.3.1 |", inventory)
         self.assertIn("| wallet | 1.8 | not released yet | none |", inventory)
+        self.assertEqual(lab.repos[7]["files"], {})  # no deployment project was asked for
+        with_deployment = copy.deepcopy(cfg)
+        with_deployment["customers"]["bank-a"]["deployment"] = True
+        R.Releases(lab.api("root"), with_deployment, lab.mirror, out=lambda line: None).publish(apply=True)
         installed = lab.repos[7]["files"]["INSTALLED.md"]
         self.assertIn("| payments | 2.3 | active | 2.3.1+bank-a.1 | up to date |", installed)
         self.assertNotIn("bank-b", installed)
+        self.assertEqual(lab.repos[8]["files"], {})
 
         # A second run delivers the next patch on top of the first.
         sim, code, text = self.play(lab, cfg, "2")

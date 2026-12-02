@@ -44,7 +44,12 @@ git clone https://github.com/<owner>/<repository>.git ~/matrixlab
 cd ~/matrixlab && bash scripts/lab/build.sh
 ```
 
-The script installs Ansible, renders the topology and applies the site playbook to the machine
+To build and prove everything in one run (about an hour, lab only: it applies without asking
+and writes simulation data), use `bash scripts/lab/prove.sh` instead of the last command. It
+runs the build, applies the GitLab structure and policy, runs the independent checker and the
+simulation, and ends with `PROVED` or `NOT PROVED`. The steps it runs are listed below.
+
+The build script installs Ansible, renders the topology and applies the site playbook to the machine
 it runs on. It refuses to run if the machine's hostname is not the one in the topology. It is
 safe to re-run; a second run should report no changes.
 

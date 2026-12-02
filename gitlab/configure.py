@@ -548,7 +548,8 @@ class Platform:
                 retired = self.customer_branches(path, fork, releases or {})
                 self.protect_branches(path, fork, retired + (cfg["branches"].get("customer") or []))
                 self.protect_tags(path, fork)
-            self.project(f"{cust_path}/deployment", cust_id, planned_parent=cust_id is None, code=False)
+            if (entry or {}).get("deployment"):
+                self.project(f"{cust_path}/deployment", cust_id, planned_parent=cust_id is None, code=False)
 
 
 def main(argv: list[str] | None = None) -> int:

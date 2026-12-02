@@ -11,8 +11,9 @@ sync       for every customer repository and every release line that customer ha
                 customer repository (a customer repository never follows the product by itself);
              2. opens customer/<line> at v<line>.0 when the line is active and not yet open;
            then publishes the inventory.
-inventory  writes INVENTORY.md to <admin group>/platform-config and INSTALLED.md to each
-           customer's deployment project, from the platform file and from what GitLab holds.
+inventory  writes INVENTORY.md to <admin group>/platform-config, from the platform file and from
+           what GitLab holds; puts each customer's version into the description of their
+           repository; and writes INSTALLED.md for customers that have a deployment project.
 
 Releasing a product is a person's act and is not done here: a release manager creates
 release/<line> from main and publishes v<line>.<patch> under Deploy > Releases.
@@ -303,7 +304,9 @@ class Releases:
                           f"{self.prefix}{active[-1]}" if active else None)
             self.customer_releases(apply, path, fork, customer, product)
         self.write(apply, f"{self.groups['admin']}/platform-config", "INVENTORY.md", self.render_inventory(data))
-        for customer in sorted(self.cfg.get("customers") or {}):
+        for customer, entry in sorted((self.cfg.get("customers") or {}).items()):
+            if not (entry or {}).get("deployment"):
+                continue
             self.write(apply, f"{self.groups['customers']}/{customer}/deployment", "INSTALLED.md",
                        self.render_installed(customer, data))
         return data

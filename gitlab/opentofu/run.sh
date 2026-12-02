@@ -48,6 +48,10 @@ if [ -z "${GITLAB_TOKEN:-}" ]; then
   export GITLAB_TOKEN
 fi
 
+# MATRIX_AUTO_APPROVE=1 applies without asking. For a disposable lab only (scripts/lab/prove.sh).
+approve=""
+[ "${MATRIX_AUTO_APPROVE:-}" = "1" ] && approve="-auto-approve"
+
 pending() {
   # 0 = GitLab matches the file, 2 = something is still to change, anything else = error
   set +e
@@ -62,7 +66,7 @@ case "$action" in
   apply)
     # One change at a time: GitLab fails when two forks of one project are created together.
     # apply shows the plan and asks for "yes" before changing anything.
-    tofu -chdir="$here" apply -parallelism=1 -var "config_file=$config"
+    tofu -chdir="$here" apply -parallelism=1 $approve -var "config_file=$config"
     # Never report success while something is still pending. On a new GitLab the instance
     # settings (sign-up, project limits) only take effect on a second pass.
     for pass in 2 3; do
@@ -74,7 +78,7 @@ case "$action" in
         exit 1
       fi
       echo "== Some settings are still pending after that pass. Pass $pass:"
-      tofu -chdir="$here" apply -parallelism=1 -var "config_file=$config"
+      tofu -chdir="$here" apply -parallelism=1 $approve -var "config_file=$config"
     done
     if pending; then
       echo "== Verified: GitLab matches $(basename "$config"); nothing is left to change."
