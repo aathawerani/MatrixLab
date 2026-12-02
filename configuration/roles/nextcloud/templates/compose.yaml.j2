@@ -1,11 +1,19 @@
+{% set bundled = ((matrix_settings | default({})).get('nextcloud') or {}).get('database') == 'bundled' %}
+{% if bundled %}
+{% set db = {'host': 'db:5432', 'database': matrix_nextcloud_bundled_db.database, 'user': matrix_nextcloud_bundled_db.user} %}
+# Managed by Ansible. PostgreSQL and Redis are private to this project (bundled database).
+{% else %}
+{% set db = {'host': matrix_database_connections.nextcloud.host ~ ':' ~ (matrix_database_connections.nextcloud.port | string), 'database': matrix_database_connections.nextcloud.database, 'user': matrix_database_connections.nextcloud.user} %}
 # Managed by Ansible. PostgreSQL is external; Redis is private to this project.
+{% endif %}
+{% set app_env = matrix_nextcloud_runtime_env | combine({'POSTGRES_HOST': db.host, 'POSTGRES_DB': db.database, 'POSTGRES_USER': db.user, 'REDIS_HOST': 'redis', 'REDIS_HOST_PORT': '6379'}) %}
 name: nextcloud
 services:
   app:
     image: "{{ matrix_images.nextcloud }}@{{ matrix_image_digests.nextcloud }}"
     restart: unless-stopped
     environment:
-{{ matrix_nextcloud_runtime_env | combine({'POSTGRES_HOST': (matrix_database_connections.nextcloud.host ~ ':' ~ (matrix_database_connections.nextcloud.port | string)), 'POSTGRES_DB': matrix_database_connections.nextcloud.database, 'POSTGRES_USER': matrix_database_connections.nextcloud.user, 'REDIS_HOST': 'redis', 'REDIS_HOST_PORT': '6379'}) | to_nice_yaml(indent=6) | indent(6, true) }}
+{{ app_env | to_nice_yaml(indent=6) | indent(6, true) }}
     volumes:
       - "{{ matrix_nextcloud_html_dir }}:/var/www/html"
       - "{{ matrix_nextcloud_data_dir }}:/var/www/data"
@@ -13,19 +21,30 @@ services:
 {% for address in matrix_binds.nextcloud.http.addresses %}
       - "{{ address }}:{{ matrix_binds.nextcloud.http.port }}:80"
 {% endfor %}
-    depends_on: [redis]
+    depends_on: [{{ 'db, ' if bundled else '' }}redis]
     networks: [app]
   cron:
     image: "{{ matrix_images.nextcloud }}@{{ matrix_image_digests.nextcloud }}"
     restart: unless-stopped
     entrypoint: /cron.sh
     environment:
-{{ matrix_nextcloud_runtime_env | combine({'POSTGRES_HOST': (matrix_database_connections.nextcloud.host ~ ':' ~ (matrix_database_connections.nextcloud.port | string)), 'POSTGRES_DB': matrix_database_connections.nextcloud.database, 'POSTGRES_USER': matrix_database_connections.nextcloud.user, 'REDIS_HOST': 'redis', 'REDIS_HOST_PORT': '6379'}) | to_nice_yaml(indent=6) | indent(6, true) }}
+{{ app_env | to_nice_yaml(indent=6) | indent(6, true) }}
     volumes:
       - "{{ matrix_nextcloud_html_dir }}:/var/www/html"
       - "{{ matrix_nextcloud_data_dir }}:/var/www/data"
-    depends_on: [redis]
+    depends_on: [{{ 'db, ' if bundled else '' }}redis]
     networks: [app]
+{% if bundled %}
+  db:
+    image: "{{ matrix_nextcloud_bundled_db.image }}"
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "{{ db.database }}"
+      POSTGRES_USER: "{{ db.user }}"
+      POSTGRES_PASSWORD: "{{ matrix_nextcloud_runtime_env.POSTGRES_PASSWORD }}"
+    volumes: ["dbdata:/var/lib/postgresql/data"]
+    networks: [app]
+{% endif %}
   redis:
     image: "{{ matrix_components.nextcloud.redis.image }}@{{ matrix_components.nextcloud.redis.observed_digest }}"
     restart: unless-stopped
@@ -35,3 +54,6 @@ networks:
   app: {}
 volumes:
   redisdata: {}
+{% if bundled %}
+  dbdata: {}
+{% endif %}

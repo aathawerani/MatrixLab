@@ -10,7 +10,7 @@ reach a real environment.
 | | |
 |---|---|
 | Topology | `environments/hyperv/lab/topology.yml` |
-| What runs | GitLab CE with its bundled database, GitLab Runner and Docker, on one VM |
+| What runs | GitLab CE with its bundled database, GitLab Runner, Nextcloud with its own database, and Docker, on one VM |
 | How it is built | `bash scripts/lab/build.sh`, run on the VM itself |
 | Differences from the cloud reference | one VM instead of three; bundled database instead of a separate PostgreSQL VM; its own private CA; Ansible connects locally instead of over SSH |
 
@@ -21,6 +21,8 @@ reach a real environment.
 | Hyper-V switch, NAT, VM creation, Ubuntu installation | By hand (below). PowerShell provisioning and Ubuntu Autoinstall are designed, not implemented. |
 | Root disk extension, Docker, GitLab, private CA and certificate, Runner, package holds | `scripts/lab/build.sh` (Ansible roles) |
 | GitLab `root` password, administrator API token, Runner registration | `scripts/lab/build.sh`: generated on the VM and kept in root-only files (`bootstrap` and `registration.automatic` in the topology) |
+| Nextcloud with its database, administrator and database passwords, the Team folders app | `scripts/lab/build.sh`: passwords are generated on the VM (`/etc/matrix-platform`, root only) |
+| Groups, the Team folder, areas and permissions inside Nextcloud | `nextcloud/configure.py` (see `nextcloud/README.md`) |
 | Groups, teams, projects, branch rules inside GitLab | OpenTofu, `gitlab/opentofu/run.sh` (see `gitlab/README.md`) |
 | Trusting the lab CA on the Windows host | By hand (below) |
 
@@ -65,6 +67,16 @@ Then:
    should report nothing to change.
 5. Prove the rules: `sudo python3 gitlab/simulate.py --config gitlab/platform.example.yml`
    (takes 15 to 20 minutes; the runner must be able to reach Docker Hub and PyPI).
+
+6. Build the documentation structure in Nextcloud:
+   `sudo python3 nextcloud/configure.py plan --config gitlab/platform.example.yml`, then `apply`.
+
+Nextcloud answers on `http://10.250.10.11:8081` from the Windows host (plain HTTP: a
+disposable lab on an internal switch). Its administrator is `ncadmin`; the password is in
+`/etc/matrix-platform/nextcloud-admin-password`. The administrator is in no team and so sees
+no Team folder; to look at the structure, give an example user a password
+(`sudo docker exec -it -u www-data nextcloud-app-1 php occ user:resetpassword lee`) and sign
+in as that user.
 
 The administrator token used by step 3 is in `/etc/gitlab/matrix-admin-token`, valid for 90
 days. To replace it, delete the file and run the build again.

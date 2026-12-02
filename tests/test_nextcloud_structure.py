@@ -1,0 +1,256 @@
+"""Tests for nextcloud/configure.py against a stand-in for Nextcloud's occ command."""
+import copy
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+EXAMPLE = REPO / "gitlab" / "platform.example.yml"
+STARTER = REPO / "gitlab" / "platform.starter.yml"
+sys.path.insert(0, str(REPO / "gitlab"))
+
+spec = importlib.util.spec_from_file_location("matrix_nextcloud_configure", REPO / "nextcloud" / "configure.py")
+N = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(N)
+
+DATA = "/var/www/html/data"
+
+
+class FakeNextcloud:
+    """Groups, accounts, one kind of Team folder, its rules and its files."""
+
+    def __init__(self, new_layout=False):
+        self.groups, self.users, self.folders, self.rules = {}, {"ncadmin": "Admin"}, [], {}
+        self.dirs, self.files, self.calls, self.scans = set(), {}, [], 0
+        self.apps = {"files": "1", "groupfolders": "21"}
+        self.new_layout = new_layout
+
+    # -- what the tool calls
+    def exists(self, path):
+        return path in self.dirs or path in self.files
+
+    def call(self, args, stdin=None, env=None, check=True):
+        self.calls.append((list(args), dict(env or {})))
+        if args[0] == "mkdir":
+            parts = args[2].split("/")
+            self.dirs.update("/".join(parts[:i]) for i in range(2, len(parts) + 1))
+        elif args[0] == "sh":
+            assert args[-1] not in self.files, "an existing file must never be overwritten"
+            self.files[args[-1]] = stdin
+        return ""
+
+    def json(self, *args):
+        if args[0] == "app:list":
+            return {"enabled": dict(self.apps), "disabled": {}}
+        if args[0] == "group:list":
+            return copy.deepcopy(self.groups)
+        if args[0] == "user:list":
+            return dict(self.users)
+        if args[0] == "groupfolders:list":
+            return copy.deepcopy(self.folders)
+        if args[0] == "groupfolders:permissions":
+            out = {}
+            for (path, group), rule in self.rules.items():
+                mask = sum(N.BITS[name] for name in rule)
+                allowed = sum(N.BITS[name] for name, allow in rule.items() if allow)
+                out.setdefault(path, []).append({"mapping": {"type": "group", "id": group}, "mask": mask, "permissions": allowed})
+            return out
+        raise AssertionError(args)
+
+    def occ(self, *args, env=None):
+        self.calls.append((list(args), dict(env or {})))
+        command = args[0]
+        if command == "config:system:get":
+            return DATA + "\n"
+        if command == "group:add":
+            self.groups[args[1]] = []
+        elif command == "user:add":
+            assert "--password-from-env" in args and env["NC_PASS"] == env["OC_PASS"] and len(env["NC_PASS"]) > 20
+            self.users[args[-1]] = args[2].split("=", 1)[1]
+        elif command == "group:adduser":
+            self.groups[args[1]].append(args[2])
+        elif command == "groupfolders:create":
+            folder = {"id": len(self.folders) + 1, "mount_point": args[1], "groups": {}, "acl": False}
+            self.folders.append(folder)
+            base = f"{DATA}/__groupfolders/{folder['id']}"
+            self.dirs.add(base)
+            if self.new_layout:
+                self.dirs.add(base + "/files")
+            return f"{folder['id']}\n"
+        elif command == "groupfolders:group":
+            assert args[3:] == ("write", "delete")
+            self.folders[int(args[1]) - 1]["groups"][args[2]] = 15
+        elif command == "groupfolders:permissions" and args[2] == "--enable":
+            self.folders[int(args[1]) - 1]["acl"] = True
+        elif command == "groupfolders:permissions":
+            assert args[2] == "--group" and args[5] == "--"
+            self.rules[(args[4], args[3])] = {p[1:]: p[0] == "+" for p in args[6:]}
+        elif command == "groupfolders:scan":
+            self.scans += 1
+        else:
+            raise AssertionError(args)
+        return ""
+
+    # -- what a person would experience
+    def can(self, user, path, permission):
+        """Nearest rule on the way down decides; among a person's groups, an allow wins."""
+        mine = [g for g, members in self.groups.items() if user in members and g in self.folders[0]["groups"]]
+        if not mine:
+            return False
+        allowed, parts = True, path.split("/")
+        for depth in range(1, len(parts) + 1):
+            said = [self.rules[(key, g)][permission] for g in mine
+                    for key in ["/".join(parts[:depth])] if (key, g) in self.rules and permission in self.rules[(key, g)]]
+            if said:
+                allowed = any(said)
+        return allowed
+
+
+def run(fake, cfg, apply):
+    structure = N.Structure(cfg, fake, apply, out=lambda line: None)
+    structure.run()
+    return structure
+
+
+class ExampleStructure(unittest.TestCase):
+    def setUp(self):
+        self.cfg = yaml.safe_load(EXAMPLE.read_text())
+        self.fake = FakeNextcloud()
+
+    def test_plan_changes_nothing(self):
+        plan = run(self.fake, self.cfg, apply=False)
+        self.assertEqual((self.fake.groups, self.fake.folders, self.fake.rules, self.fake.dirs), ({}, [], {}, set()))
+        self.assertIn("group leads: create", plan.changes)
+        self.assertIn("team folder Engineering: create", plan.changes)
+        self.assertIn("folder Engineering/Products/payments/v2.3: create", plan.changes)
+        self.assertIn("Engineering/Policies: group developers +read -write -create -delete -share", plan.changes)
+
+    def test_apply_builds_groups_folders_and_files_then_finds_nothing_to_change(self):
+        run(self.fake, self.cfg, apply=True)
+        self.assertEqual(sorted(self.fake.groups),
+                         ["architects", "bank-b", "developers", "leads", "release-managers", "security"])
+        self.assertEqual(self.fake.groups["developers"], ["dana", "devi"])
+        self.assertEqual(self.fake.groups["bank-b"], ["devi"])
+        self.assertNotIn("agent-coder", self.fake.users)  # agents are not a documents team
+        root = f"{DATA}/__groupfolders/1"
+        for path in ("Handbook", "Products/payments/Overview", "Products/payments/v2.3", "Products/wallet/v1.8",
+                     "Customers/bank-a/Evidence", "Customers/bank-b/Support", "Projects", "Archive"):
+            self.assertIn(f"{root}/{path}", self.fake.dirs, path)
+        self.assertIn("named exactly as in GitLab", self.fake.files[f"{root}/Customers/Readme.md"])
+        self.assertTrue(self.fake.folders[0]["acl"])
+        self.assertEqual(self.fake.scans, 1)
+        again = run(self.fake, self.cfg, apply=False)
+        self.assertEqual((again.changes, again.warnings), ([], []))
+
+    def test_who_can_do_what(self):
+        run(self.fake, self.cfg, apply=True)
+        can = self.fake.can
+        self.assertTrue(can("dana", "Products/payments/v2.3", "read"))
+        self.assertFalse(can("dana", "Products/payments/v2.3", "write"))
+        self.assertTrue(can("rita", "Products/payments/v2.3", "write"))      # release managers publish
+        self.assertFalse(can("dana", "Policies", "write"))
+        self.assertTrue(can("lee", "Policies", "write"))
+        self.assertTrue(can("dana", "Projects", "create"))                    # everyone works in Projects
+        self.assertTrue(can("ari", "Handbook", "write"))
+        self.assertFalse(can("sam", "Handbook", "write"))
+        self.assertFalse(can("ncadmin", "Handbook", "read"))                  # not in any team: sees nothing
+
+    def test_an_isolated_customer_is_hidden_from_the_default_team_as_in_gitlab(self):
+        run(self.fake, self.cfg, apply=True)
+        can = self.fake.can
+        self.assertTrue(can("dana", "Customers/bank-a/Profile", "read"))
+        self.assertFalse(can("dana", "Customers/bank-b", "read"))
+        self.assertFalse(can("dana", "Customers/bank-b/Profile", "read"))
+        self.assertTrue(can("devi", "Customers/bank-b/Profile", "read"))      # assigned to bank-b
+        self.assertFalse(can("devi", "Customers/bank-b/Profile", "write"))
+        self.assertTrue(can("lee", "Customers/bank-b/Profile", "write"))      # leads see every customer
+        self.assertTrue(can("sam", "Customers/bank-b/Profile", "read"))       # so does security, read-only
+        self.assertFalse(can("sam", "Customers/bank-b/Profile", "write"))
+
+    def test_passwords_never_appear_in_a_command(self):
+        run(self.fake, self.cfg, apply=True)
+        secrets_used = {env["NC_PASS"] for _, env in self.fake.calls if env.get("NC_PASS")}
+        self.assertEqual(len(secrets_used), 6)  # one per account, all different
+        for args, _ in self.fake.calls:
+            self.assertFalse(secrets_used & set(args))
+        self.assertIn("-e", N.DEFAULT_RUN)  # the container receives them from the environment
+
+    def test_existing_files_and_extra_members_are_left_alone_and_reported(self):
+        run(self.fake, self.cfg, apply=True)
+        self.fake.groups["leads"].append("mallory")
+        self.fake.rules[("Projects", "developers")] = {"write": False}  # somebody added a rule by hand
+        self.fake.rules.pop(("Policies", "developers"))
+        before = dict(self.fake.files)
+        plan = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(plan.changes, ["Engineering/Policies: group developers +read -write -create -delete -share"])
+        self.assertEqual(plan.warnings, ["group leads: mallory is a member in Nextcloud but not in the file",
+                                         "Engineering/Projects: a rule for group developers exists that is not in the file"])
+        run(self.fake, self.cfg, apply=True)
+        self.assertEqual(self.fake.files, before)
+        self.assertIn("mallory", self.fake.groups["leads"])  # never removed
+        self.assertIn(("Projects", "developers"), self.fake.rules)
+
+    def test_the_newer_storage_layout_is_detected(self):
+        fake = FakeNextcloud(new_layout=True)
+        run(fake, self.cfg, apply=True)
+        self.assertIn(f"{DATA}/__groupfolders/1/files/Handbook", fake.dirs)
+        self.assertNotIn(f"{DATA}/__groupfolders/1/Handbook", fake.dirs)
+
+
+class StarterStructure(unittest.TestCase):
+    def setUp(self):
+        self.cfg = yaml.safe_load(STARTER.read_text())
+
+    def test_same_areas_and_rules_as_the_example_but_nothing_specific(self):
+        example = yaml.safe_load(EXAMPLE.read_text())
+        self.assertEqual(self.cfg["documents"], example["documents"])
+        fake = FakeNextcloud()
+        run(fake, self.cfg, apply=True)
+        self.assertEqual(fake.users, {"ncadmin": "Admin"})  # no accounts are created
+        self.assertEqual({d.split("/__groupfolders/1/")[1] for d in fake.dirs if "/__groupfolders/1/" in d},
+                         set(self.cfg["documents"]["areas"]))
+
+    def test_existing_accounts_are_used_under_their_nextcloud_name_and_missing_ones_reported(self):
+        self.cfg["teams"]["leads"]["members"] = ["jane.gitlab", "nobody"]
+        self.cfg["documents"]["usernames"] = {"jane.gitlab": "jane"}
+        fake = FakeNextcloud()
+        fake.users["jane"] = "Jane"
+        done = run(fake, self.cfg, apply=True)
+        self.assertEqual(fake.groups["leads"], ["jane"])
+        self.assertEqual(done.warnings, ["group leads: nobody has no Nextcloud account and is not under `users`; skipped"])
+        self.assertNotIn("nobody", fake.users)
+
+
+class Validation(unittest.TestCase):
+    def test_problems_are_explained(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        fake = FakeNextcloud()
+        fake.apps.pop("groupfolders")
+        with self.assertRaisesRegex(N.ConfigError, "Team folders app"):
+            run(fake, cfg, apply=False)
+        broken = copy.deepcopy(cfg)
+        broken["documents"]["areas"]["Policies"]["edit"] = ["managers"]
+        with self.assertRaisesRegex(N.ConfigError, "managers"):
+            run(FakeNextcloud(), broken, apply=False)
+        broken = copy.deepcopy(cfg)
+        broken.pop("documents")
+        with self.assertRaisesRegex(N.ConfigError, "documents"):
+            run(FakeNextcloud(), broken, apply=False)
+
+    def test_rule_decoding(self):
+        self.assertEqual(N.decode_rule({"mask": 31, "permissions": 1}), N.READ_ONLY)
+        self.assertEqual(N.decode_rule({"mask": 1, "permissions": 1}), N.VISIBLE)
+        self.assertEqual(N.decode_rule({"mask": 31, "permissions": 0}), N.HIDDEN)
+        self.assertEqual(N.rule_text(N.READ_ONLY), "+read -write -create -delete -share")
+
+    def test_every_area_has_its_description(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        for area in cfg["documents"]["areas"]:
+            self.assertTrue((REPO / "nextcloud" / "readme" / f"{area}.md").exists(), area)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -162,6 +162,7 @@ applications:
   nextcloud:
     kind: compose
     version: 35.0.2-apache
+    supports_bundled_database: true
     ports:
       http: 8081
     requires:

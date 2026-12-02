@@ -755,9 +755,41 @@ class HyperVLab(unittest.TestCase):
 
     def test_single_node_needs_no_firewall_flows_and_no_postgresql(self):
         self.assertEqual(self.res["rules"], [])
-        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner"])
+        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "nextcloud"])
         self.assertNotIn("postgresql", self.vm["matrix_endpoints"])
         self.assertEqual(self.vm["matrix_database_connections"], {})
+
+    def nextcloud_compose(self, **env):
+        defaults = yaml.safe_load((REPO / "configuration/roles/nextcloud/defaults/main.yml").read_text())
+        context = {**defaults, **self.vm,
+                   "matrix_nextcloud_html_dir": "/srv/x/html", "matrix_nextcloud_data_dir": "/srv/x/data",
+                   "matrix_nextcloud_runtime_env": {"NEXTCLOUD_ADMIN_USER": "ncadmin", "NEXTCLOUD_ADMIN_PASSWORD": "a",
+                                                    "NEXTCLOUD_TRUSTED_DOMAINS": "10.250.10.11", "POSTGRES_PASSWORD": "p", **env}}
+        return yaml.safe_load(render_role_template("nextcloud/templates/compose.yaml.j2", context))
+
+    def test_nextcloud_runs_with_its_own_database_on_the_lab_network(self):
+        self.assertEqual(self.vm["matrix_settings"]["nextcloud"]["database"], "bundled")
+        self.assertEqual(self.vm["matrix_binds"]["nextcloud"]["http"]["addresses"], ["127.0.0.1", "10.250.10.11"])
+        compose = self.nextcloud_compose()
+        self.assertEqual(set(compose["services"]), {"app", "cron", "db", "redis"})
+        app, db = compose["services"]["app"], compose["services"]["db"]
+        self.assertEqual(app["environment"]["POSTGRES_HOST"], "db:5432")
+        self.assertEqual((app["environment"]["POSTGRES_DB"], app["environment"]["POSTGRES_USER"]),
+                         (db["environment"]["POSTGRES_DB"], db["environment"]["POSTGRES_USER"]))
+        self.assertEqual(db["environment"]["POSTGRES_PASSWORD"], app["environment"]["POSTGRES_PASSWORD"])
+        self.assertNotIn("ports", db)  # the database is not published on the host
+        self.assertIn("10.250.10.11:8081:80", app["ports"])
+        self.assertEqual(app["depends_on"], ["db", "redis"])
+        self.assertIn("dbdata", compose["volumes"])
+
+    def test_nextcloud_secrets_are_generated_on_the_machine_and_apps_are_named(self):
+        settings = LAB["app_settings"]["nextcloud"]
+        self.assertIs(settings["bootstrap"]["generate_secrets"], True)
+        self.assertEqual(settings["apps"], ["groupfolders"])
+        tasks = (REPO / "configuration/roles/nextcloud/tasks/main.yml").read_text()
+        self.assertIn("umask 077", tasks)
+        self.assertIn("no_log: true", tasks)
+        self.assertNotIn("debug:", tasks)
 
     def test_inventory_uses_local_connection(self):
         inventory = yaml.safe_load((self.out / "inventory.yml").read_text())

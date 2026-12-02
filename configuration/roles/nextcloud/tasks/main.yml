@@ -4,12 +4,51 @@
     that: [matrix_allow_changes | default(false) | bool]
     fail_msg: "Nextcloud changes require -e matrix_allow_changes=true."
 
+- name: Read this environment's Nextcloud settings
+  ansible.builtin.set_fact:
+    matrix_nextcloud_settings: "{{ (matrix_settings | default({})).get('nextcloud') or {} }}"
+    matrix_nextcloud_bundled: "{{ ((matrix_settings | default({})).get('nextcloud') or {}).get('database') == 'bundled' }}"
+
+# Disposable environments: generate the first-install secrets on the machine and keep them
+# in root-only files, instead of asking an operator for them.
+- name: Generate first-install secrets
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    install -d -m 700 "{{ matrix_nextcloud_secret_dir }}"
+    for name in nextcloud-admin-password nextcloud-db-password; do
+      [ -s "{{ matrix_nextcloud_secret_dir }}/$name" ] || openssl rand -hex 20 > "{{ matrix_nextcloud_secret_dir }}/$name"
+    done
+  args:
+    executable: /bin/bash
+    creates: "{{ matrix_nextcloud_secret_dir }}/nextcloud-db-password"
+  when: (matrix_nextcloud_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
+- name: Read the generated secrets
+  ansible.builtin.slurp:
+    src: "{{ matrix_nextcloud_secret_dir }}/{{ item }}"
+  loop: [nextcloud-admin-password, nextcloud-db-password]
+  register: matrix_nextcloud_generated
+  no_log: true
+  when: (matrix_nextcloud_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
+- name: Use the generated secrets for the first install
+  ansible.builtin.set_fact:
+    matrix_nextcloud_runtime_env: >-
+      {{ matrix_nextcloud_runtime_env | combine({
+           'NEXTCLOUD_ADMIN_USER': (matrix_nextcloud_settings.bootstrap.admin_user | default('ncadmin')),
+           'NEXTCLOUD_ADMIN_PASSWORD': (matrix_nextcloud_generated.results[0].content | b64decode | trim),
+           'NEXTCLOUD_TRUSTED_DOMAINS': (matrix_nextcloud_settings.trusted_domains | default([matrix_private_ip]) | join(' ')),
+           'POSTGRES_PASSWORD': (matrix_nextcloud_generated.results[1].content | b64decode | trim)}) }}
+  no_log: true
+  when: (matrix_nextcloud_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
 - name: Validate generated placement, pinned images, and first-install inputs
   ansible.builtin.assert:
     that:
-      - matrix_database_connections.nextcloud.host is defined
-      - matrix_database_connections.nextcloud.port == 5432
-      - matrix_database_connections.nextcloud.database == 'nextcloud'
+      - matrix_nextcloud_bundled or matrix_database_connections.nextcloud.host is defined
+      - matrix_nextcloud_bundled or matrix_database_connections.nextcloud.port == 5432
+      - matrix_nextcloud_bundled or matrix_database_connections.nextcloud.database == 'nextcloud'
       - matrix_images.nextcloud is defined
       - matrix_image_digests.nextcloud is match('^sha256:[0-9a-f]{64}$')
       - matrix_components.nextcloud.redis.observed_digest is match('^sha256:[0-9a-f]{64}$')
@@ -17,7 +56,8 @@
       - (matrix_nextcloud_required_env | difference(matrix_nextcloud_runtime_env.keys() | list) | length) == 0
     fail_msg: >-
       Supply Nextcloud first-install administrator credentials and PostgreSQL
-      password through Ansible Vault or an approved external secret provider.
+      password through Ansible Vault or an approved external secret provider
+      (or, in a disposable environment, set app_settings.nextcloud.bootstrap.generate_secrets).
   no_log: true
 
 - name: Require Docker Engine and Compose plugin
@@ -54,8 +94,12 @@
 - name: Start Nextcloud services
   ansible.builtin.command:
     argv: [docker, compose, --project-directory, "{{ matrix_nextcloud_root }}", -f, "{{ matrix_nextcloud_compose_file }}", up, -d]
-  changed_when: true
-  no_log: true
+  register: matrix_nextcloud_up
+  changed_when: >-
+    'Started' in (matrix_nextcloud_up.stderr ~ matrix_nextcloud_up.stdout)
+    or 'Created' in (matrix_nextcloud_up.stderr ~ matrix_nextcloud_up.stdout)
+    or 'Recreated' in (matrix_nextcloud_up.stderr ~ matrix_nextcloud_up.stdout)
+  no_log: "{{ matrix_nextcloud_no_log | bool }}"
 
 - name: Wait for Nextcloud application listener
   ansible.builtin.wait_for:
@@ -63,3 +107,31 @@
     port: "{{ matrix_binds.nextcloud.http.port }}"
     state: started
     timeout: 300
+
+# The image installs Nextcloud on its first start; that takes a minute or two.
+- name: Wait for the first install to finish
+  ansible.builtin.shell: |
+    docker exec -u www-data "{{ matrix_nextcloud_container }}" php occ status --output=json 2>/dev/null | grep -q '"installed":true'
+  args:
+    executable: /bin/bash
+  register: matrix_nextcloud_status
+  changed_when: false
+  retries: 40
+  delay: 15
+  until: matrix_nextcloud_status.rc == 0
+  when: matrix_nextcloud_settings.apps is defined or (matrix_nextcloud_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
+- name: Install and enable the apps this environment asks for
+  ansible.builtin.shell: |
+    set -eu
+    occ() { docker exec -u www-data "{{ matrix_nextcloud_container }}" php occ "$@"; }
+    if occ app:list --output=json | python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin)["enabled"] else 1)' "{{ item }}"; then
+      echo unchanged
+    else
+      occ app:install "{{ item }}" || occ app:enable "{{ item }}"
+    fi
+  args:
+    executable: /bin/bash
+  loop: "{{ matrix_nextcloud_settings.apps | default([]) }}"
+  register: matrix_nextcloud_apps
+  changed_when: "'unchanged' not in matrix_nextcloud_apps.stdout"

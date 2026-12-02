@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Build the lab from a clean Ubuntu VM and prove the GitLab operating policy on it, in one run:
 #
-#   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, bootstrap secrets
+#   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, secrets
 #   2. apply      gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
+#                 nextcloud/configure.py: groups, the Team folder, areas, permissions
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line
-#   5. check      OpenTofu and the checker again, after the simulation
+#   5. check      every tool again, after the simulation
 #
 # Run on the lab VM, from the repository:   bash scripts/lab/prove.sh
 # Takes about an hour. Everything is also written to /tmp/matrix-prove.log.
@@ -44,6 +45,8 @@ bash scripts/lab/build.sh
 stage "2/5 Apply the GitLab structure and policy"
 sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep -v 'known after apply'
 
+sudo python3 nextcloud/configure.py apply --config "$config"
+
 stage "3/5 Independent check"
 sudo python3 gitlab/configure.py plan --config "$config" | tail -8
 
@@ -55,6 +58,7 @@ stage "5/5 Still consistent after the simulation"
 sudo bash gitlab/opentofu/run.sh plan "$config" | grep -E 'will be|must be|Plan:|No changes|Error' || true
 sudo python3 gitlab/configure.py plan --config "$config" | tail -4
 sudo python3 gitlab/release.py plan --config "$config" | tail -3
+sudo python3 nextcloud/configure.py plan --config "$config" | tail -2
 
 printf '\n========== Result  (%s)\n' "$(date +%H:%M:%S)"
 if [ "$simulation" = 0 ]; then

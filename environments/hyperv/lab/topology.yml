@@ -1,5 +1,5 @@
-# Local single-VM lab on Hyper-V: GitLab (bundled database), GitLab Runner and Docker
-# on one Ubuntu VM. Used to test roles, GitLab upgrades and the GitLab operating policy
+# Local single-VM lab on Hyper-V: GitLab (bundled database), GitLab Runner, Nextcloud
+# (bundled database) and Docker on one Ubuntu VM. Used to test roles, GitLab upgrades and the GitLab operating policy
 # before they reach a real environment. Ansible runs on the VM itself (access: local).
 #
 # The VM is created with Hyper-V PowerShell (see documentation/hyperv-local.md); this
@@ -21,7 +21,19 @@ nodes:
     applications:
     - gitlab
     - gitlab_runner
+    - nextcloud
 app_settings:
+  nextcloud:
+    # http://<private_ip>:8081 on the lab network. No TLS: disposable lab on an internal switch.
+    database: bundled
+    listen_private: true
+    trusted_domains: [10.250.10.11, localhost]
+    # Disposable environment: generate the administrator and database passwords on the VM
+    # (root-only files in /etc/matrix-platform) instead of asking an operator for them.
+    bootstrap:
+      generate_secrets: true
+      admin_user: ncadmin
+    apps: [groupfolders]
   gitlab:
     external_url: https://gitlab.matrixlab.internal
     listen_private: true

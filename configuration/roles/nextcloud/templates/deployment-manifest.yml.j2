@@ -10,6 +10,6 @@ http_listener:
 {% endfor %}
   port: {{ matrix_binds.nextcloud.http.port }}
 database:
-{{ matrix_database_connections.nextcloud | to_nice_yaml(indent=2) | indent(2, true) }}
+{{ (matrix_database_connections.nextcloud | default({'mode': 'bundled', 'host': 'db', 'port': 5432, 'database': 'nextcloud'})) | to_nice_yaml(indent=2) | indent(2, true) }}
 deployment:
 {{ matrix_deployment.nextcloud | to_nice_yaml(indent=2) | indent(2, true) }}

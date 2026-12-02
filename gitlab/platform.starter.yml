@@ -128,6 +128,31 @@ labels:
   - {name: "ai::assisted",           color: "#6e49cb"}
   - {name: "ai::none",               color: "#737278"}
 
+# Documents in Nextcloud (nextcloud/configure.py). It uses the teams, products and customers
+# above, so a name means the same thing in GitLab and in Nextcloud.
+documents:
+  folder: Engineering            # the Team folder everybody in these teams sees
+  teams: [developers, leads, architects, security, release-managers]
+  # Everybody reads everything, except isolated customers. `edit` names who may also change
+  # an area; `all` means every team.
+  areas:
+    Handbook:  {edit: [leads, architects]}
+    Policies:  {edit: [leads]}
+    Products:  {edit: [leads, architects, release-managers]}
+    Customers: {edit: [leads, release-managers]}
+    Projects:  {edit: all}
+    Support:   {edit: all}
+    Templates: {edit: [leads]}
+    Archive:   {edit: [leads]}
+  product_folders:  [Overview, Roadmap]        # in every product, beside one folder per release line
+  customer_folders: [Profile, Deliverables, Evidence, Support]
+  # GitLab username: Nextcloud username, where they differ.
+  usernames: {}
+  # How to run a command where Nextcloud lives. The default suits the Docker deployment of
+  # this repository; for a package installation use [sudo, -E, -u, www-data] and run the
+  # tool from Nextcloud's directory.
+  # run: [docker, exec, -i, -e, NC_PASS, -e, OC_PASS, -u, www-data, nextcloud-app-1]
+
 # Optional. Accounts the tool creates if they are missing (random password; set a real
 # one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
 users: []

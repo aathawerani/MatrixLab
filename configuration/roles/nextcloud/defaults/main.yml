@@ -9,3 +9,15 @@ matrix_nextcloud_required_env:
   - POSTGRES_PASSWORD
 matrix_nextcloud_html_dir: "{{ matrix_nextcloud_root }}/html"
 matrix_nextcloud_data_dir: "{{ matrix_nextcloud_root }}/data"
+
+# Bundled database (app_settings.nextcloud.database: bundled): a PostgreSQL container that
+# belongs to this Compose project. For single-machine labs; a shared environment uses the
+# PostgreSQL role instead.
+matrix_nextcloud_bundled_db:
+  image: postgres:17-alpine
+  database: nextcloud
+  user: nextcloud_app
+# Where generated first-install secrets are kept (app_settings.nextcloud.bootstrap.generate_secrets).
+matrix_nextcloud_secret_dir: /etc/matrix-platform
+matrix_nextcloud_container: nextcloud-app-1
+matrix_nextcloud_no_log: true
