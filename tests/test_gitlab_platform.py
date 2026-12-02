@@ -399,6 +399,39 @@ class ConfigurationValidation(unittest.TestCase):
         self.assertNotIn("token:", text.replace("token_file:", ""))
 
 
+class StarterFile(unittest.TestCase):
+    """gitlab/platform.starter.yml: what a real instance starts from."""
+
+    def setUp(self):
+        self.path = REPO / "gitlab" / "platform.starter.yml"
+        self.cfg = P.load_config(self.path)
+        self.example = yaml.safe_load(EXAMPLE.read_text())
+
+    def test_it_has_no_products_customers_people_or_simulation(self):
+        self.assertEqual((self.cfg["products"], self.cfg["customers"], self.cfg["users"]), ({}, {}, []))
+        self.assertTrue(all(team["members"] == [] for team in self.cfg["teams"].values()))
+        self.assertNotIn("simulation", self.cfg)
+        self.assertIs(self.cfg["instance"]["require_two_factor"], True)
+        text = self.path.read_text()
+        for example_name in ("acme", "dana", "matrixlab.internal"):
+            self.assertNotIn(example_name, text)
+
+    def test_everything_else_is_the_example(self):
+        for key in ("groups", "access", "branches", "merge", "policy", "labels", "customer_default_team"):
+            self.assertEqual(self.cfg[key], self.example[key], key)
+        self.assertEqual(set(self.cfg["teams"]), set(self.example["teams"]))
+
+    def test_it_applies_to_an_empty_gitlab_and_creates_only_structure(self):
+        fake = FakeGitLab()
+        platform, _ = run(fake, self.cfg, apply=True)
+        self.assertEqual({p["path_with_namespace"] for p in fake.projects.values()}, {"platform/platform-config"})
+        self.assertEqual({g["full_path"] for g in fake.groups.values() if "/" not in g["full_path"]},
+                         {"teams", "products", "customers", "dev", "platform"})
+        self.assertEqual(len(fake.users), 0)  # no accounts are created
+        again, _ = run(fake, self.cfg, apply=False)
+        self.assertEqual(again.changes, [])
+
+
 class OpenTofuTeamRoles(unittest.TestCase):
     def test_membership_role_follows_the_invitations(self):
         main = (REPO / "gitlab" / "opentofu" / "main.tf").read_text()

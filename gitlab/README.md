@@ -6,6 +6,7 @@ YAML file. `platform.example.yml` describes a fictional company; copy it and cha
 
 | Part | Role |
 |---|---|
+| `platform.starter.yml` | **Start here for a real GitLab**: the structure and rules with no products, customers or people |
 | `opentofu/` | **Applies everything**: instance settings, teams, access, projects, forks, protected branches and tags, merge settings, labels, the policy pipeline, the repository skeleton |
 | `policy/` | **The policy pipeline**: the checks every merge request must pass, and the pipeline that runs them |
 | `skeleton/` | **What a new product repository starts with**: folders, merge request templates, protected paths, `AGENTS.md` |
@@ -37,6 +38,28 @@ in the YAML (hence `sudo`; or set `GITLAB_TOKEN` yourself), and keeps the state 
   role inside the team, and the role the team was invited with. Members are therefore given the
   highest role their team is invited with (leads are Maintainers inside `teams/leads`). The lab
   simulation found this: with every member a Developer, no lead could merge.
+
+## A real GitLab, and one already in use
+
+Start from `platform.starter.yml`, not from the example: it has the same groups, teams, rules,
+policy pipeline and labels, but no products, no customers, no accounts, two-factor required
+and no simulation. Copy it somewhere private (it will hold real names), fill it in, and add
+products, customers and people over time by editing it and applying again.
+
+If the GitLab already has a top-level group with one of the names in the file (often the
+sandbox), take it under management first, or the apply stops with "already taken":
+
+```bash
+sudo python3 gitlab/configure.py plan --config <your file>   # preview; needs nothing installed
+sudo bash gitlab/opentofu/run.sh adopt <your file>           # existing groups; changes nothing in GitLab
+sudo bash gitlab/opentofu/run.sh plan  <your file>           # read every line; expect "0 to destroy"
+sudo bash gitlab/opentofu/run.sh apply <your file>
+```
+
+What is inside an adopted group is left alone: projects the file does not name are never
+changed. The plan shows any setting of the group itself that would change. Existing accounts
+named as team members are used as they are; only accounts listed under `users` are created.
+Take a GitLab backup before the first apply.
 
 ## The policy pipeline
 

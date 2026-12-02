@@ -3,14 +3,20 @@
 #
 #   sudo bash gitlab/opentofu/run.sh plan  gitlab/platform.example.yml
 #   sudo bash gitlab/opentofu/run.sh apply gitlab/platform.example.yml
+#   sudo bash gitlab/opentofu/run.sh adopt gitlab/platform.example.yml
 #   sudo bash gitlab/opentofu/run.sh validate
+#
+# adopt is for a GitLab that is already in use. A top-level group from the file that
+# already exists (for example the sandbox group) is taken under management as it is,
+# instead of failing with "already taken". Nothing in GitLab changes; what is inside the
+# group is left alone. Run it once, before the first plan.
 #
 # Run as root so the administrator token file can be read (or set GITLAB_TOKEN yourself).
 # Installs OpenTofu from its official package repository if it is missing. The state
 # file is kept outside the repository, in MATRIX_STATE_DIR (default /var/lib/matrix-platform).
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-action=${1:?plan, apply or validate}
+action=${1:?plan, apply, adopt or validate}
 config=${2:-}
 state_dir=${MATRIX_STATE_DIR:-/var/lib/matrix-platform}
 
@@ -61,7 +67,39 @@ pending() {
   return $code
 }
 
+adopt() {
+  local known found key id path address adopted=0
+  known=$(tofu -chdir="$here" state list 2>/dev/null || true)
+  # One line per top-level group of the file that exists in GitLab: "<key> <id> <path>".
+  # Asked first and on its own, so that a failure to reach GitLab stops the script.
+  found=$(python3 - "$config" "$here/.." <<'PY'
+import os, pathlib, sys
+sys.path.insert(0, sys.argv[2])
+import configure as c
+cfg = c.load_config(pathlib.Path(sys.argv[1]))
+api = c.Api(os.environ.get("GITLAB_URL") or cfg["gitlab"]["url"], os.environ["GITLAB_TOKEN"], cfg["gitlab"].get("ca_file"))
+for key, path in cfg["groups"].items():
+    group = api.find(f"/groups/{c.quote(path)}")
+    if group and "/" not in group["full_path"]:
+        print(key, group["id"], path)
+PY
+)
+  while read -r key id path; do
+    [ -n "$key" ] || continue
+    address="gitlab_group.top[\"$key\"]"
+    if printf '%s\n' "$known" | grep -qxF "$address"; then
+      echo "== $path/ is already managed"
+      continue
+    fi
+    echo "== Adopting the existing group $path/ (id $id)"
+    tofu -chdir="$here" import -input=false -var "config_file=$config" "$address" "$id" >/dev/null
+    adopted=$((adopted + 1))
+  done <<<"$found"
+  echo "== $adopted group(s) adopted. Now run plan: it shows what would change on them."
+}
+
 case "$action" in
+  adopt) adopt ;;
   plan)  tofu -chdir="$here" plan  -input=false -var "config_file=$config" ;;
   apply)
     # One change at a time: GitLab fails when two forks of one project are created together.

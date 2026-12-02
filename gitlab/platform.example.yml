@@ -1,6 +1,8 @@
-# GitLab operating policy as configuration: a fictional company, "acme".
-# Copy this file, change it to describe your company, and keep your copy private
-# (for example in the platform/platform-config project). Then:
+# GitLab operating policy as configuration: a fictional company, "acme", with example
+# products, banks and users. The lab and the simulation use this file as it is.
+#
+# For a real GitLab, start from gitlab/platform.starter.yml instead: the same structure and
+# rules with no products, customers or people. Keep your copy private. Then:
 #
 #   sudo bash gitlab/opentofu/run.sh plan  <your file>
 #   sudo bash gitlab/opentofu/run.sh apply <your file>

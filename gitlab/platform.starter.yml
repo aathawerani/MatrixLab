@@ -1,0 +1,134 @@
+# A clean start for a real GitLab: the structure, teams, rules, policy pipeline and labels,
+# with no products, no customers and no people yet.
+#
+# Copy this file somewhere PRIVATE (it will hold real names), fill it in, and apply it:
+#
+#   sudo python3 gitlab/configure.py plan --config <your file>     # independent preview
+#   sudo bash gitlab/opentofu/run.sh plan  <your file>
+#   sudo bash gitlab/opentofu/run.sh apply <your file>
+#
+# gitlab/platform.example.yml is the same file filled in for a fictional company, with
+# example products, banks and users. It is what the lab and the simulation use; look there
+# for how each section is written.
+
+gitlab:
+  url: https://gitlab.example.internal
+  ca_file: /etc/gitlab/trusted-certs/matrix-dev-private-ca.crt
+  # Administrator token with the "api" scope, readable by root only.
+  # The GITLAB_TOKEN environment variable takes precedence.
+  token_file: /etc/gitlab/matrix-admin-token
+
+instance:
+  signup_enabled: false
+  restrict_public_visibility: true
+  users_can_create_projects: false
+  users_can_create_groups: false
+  require_two_factor: true
+  two_factor_grace_hours: 48
+
+# Top-level group names. GitLab reserves some names (admin, api, groups, projects,
+# users, help, ...); the tools refuse those before anything is created.
+groups:
+  teams: teams
+  products: products
+  customers: customers
+  sandbox: dev
+  admin: platform
+
+# People are managed here and nowhere else. Members are GitLab usernames. A member who is
+# not under "users" below must already have an account; it is used as it is, never changed.
+teams:
+  developers:       {members: []}
+  leads:            {members: []}
+  architects:       {members: []}
+  security:         {members: []}
+  release-managers: {members: []}
+  agents:           {members: []}
+
+# Which team gets which role in which area. On GitLab Free, protected branches
+# distinguish only Developer and Maintainer, so "who may merge" means Maintainer.
+access:
+  products:
+    developers: developer
+    leads: maintainer
+    architects: developer
+    security: developer
+    release-managers: maintainer
+    agents: developer
+  customers:
+    leads: maintainer
+    architects: developer
+    security: developer
+    release-managers: maintainer
+  sandbox:
+    developers: developer
+    leads: maintainer
+    agents: developer
+
+# One repository per product. Add one when it exists:
+#   payments: {supported_releases: ["1.0"]}
+products: {}
+
+# The customer inventory: which customer runs which release of which product.
+# States: active (in production), upgrading (being prepared), retired (locked, kept).
+#   bank-a:
+#     products:
+#       payments: {"1.0": active}
+customer_default_team: developers
+customers: {}
+
+branches:
+  customer_branch_prefix: customer/
+  # push/merge: none, developer or maintainer. Force-push is always disabled.
+  product:
+    - {pattern: main,        push: none, merge: maintainer}
+    - {pattern: "release/*", push: none, merge: maintainer}
+  customer:
+    - {pattern: main,          push: none, merge: maintainer}
+    # A copy of the product's release line, written only by gitlab/release.py (or a
+    # release manager). Nothing is merged into it; customer/* branches are opened from it.
+    - {pattern: "release/*",   push: maintainer, merge: none}
+    - {pattern: "customer/*",  push: none, merge: maintainer}
+  tags:
+    - {pattern: "v*", create: maintainer}
+
+merge:
+  method: ff                    # what was tested is what merges
+  pipelines_must_succeed: true
+  threads_must_resolve: true
+  delete_source_branch: true
+
+# The policy pipeline that runs on every merge request (gitlab/policy).
+policy:
+  image: python:3.12-alpine   # image the policy jobs run in
+  agent_team: agents          # members of this team are agents: they cannot approve
+
+labels:
+  - {name: "type::feature",          color: "#1f75cb"}
+  - {name: "type::fix",              color: "#dd2b0e"}
+  - {name: "type::hotfix",           color: "#ae1800"}
+  - {name: "type::tech-debt",        color: "#6e49cb"}
+  - {name: "type::customer-change",  color: "#108548"}
+  - {name: "risk::low",              color: "#108548"}
+  - {name: "risk::medium",           color: "#ab6100"}
+  - {name: "risk::high",             color: "#dd2b0e"}
+  - {name: "db::none",               color: "#737278"}
+  - {name: "db::additive",           color: "#108548"}
+  - {name: "db::transformational",   color: "#ab6100"}
+  - {name: "db::destructive",        color: "#dd2b0e"}
+  - {name: "signal::defect",             color: "#dd2b0e"}
+  - {name: "signal::gap",                color: "#ab6100"}
+  - {name: "signal::wrong-rule",         color: "#6e49cb"}
+  - {name: "signal::hidden-dependency",  color: "#1f75cb"}
+  - {name: "scope::product",         color: "#1f75cb"}
+  - {name: "scope::customer-only",   color: "#108548"}
+  - {name: "backport::needed",         color: "#dd2b0e"}
+  - {name: "backport::done",           color: "#108548"}
+  - {name: "backport::not-applicable", color: "#737278"}
+  - {name: "ai::assisted",           color: "#6e49cb"}
+  - {name: "ai::none",               color: "#737278"}
+
+# Optional. Accounts the tool creates if they are missing (random password; set a real
+# one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
+users: []
+#   - {username: jane, name: Jane Example, email: jane@example.com}
