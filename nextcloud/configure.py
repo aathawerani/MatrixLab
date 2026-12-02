@@ -70,6 +70,13 @@ class Occ:
         return json.loads(out[start:])
 
 
+NAME_KEYS = ("mount_point", "mountPoint", "mount_name", "name")
+
+
+def folder_name(folder: dict) -> str:
+    return str(next(folder[key] for key in NAME_KEYS if key in folder)).strip("/")
+
+
 def rule_text(rule: dict[str, bool]) -> str:
     return " ".join(("+" if allow else "-") + name for name, allow in rule.items())
 
@@ -204,7 +211,13 @@ class Structure:
         self.out(f"Team folder {self.folder_name}")
         folders = self.occ.json("groupfolders:list")
         folders = list(folders.values()) if isinstance(folders, dict) else folders
-        found = next((f for f in folders if f.get("mount_point") == self.folder_name), None)
+        # The app has named this field differently over its versions. Refuse to guess: creating
+        # a second folder with the same name because the first was not recognised would be worse.
+        unreadable = [f for f in folders if not any(key in f for key in NAME_KEYS)]
+        if unreadable:
+            raise OccError("cannot tell the names of the existing Team folders; the app reports the fields "
+                           + ", ".join(sorted(unreadable[0])))
+        found = next((f for f in folders if folder_name(f) == self.folder_name), None)
         if found is None:
             self.change(f"team folder {self.folder_name}: create")
             if not self.apply:

@@ -46,6 +46,10 @@ git clone https://github.com/<owner>/<repository>.git ~/matrixlab
 cd ~/matrixlab && bash scripts/lab/build.sh
 ```
 
+On a network that blocks outside DNS servers the VM cannot resolve names. `bash
+scripts/lab/dns.sh office <address>` points it at that network's own server (and remembers the
+address on the VM); `bash scripts/lab/dns.sh home` goes back to the public ones.
+
 To build and prove everything in one run (about an hour, lab only: it applies without asking
 and writes simulation data), use `bash scripts/lab/prove.sh` instead of the last command. It
 runs the build, applies the GitLab structure and policy, runs the independent checker and the

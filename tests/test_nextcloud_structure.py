@@ -22,7 +22,8 @@ DATA = "/var/www/html/data"
 class FakeNextcloud:
     """Groups, accounts, one kind of Team folder, its rules and its files."""
 
-    def __init__(self, new_layout=False):
+    def __init__(self, new_layout=False, name_key="mount_point"):
+        self.name_key = name_key
         self.groups, self.users, self.folders, self.rules = {}, {"ncadmin": "Admin"}, [], {}
         self.dirs, self.files, self.calls, self.scans = set(), {}, [], 0
         self.apps = {"files": "1", "groupfolders": "21"}
@@ -73,7 +74,7 @@ class FakeNextcloud:
         elif command == "group:adduser":
             self.groups[args[1]].append(args[2])
         elif command == "groupfolders:create":
-            folder = {"id": len(self.folders) + 1, "mount_point": args[1], "groups": {}, "acl": False}
+            folder = {"id": len(self.folders) + 1, self.name_key: args[1], "groups": {}, "acl": False}
             self.folders.append(folder)
             base = f"{DATA}/__groupfolders/{folder['id']}"
             self.dirs.add(base)
@@ -192,6 +193,21 @@ class ExampleStructure(unittest.TestCase):
         self.assertEqual(self.fake.files, before)
         self.assertIn("mallory", self.fake.groups["leads"])  # never removed
         self.assertIn(("Projects", "developers"), self.fake.rules)
+
+    def test_the_team_folder_is_recognised_whatever_the_app_calls_its_name(self):
+        for key in N.NAME_KEYS:
+            fake = FakeNextcloud(name_key=key)
+            run(fake, self.cfg, apply=True)
+            run(fake, self.cfg, apply=True)
+            self.assertEqual(len(fake.folders), 1, key)  # never a second folder of the same name
+            self.assertEqual(run(fake, self.cfg, apply=False).changes, [], key)
+
+    def test_an_unreadable_folder_list_stops_the_tool_instead_of_creating_a_duplicate(self):
+        fake = FakeNextcloud(name_key="label")
+        run(fake, self.cfg, apply=True)
+        with self.assertRaisesRegex(N.OccError, "label"):
+            run(fake, self.cfg, apply=True)
+        self.assertEqual(len(fake.folders), 1)
 
     def test_the_newer_storage_layout_is_detected(self):
         fake = FakeNextcloud(new_layout=True)
