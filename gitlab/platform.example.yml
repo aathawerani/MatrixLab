@@ -144,6 +144,8 @@ labels:
 # above, so a name means the same thing in GitLab and in Nextcloud.
 documents:
   folder: Engineering            # the Team folder everybody in these teams sees
+  url: http://localhost:8081      # where Nextcloud answers, from the machine it runs on (for the simulation)
+  empty_home_for_new_accounts: true   # no Nextcloud sample files in a new person's home
   teams: [developers, leads, architects, security, release-managers]
   # Everybody reads everything, except isolated customers. `edit` names who may also change
   # an area; `all` means every team.

@@ -26,6 +26,7 @@ class FakeNextcloud:
         self.name_key = name_key
         self.groups, self.users, self.folders, self.rules = {}, {"ncadmin": "Admin"}, [], {}
         self.dirs, self.files, self.calls, self.scans = set(), {}, [], 0
+        self.settings, self.tokens = {}, {}
         self.apps = {"files": "1", "groupfolders": "21"}
         self.new_layout = new_layout
 
@@ -43,7 +44,12 @@ class FakeNextcloud:
             self.files[args[-1]] = stdin
         return ""
 
+    def setting(self, name):
+        return self.settings.get(name)
+
     def json(self, *args):
+        if args[0] == "user:auth-tokens:list":
+            return [{"id": i, "name": "cli"} for i in self.tokens.get(args[1], {})]
         if args[0] == "app:list":
             return {"enabled": dict(self.apps), "disabled": {}}
         if args[0] == "group:list":
@@ -66,6 +72,17 @@ class FakeNextcloud:
         command = args[0]
         if command == "config:system:get":
             return DATA + "\n"
+        if command == "config:system:set":
+            self.settings[args[1]] = args[2].split("=", 1)[1]
+            return ""
+        if command == "user:auth-tokens:add":
+            assert "--password-from-env" in args and env["NC_PASS"]
+            mine = self.tokens.setdefault(args[-1], {})
+            mine[len(mine) + 1 + 100 * len(self.tokens)] = f"app-password-of-{args[-1]}"
+            return f"app password:\napp-password-of-{args[-1]}\n"
+        if command == "user:auth-tokens:delete":
+            del self.tokens[args[1]][int(args[2])]
+            return ""
         if command == "group:add":
             self.groups[args[1]] = []
         elif command == "user:add":
@@ -216,12 +233,124 @@ class ExampleStructure(unittest.TestCase):
         self.assertNotIn(f"{DATA}/__groupfolders/1/Handbook", fake.dirs)
 
 
+SPEC = importlib.util.spec_from_file_location("matrix_nextcloud_simulate", REPO / "nextcloud" / "simulate.py")
+SIM = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SIM)
+
+
+class FakeDav:
+    """What one person experiences, judged by the stand-in's rules."""
+
+    def __init__(self, fake, user, password, enforce=True):
+        assert password == f"app-password-of-{user}"
+        self.fake, self.user, self.enforce = fake, user, enforce
+        self.root = f"{DATA}/__groupfolders/1/"
+
+    def split(self, path):
+        assert path.startswith("Engineering")
+        return path[len("Engineering"):].strip("/")
+
+    def can(self, inner, permission):
+        if not inner:
+            return any(self.user in members for members in self.fake.groups.values())
+        return self.fake.can(self.user, inner, permission) if self.enforce else True
+
+    def see(self, path):
+        inner = self.split(path)
+        return 207 if (not inner or self.fake.exists(self.root + inner)) and self.can(inner, "read") else 404
+
+    def listing(self, path):
+        inner = self.split(path)
+        prefix = self.root + (inner + "/" if inner else "")
+        names = {p[len(prefix):] for p in self.fake.dirs | set(self.fake.files) if p.startswith(prefix)}
+        return sorted(n for n in names if n and "/" not in n and self.can((inner + "/" if inner else "") + n, "read"))
+
+    def write(self, path):
+        inner = self.split(path)
+        parent = inner.rsplit("/", 1)[0]
+        if not self.can(parent, "read"):
+            return 404
+        if not self.can(parent, "create"):
+            return 403
+        self.fake.files[self.root + inner] = "x"
+        return 201
+
+    def remove(self, path):
+        inner = self.split(path)
+        if not self.can(inner.rsplit("/", 1)[0], "delete"):
+            return 403
+        self.fake.files.pop(self.root + inner)
+        return 204
+
+
+class NextcloudSimulation(unittest.TestCase):
+    def play(self, enforce=True):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        fake = FakeNextcloud(new_layout=False)
+        run(fake, cfg, apply=True)
+        before = dict(fake.files)
+        lines = []
+        people = SIM.AppPasswords(fake, "http://localhost:8081",
+                                  make_dav=lambda url, user, password: FakeDav(fake, user, password, enforce))
+        sim = SIM.Simulation(cfg, people, out=lines.append, run_id="1")
+        code = sim.run()
+        people.close()
+        return sim, code, fake, before, "\n".join(lines)
+
+    def test_every_scenario_passes_when_nextcloud_enforces_the_structure(self):
+        sim, code, fake, before, text = self.play()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([r[0] for r in sim.results], [f"D{n}" for n in range(1, 20)])
+        self.assertEqual(fake.files, before)                      # its test files are removed again
+        self.assertTrue(all(not mine for mine in fake.tokens.values()))  # and so are its app passwords
+        self.assertNotIn("app-password-of", text)
+
+    def test_a_nextcloud_without_the_rules_is_caught(self):
+        sim, code, _, _, text = self.play(enforce=False)
+        self.assertEqual(code, 1)
+        failed = {r[0] for r in sim.results if not r[4]}
+        self.assertEqual(failed, {"D3", "D5", "D9", "D12", "D13", "D14", "D16", "D19"}, text)
+
+    def test_a_failed_sign_in_is_not_mistaken_for_a_refusal(self):
+        sim = SIM.Simulation(yaml.safe_load(EXAMPLE.read_text()), None, out=lambda line: None, run_id="1")
+        self.assertIn("COULD NOT SIGN IN", sim.describe(401))
+        self.assertNotIn(401, SIM.REFUSED)
+
+    def test_it_refuses_a_file_that_does_not_enable_it(self):
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(SIM.main(["--config", str(STARTER)]), 1)
+        self.assertIn("simulation.enabled", err.getvalue())
+
+    def test_listing_reads_a_webdav_answer(self):
+        dav = SIM.Dav("http://localhost:8081", "dana", "x")
+        body = ("<d:multistatus><d:response><d:href>/remote.php/dav/files/dana/Engineering/</d:href></d:response>"
+                "<d:response><d:href>/remote.php/dav/files/dana/Engineering/Archive/</d:href></d:response>"
+                "<d:response><d:href>/remote.php/dav/files/dana/Engineering/My%20notes.md</d:href></d:response></d:multistatus>")
+        dav.request = lambda method, path, body_=None, depth=None: (207, body)
+        self.assertEqual(dav.listing("Engineering"), ["Archive", "My notes.md"])
+
+
+class EmptyHome(unittest.TestCase):
+    def test_sample_files_are_switched_off_once(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        fake = FakeNextcloud()
+        first = run(fake, cfg, apply=True)
+        self.assertIn("new accounts start with an empty home (no sample files)", first.changes)
+        self.assertEqual(fake.settings["skeletondirectory"], "")
+        order = [args[0] for args, _ in fake.calls]
+        self.assertLess(order.index("config:system:set"), order.index("user:add"))  # before any account exists
+        self.assertEqual(run(fake, cfg, apply=False).changes, [])
+
+
 class StarterStructure(unittest.TestCase):
     def setUp(self):
         self.cfg = yaml.safe_load(STARTER.read_text())
 
     def test_same_areas_and_rules_as_the_example_but_nothing_specific(self):
         example = yaml.safe_load(EXAMPLE.read_text())
+        example["documents"].pop("url")  # the lab's address; a real file gets its own when it needs one
         self.assertEqual(self.cfg["documents"], example["documents"])
         fake = FakeNextcloud()
         run(fake, self.cfg, apply=True)

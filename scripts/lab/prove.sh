@@ -6,6 +6,7 @@
 #                 nextcloud/configure.py: groups, the Team folder, areas, permissions
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line
+#                 nextcloud/simulate.py: who can see and change which documents
 #   5. check      every tool again, after the simulation
 #
 # Run on the lab VM, from the repository:   bash scripts/lab/prove.sh
@@ -53,6 +54,7 @@ sudo python3 gitlab/configure.py plan --config "$config" | tail -8
 stage "4/5 Simulation"
 simulation=0
 sudo python3 gitlab/simulate.py --config "$config" || simulation=$?
+sudo python3 nextcloud/simulate.py --config "$config" || simulation=$?
 
 stage "5/5 Still consistent after the simulation"
 sudo bash gitlab/opentofu/run.sh plan "$config" | grep -E 'will be|must be|Plan:|No changes|Error' || true

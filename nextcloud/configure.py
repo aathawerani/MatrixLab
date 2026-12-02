@@ -59,6 +59,12 @@ class Occ:
         return subprocess.run(self.run + ["test", "-e", path], capture_output=True,
                               stdin=subprocess.DEVNULL).returncode == 0
 
+    def setting(self, name: str) -> str | None:
+        """A system setting; None when it has never been set."""
+        done = subprocess.run(self.run + ["php", "occ", "config:system:get", name], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL)
+        return done.stdout.strip() if done.returncode == 0 else None
+
     def occ(self, *args: str, env: dict | None = None) -> str:
         return self.call(["php", "occ", "--no-interaction", *args], env=env)
 
@@ -176,6 +182,17 @@ class Structure:
         return wanted
 
     # ------------------------------------------------------------ doing it
+
+    def ensure_settings(self) -> None:
+        """New accounts start empty instead of with Nextcloud's sample files."""
+        if not self.doc.get("empty_home_for_new_accounts"):
+            return
+        self.out("Settings")
+        current = self.occ.setting("skeletondirectory")
+        if current != "":
+            self.change("new accounts start with an empty home (no sample files)")
+            if self.apply:
+                self.occ.occ("config:system:set", "skeletondirectory", "--value=")
 
     def ensure_groups(self) -> None:
         self.out("Groups and members")
@@ -297,6 +314,7 @@ class Structure:
         if "groupfolders" not in enabled:
             raise ConfigError("The Team folders app (groupfolders) is not enabled in this Nextcloud. "
                               "Install it under Apps, or: occ app:install groupfolders")
+        self.ensure_settings()
         self.ensure_groups()
         folder_id = self.ensure_folder()
         self.ensure_tree(folder_id)

@@ -61,8 +61,28 @@ Nextcloud refers to GitLab's inventory; it does not keep its own copy.
   named under `edit`, hidden for an isolated customer. A person in two teams gets the more
   generous of the two.
 
+## Prove it (lab only)
+
+```bash
+sudo python3 nextcloud/simulate.py --config gitlab/platform.example.yml
+```
+
+Signs in as the example developer, lead, release manager, security reviewer and the developer
+assigned to the isolated customer, through the same door a person's computer uses (WebDAV),
+and tries what each should and should not be able to do. Prints PASS or FAIL per scenario.
+It signs in with temporary app passwords that are never shown and are removed afterwards, and
+it removes the few files it writes. It runs only when the file says
+`simulation: {enabled: true}`, and needs `documents.url`.
+
+## Other settings
+
+- `documents.empty_home_for_new_accounts: true` stops Nextcloud from filling every new
+  person's home with its sample files. It affects accounts created afterwards.
+- `documents.run` is how to reach Nextcloud's command line; the default suits the Docker
+  deployment of this repository.
+
 ## Status
 
-Tested against a stand-in (`tests/test_nextcloud_structure.py`). The permission behaviour of a
-real Nextcloud, in particular for a person who is in two groups, is being checked on the
-local lab; a simulation that signs in as the example users is the next step.
+Tested against a stand-in (`tests/test_nextcloud_structure.py`) and exercised on the local lab.
+Still to come: publishing release documents from the pipeline, and a read-only account for a
+support assistant.
