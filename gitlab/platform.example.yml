@@ -160,6 +160,14 @@ documents:
     Archive:   {edit: [leads]}
   product_folders:  [Overview, Roadmap]        # in every product, beside one folder per release line
   customer_folders: [Profile, Deliverables, Evidence, Support]
+  # Release pipelines publish the support pack of each product version, and a record of each
+  # customer delivery, to Nextcloud. The tool creates this account; its app password is kept
+  # in token_file (root only), from where gitlab/opentofu gives it to release pipelines only.
+  publish:
+    url: http://10.250.10.11:8081      # where a pipeline job reaches Nextcloud
+    user: gitlab-publisher
+    token_file: /etc/matrix-platform/nextcloud-publisher-token
+  samples: true                  # also add worked examples for the fictional company
   # GitLab username: Nextcloud username, where they differ.
   usernames: {}
   # How to run a command where Nextcloud lives. The default suits the Docker deployment of

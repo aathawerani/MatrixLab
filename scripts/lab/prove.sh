@@ -2,10 +2,11 @@
 # Build the lab from a clean Ubuntu VM and prove the GitLab operating policy on it, in one run:
 #
 #   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, secrets
-#   2. apply      gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
-#                 nextcloud/configure.py: groups, the Team folder, areas, permissions
+#   2. apply      nextcloud/configure.py: groups, the Team folder, areas, permissions, templates
+#                 gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
-#   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line
+#   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line,
+#                 and that release arriving in Nextcloud
 #                 nextcloud/simulate.py: who can see and change which documents
 #   5. check      every tool again, after the simulation
 #
@@ -43,10 +44,11 @@ sudo apt-get -o DPkg::Lock::Timeout=900 install -y git >/dev/null
 stage "1/5 Build the machine"
 bash scripts/lab/build.sh
 
-stage "2/5 Apply the GitLab structure and policy"
-sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep -v 'known after apply'
-
+stage "2/5 Apply the Nextcloud structure, then the GitLab structure and policy"
+# Nextcloud first: it creates the account release pipelines publish with, and GitLab is then
+# given that account's app password.
 sudo python3 nextcloud/configure.py apply --config "$config"
+sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep -v 'known after apply'
 
 stage "3/5 Independent check"
 sudo python3 gitlab/configure.py plan --config "$config" | tail -8

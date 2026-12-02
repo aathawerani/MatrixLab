@@ -229,8 +229,11 @@ class GeneratedPipeline(unittest.TestCase):
     def render(self):
         source = (GITLAB / "policy" / "policy_check.py").read_text().strip()
         template = (GITLAB / "policy" / "pipeline.gitlab-ci.yml.tftpl").read_text()
+        publish = (GITLAB / "policy" / "publish_documents.py").read_text().strip()
         values = {"image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
-                  "script": source.replace("\n", "\n" + " " * 6)}
+                  "script": source.replace("\n", "\n" + " " * 6),
+                  "publish_script": publish.replace("\n", "\n" + " " * 6),
+                  "products_group": "products", "customers_group": "customers"}
         self.assertEqual(set(re.findall(r"\$\{(\w+)\}", template)), set(values))
         self.assertNotIn("%{", template)
         return source, yaml.safe_load(re.sub(r"\$\{(\w+)\}", lambda m: values[m.group(1)], template))
@@ -242,6 +245,19 @@ class GeneratedPipeline(unittest.TestCase):
         self.assertEqual([line.rstrip() for line in body.split("\n")], source.split("\n"))
         self.assertNotIn("MATRIX_POLICY_EOF", source)
         compile(body, "policy_check.py", "exec")
+
+    def test_the_publish_job_runs_only_on_version_tags_and_carries_its_script(self):
+        _, pipeline = self.render()
+        job = pipeline["publish-documents"]
+        self.assertEqual(job["stage"], ".post")
+        self.assertEqual(job["rules"], [{"if": "$CI_COMMIT_TAG =~ /^v[0-9]+\\.[0-9]+\\.[0-9]+/ && $MATRIX_DOCS_URL"}])
+        self.assertIs(job["allow_failure"], False)
+        body = job["script"][0].split("<<'MATRIX_PUBLISH_EOF'\n", 1)[1].rsplit("\nMATRIX_PUBLISH_EOF", 1)[0]
+        source = (GITLAB / "policy" / "publish_documents.py").read_text().strip()
+        self.assertEqual([line.rstrip() for line in body.split("\n")], source.split("\n"))
+        compile(body, "publish_documents.py", "exec")
+        self.assertNotIn("import yaml", source)  # the job installs nothing
+        self.assertIn("publish-documents", C.RESERVED_PIPELINE_KEYS)
 
     def test_policy_jobs_are_fixed_and_the_product_pipeline_is_included(self):
         _, pipeline = self.render()
@@ -459,6 +475,7 @@ class SimulationScenarios(unittest.TestCase):
 
 
 R = load("matrix_release", GITLAB / "release.py")
+PUB = load("matrix_publish_documents", GITLAB / "policy" / "publish_documents.py")
 
 
 class RepoLab:
@@ -479,6 +496,17 @@ class RepoLab:
                               "releases": [], "settings": {"description": None, "default_branch": "main"}}
                       for i, path in enumerate(self.PATHS)}
         self.mrs, self.closed, self.mirrored = {}, [], []
+        self.tag_pipelines, self.documents = [], set()
+
+    def tag_published(self, project_path, tag):
+        """A tag starts a pipeline; its publish job follows the real publishing rules."""
+        pid = next(i for i, r in self.repos.items() if r["path"] == project_path)
+        self.tag_pipelines.append((pid, tag))
+        where = PUB.destination(project_path, tag)
+        if where:
+            kind, path, _ = where
+            names = ["Published.md", "Support/services.md", "CHANGELOG.md"] if kind == "product" else ["Delivery.md"]
+            self.documents.update(f"{path}/{name}" for name in names)
 
     def rules(self, pid):
         if self.repos[pid]["path"].startswith("products/"):
@@ -566,7 +594,11 @@ class RepoLab:
                     assert body["tag_name"] in repo["tags"], "a release needs its tag"
                     if rest == "/releases":
                         repo["releases"].append(body["tag_name"])
+                    lab.tag_published(repo["path"], body["tag_name"])
                     return {}
+                if rest == "/pipelines":
+                    return [{"id": 5000 + lab.tag_pipelines.index((pid, body["ref"])), "status": "success"}] \
+                        if (pid, body["ref"]) in lab.tag_pipelines else []
                 if rest == "/repository/branches" and method == "GET":
                     return [{"name": name} for name in repo["branches"]]
                 if rest.startswith("/repository/branches/") and method == "DELETE":
@@ -629,6 +661,8 @@ class RepoLab:
                     lab.closed.append(key)
                     return {}
                 found = re.match(r"^/pipelines/(\d+)/jobs$", rest)
+                if found and int(found.group(1)) >= 5000:
+                    return [{"name": "build", "status": "success"}, {"name": "publish-documents", "status": "success"}]
                 if found:
                     iid = int(found.group(1))
                     return [{"id": iid * 10 + n, "name": name, "status": lab.job_status((pid, iid), name)}
@@ -647,7 +681,7 @@ class ReleaseStory(unittest.TestCase):
         lines = []
         tool = R.Releases(lab.api("root"), cfg, lab.mirror, out=lines.append)
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id=run_id,
-                           sleep=lambda s: None, releases=tool)
+                           sleep=lambda s: None, releases=tool, documents=lambda path: path in lab.documents)
         return sim, sim.run("release"), "\n".join(lines)
 
     def test_release_fix_patch_and_inventory(self):
@@ -657,7 +691,11 @@ class ReleaseStory(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual([r[0] for r in sim.results],
                          ["R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11", "R12",
-                          "R13", "R14"])
+                          "R13", "R14", "R15", "R16"])
+        self.assertIn("Products/payments/v2.3/2.3.0/Published.md", lab.documents)      # every version keeps its folder
+        self.assertIn("Products/payments/v2.3/2.3.1/Support/services.md", lab.documents)
+        self.assertIn("Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1/Delivery.md", lab.documents)
+        self.assertFalse([d for d in lab.documents if d.startswith("Customers/bank-b")])  # nothing was delivered there
         self.assertEqual(lab.repos[3]["settings"], {
             "description": "In production at bank-a: 2.3.1+bank-a.1 (release line 2.3).", "default_branch": "customer/2.3"})
         self.assertEqual(lab.repos[5]["settings"]["description"],
@@ -842,6 +880,110 @@ class RunnerCheck(unittest.TestCase):
                 self.assertNotIn("$token", line)
         self.assertIn("umask 077", script)
         self.assertIn("-H @<(", script)  # the header is passed through a file descriptor, not an argument
+
+
+class PublishDocuments(unittest.TestCase):
+    ENV = {"CI_PROJECT_PATH": "products/payments", "CI_COMMIT_TAG": "v2.3.1", "MATRIX_DOCS_URL": "http://docs.test",
+           "MATRIX_DOCS_USER": "gitlab-publisher", "MATRIX_DOCS_PASSWORD": "s3cret-app-password",
+           "CI_COMMIT_TIMESTAMP": "2027-01-15T10:00:00+00:00", "GITLAB_USER_NAME": "Rita Release",
+           "CI_COMMIT_SHA": "0123456789abcdef", "CI_PIPELINE_URL": "https://gitlab.test/p/1"}
+
+    def test_where_each_kind_of_tag_goes(self):
+        d = PUB.destination
+        self.assertEqual(d("products/payments", "v2.3.1")[:2], ("product", "Products/payments/v2.3/2.3.1"))
+        self.assertEqual(d("customers/bank-a/payments", "v2.3.1+bank-a.1")[:2],
+                         ("delivery", "Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1"))
+        for project, tag in (("customers/bank-a/payments", "v2.3.1"),          # a product version arriving in a fork
+                             ("products/payments", "v2.3.1+bank-a.1"),          # a customer build tagged on the product
+                             ("customers/bank-a/payments", "v2.3.1+bank-b.1"),  # another customer's build
+                             ("dev/experiment", "v1.0.0"), ("products/payments", "release-1"), ("products/payments", "v2.3")):
+            self.assertIsNone(d(project, tag), (project, tag))
+
+    def play(self, env, files):
+        import tempfile
+        calls, lines = [], []
+
+        class Dav:
+            def __init__(self, url, user, password, folder):
+                calls.append(("connect", url, user, folder))
+
+            def folder(self, path):
+                calls.append(("folder", path))
+
+            def put(self, path, content):
+                calls.append(("put", path, content))
+
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                (Path(d) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(d) / name).write_text(text)
+            code = PUB.main(env, Path(d), out=lines.append, make_dav=Dav)
+        return code, calls, "\n".join(lines)
+
+    def test_a_product_version_publishes_the_support_pack_and_nothing_else(self):
+        code, calls, text = self.play(self.ENV, {
+            "docs/support/services.md": "s", "docs/support/guides/collect.md": "c", "docs/support/.draft.md": "x",
+            "CHANGELOG.md": "changes", "docs/specs/SPEC-001.md": "internal", "src/secret.py": "code"})
+        self.assertEqual(code, 0)
+        self.assertEqual(calls[0], ("connect", "http://docs.test", "gitlab-publisher", "Engineering"))
+        base = "Products/payments/v2.3/2.3.1"
+        self.assertEqual([c[1] for c in calls if c[0] == "put"],
+                         [f"{base}/CHANGELOG.md", f"{base}/Published.md", f"{base}/Support/guides/collect.md",
+                          f"{base}/Support/services.md"])
+        self.assertIn(("folder", f"{base}/Support/guides"), calls)
+        record = next(c[2] for c in calls if c[0] == "put" and c[1].endswith("Published.md")).decode()
+        self.assertIn("**Product version:** 2.3.1", record)
+        self.assertIn("**By:** Rita Release", record)
+        self.assertNotIn("s3cret-app-password", text + record)
+
+    def test_a_customer_build_records_the_delivery(self):
+        env = dict(self.ENV, CI_PROJECT_PATH="customers/bank-a/payments", CI_COMMIT_TAG="v2.3.1+bank-a.2")
+        code, calls, _ = self.play(env, {"docs/support/services.md": "s"})
+        puts = [c for c in calls if c[0] == "put"]
+        self.assertEqual([c[1] for c in puts], ["Customers/bank-a/Deliverables/payments-2.3.1+bank-a.2/Delivery.md"])
+        self.assertIn("**Build for this customer:** 2", puts[0][2].decode())
+
+    def test_nothing_to_publish_and_missing_account(self):
+        arriving = dict(self.ENV, CI_PROJECT_PATH="customers/bank-a/payments")
+        code, calls, text = self.play(arriving, {})
+        self.assertEqual((code, calls), (0, []))
+        self.assertIn("Nothing to publish", text)
+        code, calls, text = self.play(dict(self.ENV, MATRIX_DOCS_PASSWORD=""), {})
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("MATRIX_DOCS_PASSWORD", text)
+
+    def test_it_speaks_webdav_to_a_real_server(self):
+        import http.server
+        import threading
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_any(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                seen.append((self.command, self.path, self.headers.get("Authorization"), self.rfile.read(length)))
+                made = self.command == "MKCOL" and sum(1 for s in seen if s[:2] == (self.command, self.path)) > 1
+                self.send_response(405 if made else 201)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            do_MKCOL = do_PUT = handle_any
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            dav = PUB.Dav(f"http://127.0.0.1:{server.server_port}", "gitlab-publisher", "pw", "Engineering")
+            dav.folder("Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1")
+            dav.folder("Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1")   # already there: fine
+            dav.put("Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1/Delivery.md", b"x")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(seen[0][:2], ("MKCOL", "/remote.php/dav/files/gitlab-publisher/Engineering/Customers"))
+        self.assertEqual(seen[-1][1], "/remote.php/dav/files/gitlab-publisher/Engineering/Customers/bank-a/Deliverables/"
+                                      "payments-2.3.1%2Bbank-a.1/Delivery.md")
+        self.assertTrue(seen[0][2].startswith("Basic "))
 
 
 class StatusAndStore(unittest.TestCase):

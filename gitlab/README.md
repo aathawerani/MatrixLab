@@ -136,6 +136,35 @@ merge request into `customer/2.3`, deploy, merge, and tag the deployed build
 
 Run `sync` after every product release, or on a schedule.
 
+## Publishing a release to the documents system
+
+Each product has a `docs/support/` folder: the services, their logs, what to collect for each
+kind of problem, known issues. It is written for people outside the development team, it is a
+protected path, and it is the only part of a repository that is ever copied out of GitLab.
+
+When a version tag is created, the job `publish-documents` in the central pipeline writes to
+Nextcloud (`policy/publish_documents.py`):
+
+| Tag | Where | What |
+|---|---|---|
+| `v2.3.1` in a product | `Products/<product>/v2.3/2.3.1/` | `Support/` (the support pack), `CHANGELOG.md`, `Published.md` |
+| `v2.3.1+bank-a.1` in a customer repository | `Customers/bank-a/Deliverables/<product>-2.3.1+bank-a.1/` | `Delivery.md`: what, when, by whom, which pipeline |
+
+Every version keeps its own folder; nothing is replaced or deleted. A product version that
+merely arrives in a customer repository publishes nothing.
+
+Setting it up: `documents.publish` in the platform file names the address, the account and a
+token file. `nextcloud/configure.py apply` creates the account, lets it write only under
+`Products` and each customer's `Deliverables`, and keeps its app password in that root-only
+file. `gitlab/opentofu` then gives it to the `products` and `customers` groups as protected
+variables. Version tags are protected, so only a release pipeline can read them; a merge request
+pipeline never can. Apply Nextcloud first, then GitLab. Where the two run on different
+machines, copy the token file to the same path on the GitLab server.
+
+Humans read the result in Nextcloud. It is also the reviewed, access-controlled source from
+which a search index for a support assistant can later be built; the assistant never needs
+access to GitLab.
+
 ## Prove it (lab only)
 
 ```bash
@@ -147,7 +176,8 @@ tags, isolated customers, merge requests with a missing work item, wrong labels,
 change without an ADR, an agent outside its paths, merging without approval, self-approval,
 approval by an agent, and a protected path approved by the wrong team. It then plays one release
 line end to end: the product is released, reaches a customer, a defect is fixed and released, the
-patch is delivered and tagged, and the inventory shows it. Prints PASS or FAIL per scenario. It writes test data and runs only when the YAML says `simulation: {enabled: true}`.
+patch is delivered and tagged, the inventory shows it, and the support pack and the delivery
+record appear in Nextcloud. Prints PASS or FAIL per scenario. It writes test data and runs only when the YAML says `simulation: {enabled: true}`.
 
 ## Check it independently
 

@@ -37,6 +37,18 @@ Engineering
   Archive
 ```
 
+## Templates, examples and published releases
+
+- `nextcloud/content/common/` holds templates (root-cause report, release notes, project
+  status report, customer profile, document header). Every instance gets them.
+- `nextcloud/content/example/` holds worked examples for the fictional company. They are added
+  only when the file says `documents.samples: true`.
+- `documents.publish` creates the account release pipelines write with. It can write only under
+  `Products` and under each customer's `Deliverables`. Its app password is kept in a root-only
+  file and reaches GitLab as a protected variable; see "Publishing a release" in
+  `gitlab/README.md`. Each product version then gets
+  `Products/<product>/v<line>/<version>/Support/`, written by the pipeline.
+
 ## What lives where
 
 | In GitLab | In Nextcloud |
@@ -86,5 +98,4 @@ few files it writes. It runs only when the file says
 ## Status
 
 Tested against a stand-in (`tests/test_nextcloud_structure.py`) and exercised on the local lab.
-Still to come: publishing release documents from the pipeline, and a read-only account for a
-support assistant.
+Still to come: a read-only account for a support assistant, when that assistant is built.

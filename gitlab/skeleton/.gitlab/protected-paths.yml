@@ -23,6 +23,10 @@ rules:
     approvers: [architects, leads]
     reason: Tests are never changed to make code pass.
 
+  - paths: ["docs/support/**"]
+    approvers: [leads]
+    reason: This folder is published to support with every release.
+
   - paths: ["db/changelog/**"]
     approvers: [leads]
     reason: Forward-only schema evolution.

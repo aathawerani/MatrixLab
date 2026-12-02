@@ -144,7 +144,16 @@ locals {
     "docs/specs/README.md",
     "docs/adr/README.md",
     "docs/fitness/README.md",
+    "docs/specs/SPEC-000-example.md",
+    "docs/adr/ADR-000-example.md",
+    "docs/fitness/FF-000-example.md",
     "docs/decisions.md",
+    "docs/support/README.md",
+    "docs/support/services.md",
+    "docs/support/logs.md",
+    "docs/support/diagnostics.md",
+    "docs/support/known-issues.md",
+    "CHANGELOG.md",
     "tests/acceptance/README.md",
     "tests/architecture/README.md",
     "db/changelog/README.md",
@@ -409,6 +418,10 @@ resource "gitlab_repository_file" "ci_policy" {
     # Only the teams from the file: customer teams are not published to every pipeline.
     teams_json = jsonencode({ for team, spec in local.cfg.teams : team => try(spec.members, []) })
     script     = indent(6, trimspace(file("${local.policy_dir}/policy_check.py")))
+
+    publish_script  = indent(6, trimspace(file("${local.policy_dir}/publish_documents.py")))
+    products_group  = local.g.products
+    customers_group = local.g.customers
   }))
 }
 
@@ -453,6 +466,38 @@ resource "gitlab_project_variable" "gate" {
   description = "Read-only token for the approval-gate job. Managed by MatrixLab."
   masked      = true
   protected   = false
+  raw         = true
+}
+
+# ------------------------------------------------------------------ publishing to the documents system
+
+# The account release pipelines use to write to Nextcloud (documents.publish in the file).
+# nextcloud/configure.py creates the account and keeps its app password in a root-only file;
+# here it becomes a variable that only pipelines on protected refs can read. Version tags are
+# protected, so a merge request pipeline never sees it.
+locals {
+  publish       = try(local.cfg.documents.publish, null)
+  publish_token = try(local.publish.token_file, "/nonexistent/matrix-documents-token")
+  publish_on    = fileexists(local.publish_token)
+  publish_variables = merge([
+    for area in (local.publish_on ? ["products", "customers"] : []) : {
+      "${area}/MATRIX_DOCS_URL"      = { group = area, key = "MATRIX_DOCS_URL", value = local.publish.url, secret = false }
+      "${area}/MATRIX_DOCS_USER"     = { group = area, key = "MATRIX_DOCS_USER", value = local.publish.user, secret = false }
+      "${area}/MATRIX_DOCS_FOLDER"   = { group = area, key = "MATRIX_DOCS_FOLDER", value = try(local.cfg.documents.folder, "Engineering"), secret = false }
+      "${area}/MATRIX_DOCS_PASSWORD" = { group = area, key = "MATRIX_DOCS_PASSWORD", value = trimspace(file(local.publish_token)), secret = true }
+    }
+  ]...)
+}
+
+resource "gitlab_group_variable" "publish" {
+  for_each = local.publish_variables
+
+  group       = gitlab_group.top[each.value.group].id
+  key         = each.value.key
+  value       = each.value.value
+  description = "Documents account for release pipelines. Managed by MatrixLab."
+  protected   = true
+  masked      = each.value.secret
   raw         = true
 }
 

@@ -23,7 +23,8 @@ The examples use a fictional company and customers (`acme`, `bank-a`, `bank-b`).
 | Scenario simulations for access rules and merge request rules | **Implemented** in `gitlab/simulate.py`; being exercised on the local lab |
 | Release flow: release lines and versions, carrying them into customer repositories, customer branches, patches, the generated inventory, and their simulation (sections 4, 5.1, 13) | **Implemented** in `gitlab/release.py` and `gitlab/simulate.py`; being exercised on the local lab |
 | Upgrades and retiring a release line, customer-specific changes, propagation to other release lines and customers (sections 4.3, 5.1 step 3, 5.2) | Designed; rules in place, flow not simulated |
-| Scanners, backport automation, evidence export, integrations (sections 5, 12, 14, 15) | Designed; not implemented |
+| Documents in Nextcloud from the same file; publishing each release's support pack and each delivery from the pipeline (sections 13, 14) | **Implemented** in `nextcloud/` and `gitlab/policy/publish_documents.py`; being exercised on the local lab |
+| Scanners, backport automation, OpenProject and Mattermost integrations (sections 5, 12, 15) | Designed; not implemented |
 
 ---
 

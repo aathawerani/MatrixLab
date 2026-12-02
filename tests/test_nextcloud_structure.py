@@ -1,7 +1,9 @@
 """Tests for nextcloud/configure.py against a stand-in for Nextcloud's occ command."""
 import copy
 import importlib.util
+import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -17,6 +19,15 @@ N = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(N)
 
 DATA = "/var/www/html/data"
+SCRATCH = tempfile.TemporaryDirectory()
+
+
+def example_cfg():
+    """The example file, with the release pipeline's app password kept in a scratch folder."""
+    cfg = yaml.safe_load(EXAMPLE.read_text())
+    folder = tempfile.mkdtemp(dir=SCRATCH.name)
+    cfg["documents"]["publish"]["token_file"] = f"{folder}/secrets/nextcloud-publisher-token"
+    return cfg
 
 
 class FakeNextcloud:
@@ -26,7 +37,7 @@ class FakeNextcloud:
         self.name_key = name_key
         self.groups, self.users, self.folders, self.rules = {}, {"ncadmin": "Admin"}, [], {}
         self.dirs, self.files, self.calls, self.scans = set(), {}, [], 0
-        self.settings, self.tokens = {}, {}
+        self.settings, self.tokens, self.passwords = {}, {}, {}
         self.apps = {"files": "1", "groupfolders": "21"}
         self.new_layout = new_layout
 
@@ -76,12 +87,19 @@ class FakeNextcloud:
         if command == "user:resetpassword":
             assert "--password-from-env" in args and env["NC_PASS"] == env["OC_PASS"] and len(env["NC_PASS"]) > 20
             self.tokens.setdefault(args[-1], []).append(env["NC_PASS"])  # every password this account has had
+            self.passwords[args[-1]] = env["NC_PASS"]
             return ""
         if command == "group:add":
             self.groups[args[1]] = []
         elif command == "user:add":
             assert "--password-from-env" in args and env["NC_PASS"] == env["OC_PASS"] and len(env["NC_PASS"]) > 20
             self.users[args[-1]] = args[2].split("=", 1)[1]
+            self.passwords[args[-1]] = env["NC_PASS"]
+        elif command == "user:auth-tokens:add":
+            # As the real one: no app password without the account's own password.
+            if env.get("NC_PASS") != self.passwords.get(args[-1]):
+                raise N.OccError(f"The given password is invalid for login {args[-1]}")
+            return f"app password:\napp-token-of-{args[-1]}\n"
         elif command == "group:adduser":
             self.groups[args[1]].append(args[2])
         elif command == "groupfolders:create":
@@ -129,7 +147,7 @@ def run(fake, cfg, apply):
 
 class ExampleStructure(unittest.TestCase):
     def setUp(self):
-        self.cfg = yaml.safe_load(EXAMPLE.read_text())
+        self.cfg = example_cfg()
         self.fake = FakeNextcloud()
 
     def test_plan_changes_nothing(self):
@@ -143,7 +161,7 @@ class ExampleStructure(unittest.TestCase):
     def test_apply_builds_groups_folders_and_files_then_finds_nothing_to_change(self):
         run(self.fake, self.cfg, apply=True)
         self.assertEqual(sorted(self.fake.groups),
-                         ["architects", "bank-b", "developers", "leads", "release-managers", "security"])
+                         ["architects", "bank-b", "developers", "leads", "publishers", "release-managers", "security"])
         self.assertEqual(self.fake.groups["developers"], ["dana", "devi"])
         self.assertEqual(self.fake.groups["bank-b"], ["devi"])
         self.assertNotIn("agent-coder", self.fake.users)  # agents are not a documents team
@@ -185,10 +203,53 @@ class ExampleStructure(unittest.TestCase):
     def test_passwords_never_appear_in_a_command(self):
         run(self.fake, self.cfg, apply=True)
         secrets_used = {env["NC_PASS"] for _, env in self.fake.calls if env.get("NC_PASS")}
-        self.assertEqual(len(secrets_used), 6)  # one per account, all different
+        self.assertEqual(len(secrets_used), 7)  # one per account, all different
+        token = Path(self.cfg["documents"]["publish"]["token_file"])
+        for args, _ in self.fake.calls:
+            self.assertNotIn(token.read_text().strip(), args)
         for args, _ in self.fake.calls:
             self.assertFalse(secrets_used & set(args))
         self.assertIn("-e", N.DEFAULT_RUN)  # the container receives them from the environment
+
+    def test_the_release_pipeline_gets_an_account_that_writes_only_where_releases_go(self):
+        run(self.fake, self.cfg, apply=True)
+        token = Path(self.cfg["documents"]["publish"]["token_file"])
+        self.assertEqual(token.read_text(), "app-token-of-gitlab-publisher\n")
+        self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
+        self.assertEqual(self.fake.groups["publishers"], ["gitlab-publisher"])
+        can = lambda path, what: self.fake.can("gitlab-publisher", path, what)  # noqa: E731
+        self.assertTrue(can("Products/payments/v2.3", "create"))
+        self.assertTrue(can("Customers/bank-a/Deliverables", "create"))
+        self.assertTrue(can("Customers/bank-b/Deliverables", "create"))      # deliveries to isolated customers too
+        for elsewhere in ("Policies", "Handbook", "Projects", "Support", "Templates", "Customers/bank-a/Profile",
+                          "Customers/bank-a/Evidence", "Customers"):
+            self.assertFalse(can(elsewhere, "create"), elsewhere)
+            self.assertFalse(can(elsewhere, "write"), elsewhere)
+        self.assertFalse(can("Customers/bank-a/Deliverables", "delete"))     # it adds; it never removes
+
+    def test_the_app_password_is_made_once_and_remade_only_if_its_file_is_lost(self):
+        run(self.fake, self.cfg, apply=True)
+        token = Path(self.cfg["documents"]["publish"]["token_file"])
+        self.assertEqual(run(self.fake, self.cfg, apply=False).changes, [])
+        token.unlink()
+        plan = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(len(plan.changes), 1)
+        self.assertIn("new app password", plan.changes[0])
+        self.assertFalse(token.exists())
+        run(self.fake, self.cfg, apply=True)
+        self.assertTrue(token.read_text().strip())
+
+    def test_templates_always_and_worked_examples_only_when_asked(self):
+        run(self.fake, self.cfg, apply=True)
+        root = f"{DATA}/__groupfolders/1"
+        self.assertIn("## Timeline", self.fake.files[f"{root}/Templates/Root-cause report.md"])
+        self.assertIn("(example)", self.fake.files[f"{root}/Customers/bank-a/Profile/Profile.md"])
+        self.assertIn(f"{root}/Support/Knowledge base", self.fake.dirs)
+        plain = FakeNextcloud()
+        self.cfg["documents"]["samples"] = False
+        run(plain, self.cfg, apply=True)
+        self.assertIn(f"{root}/Templates/Customer profile.md", plain.files)
+        self.assertFalse([f for f in plain.files if "bank-a/Profile/Profile.md" in f or "Knowledge base" in f])
 
     def test_existing_files_and_extra_members_are_left_alone_and_reported(self):
         run(self.fake, self.cfg, apply=True)
@@ -280,7 +341,7 @@ class FakeDav:
 
 class NextcloudSimulation(unittest.TestCase):
     def play(self, enforce=True):
-        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg = example_cfg()
         fake = FakeNextcloud(new_layout=False)
         run(fake, cfg, apply=True)
         before = dict(fake.files)
@@ -313,7 +374,7 @@ class NextcloudSimulation(unittest.TestCase):
         self.assertEqual(failed, {"D3", "D5", "D9", "D12", "D13", "D14", "D16", "D19"}, text)
 
     def test_a_failed_sign_in_is_not_mistaken_for_a_refusal(self):
-        sim = SIM.Simulation(yaml.safe_load(EXAMPLE.read_text()), None, out=lambda line: None, run_id="1")
+        sim = SIM.Simulation(example_cfg(), None, out=lambda line: None, run_id="1")
         self.assertIn("COULD NOT SIGN IN", sim.describe(401))
         self.assertNotIn(401, SIM.REFUSED)
 
@@ -335,7 +396,7 @@ class NextcloudSimulation(unittest.TestCase):
 
 class EmptyHome(unittest.TestCase):
     def test_sample_files_are_switched_off_once(self):
-        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg = example_cfg()
         fake = FakeNextcloud()
         first = run(fake, cfg, apply=True)
         self.assertIn("new accounts start with an empty home (no sample files)", first.changes)
@@ -350,14 +411,19 @@ class StarterStructure(unittest.TestCase):
         self.cfg = yaml.safe_load(STARTER.read_text())
 
     def test_same_areas_and_rules_as_the_example_but_nothing_specific(self):
-        example = yaml.safe_load(EXAMPLE.read_text())
-        example["documents"].pop("url")  # the lab's address; a real file gets its own when it needs one
+        example = example_cfg()
+        for lab_only in ("url", "publish", "samples"):  # a real file gets its own when it needs them
+            example["documents"].pop(lab_only)
         self.assertEqual(self.cfg["documents"], example["documents"])
         fake = FakeNextcloud()
         run(fake, self.cfg, apply=True)
         self.assertEqual(fake.users, {"ncadmin": "Admin"})  # no accounts are created
         self.assertEqual({d.split("/__groupfolders/1/")[1] for d in fake.dirs if "/__groupfolders/1/" in d},
                          set(self.cfg["documents"]["areas"]))
+        names = {f.split("/__groupfolders/1/")[1] for f in fake.files}
+        self.assertIn("Templates/Root-cause report.md", names)       # templates, yes
+        self.assertFalse([n for n in names if "fictional" in fake.files[f"{DATA}/__groupfolders/1/{n}"]])  # examples, no
+        self.assertNotIn("publishers", fake.groups)                   # publishing is switched on later
 
     def test_existing_accounts_are_used_under_their_nextcloud_name_and_missing_ones_reported(self):
         self.cfg["teams"]["leads"]["members"] = ["jane.gitlab", "nobody"]
@@ -372,7 +438,7 @@ class StarterStructure(unittest.TestCase):
 
 class Validation(unittest.TestCase):
     def test_problems_are_explained(self):
-        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg = example_cfg()
         fake = FakeNextcloud()
         fake.apps.pop("groupfolders")
         with self.assertRaisesRegex(N.ConfigError, "Team folders app"):
@@ -393,7 +459,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(N.rule_text(N.READ_ONLY), "+read -write -create -delete -share")
 
     def test_every_area_has_its_description(self):
-        cfg = yaml.safe_load(EXAMPLE.read_text())
+        cfg = example_cfg()
         for area in cfg["documents"]["areas"]:
             self.assertTrue((REPO / "nextcloud" / "readme" / f"{area}.md").exists(), area)
 

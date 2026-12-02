@@ -36,6 +36,7 @@ BITS = {"read": 1, "write": 2, "create": 4, "delete": 8, "share": 16}
 READ_ONLY = {"read": True, "write": False, "create": False, "delete": False, "share": False}
 HIDDEN = {"read": False, "write": False, "create": False, "delete": False, "share": False}
 VISIBLE = {"read": True}
+DELIVER = {"read": True, "write": True, "create": True}
 
 
 class OccError(Exception):
@@ -106,6 +107,9 @@ class Structure:
         self.areas = self.doc.get("areas") or {}
         self.usernames = self.doc.get("usernames") or {}
         self.readme_dir = readme_dir or Path(__file__).resolve().parent / "readme"
+        self.content_dir = Path(__file__).resolve().parent / "content"
+        self.publish = self.doc.get("publish") or None
+        self.publish_group = (self.publish or {}).get("group", "publishers")
         errors = [f"documents.teams: no such team {t!r}" for t in self.teams if t not in cfg["teams"]]
         for area, spec in self.areas.items():
             edit = (spec or {}).get("edit", [])
@@ -141,6 +145,8 @@ class Structure:
                   for team in self.teams}
         for customer, members in self.isolated().items():
             wanted[customer] = [self.nc_user(u) for u in members]
+        if self.publish:
+            wanted[self.publish_group] = [self.publish["user"]]
         return wanted
 
     def folders(self) -> list[str]:
@@ -163,12 +169,19 @@ class Structure:
         wanted: dict[tuple[str, str], dict[str, bool]] = {}
         isolated = self.isolated()
         everyone = self.teams + list(isolated)
+        products_area = self.doc.get("products_area", "Products")
+        customers_area = self.doc.get("customers_area", "Customers")
         for area, spec in self.areas.items():
             edit = (spec or {}).get("edit", [])
             for group in everyone:
                 if edit != "all" and group not in edit:
                     wanted[(area, group)] = dict(READ_ONLY)
-        customers_area = self.doc.get("customers_area", "Customers")
+            # The release pipeline's account writes under Products and nowhere else at this level.
+            if self.publish and area != products_area:
+                wanted[(area, self.publish_group)] = dict(READ_ONLY)
+        if self.publish and customers_area in self.areas and "Deliverables" in (self.doc.get("customer_folders") or []):
+            for customer in sorted(self.cfg.get("customers") or {}):
+                wanted[(f"{customers_area}/{customer}/Deliverables", self.publish_group)] = dict(DELIVER)
         if customers_area in self.areas:
             # Who sees every customer: the teams GitLab invites into the customers group.
             sees_all = set((self.cfg.get("access") or {}).get("customers") or {})
@@ -193,6 +206,33 @@ class Structure:
             self.change("new accounts start with an empty home (no sample files)")
             if self.apply:
                 self.occ.occ("config:system:set", "skeletondirectory", "--value=")
+
+    def ensure_publisher(self) -> None:
+        """The account release pipelines write with, and its app password in a root-only file."""
+        if not self.publish:
+            return
+        self.out("Release pipeline account")
+        user, token_file = self.publish["user"], Path(self.publish["token_file"])
+        exists = user in set(self.occ.json("user:list"))
+        if exists and token_file.exists() and token_file.stat().st_size:
+            return
+        self.change(f"account {user}: {'new app password' if exists else 'create'}, kept in {token_file} (root only)")
+        if not self.apply:
+            return
+        password = secrets.token_urlsafe(24)
+        env = {"NC_PASS": password, "OC_PASS": password}
+        if exists:
+            self.occ.occ("user:resetpassword", "--password-from-env", user, env=env)
+        else:
+            self.occ.occ("user:add", "--password-from-env", "--display-name=Release pipeline", user, env=env)
+        answer = [line.strip() for line in self.occ.occ("user:auth-tokens:add", "--password-from-env", user, env=env).splitlines()
+                  if line.strip()]
+        if not answer:
+            raise OccError(f"Nextcloud returned no app password for {user}")
+        token_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        token_file.touch(mode=0o600, exist_ok=True)
+        token_file.chmod(0o600)
+        token_file.write_text(answer[-1] + "\n")
 
     def ensure_groups(self) -> None:
         self.out("Groups and members")
@@ -283,8 +323,26 @@ class Structure:
                 if self.apply:
                     self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=source.read_text())
                     touched = True
+        for source, target in self.content():
+            if root is None or not self.occ.exists(f"{root}/{target}"):
+                self.change(f"file {self.folder_name}/{target}: add")
+                if self.apply:
+                    self.occ.call(["mkdir", "-p", f"{root}/{target.rsplit('/', 1)[0]}"])
+                    self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=source.read_text())
+                    touched = True
         if touched:
             self.occ.occ("groupfolders:scan", str(folder_id))
+
+    def content(self) -> list[tuple[Path, str]]:
+        """Starting documents: templates for everyone, and worked examples when the file asks for them."""
+        sets = ["common"] + (["example"] if self.doc.get("samples") else [])
+        found = []
+        for name in sets:
+            base = self.content_dir / name
+            for path in sorted(base.rglob("*")) if base.is_dir() else []:
+                if path.is_file() and path.relative_to(base).parts[0] in self.areas:
+                    found.append((path, path.relative_to(base).as_posix()))
+        return found
 
     def ensure_rules(self, folder_id: int | None) -> None:
         self.out("Who may change what")
@@ -315,6 +373,7 @@ class Structure:
             raise ConfigError("The Team folders app (groupfolders) is not enabled in this Nextcloud. "
                               "Install it under Apps, or: occ app:install groupfolders")
         self.ensure_settings()
+        self.ensure_publisher()
         self.ensure_groups()
         folder_id = self.ensure_folder()
         self.ensure_tree(folder_id)

@@ -147,6 +147,12 @@ documents:
     Archive:   {edit: [leads]}
   product_folders:  [Overview, Roadmap]        # in every product, beside one folder per release line
   customer_folders: [Profile, Deliverables, Evidence, Support]
+  # Release pipelines publish the support pack of each product version, and a record of each
+  # customer delivery, to Nextcloud. Uncomment when Nextcloud and GitLab are both set up.
+  # publish:
+  #   url: https://cloud.example.com   # where a pipeline job reaches Nextcloud
+  #   user: gitlab-publisher
+  #   token_file: /etc/matrix-platform/nextcloud-publisher-token
   # GitLab username: Nextcloud username, where they differ.
   usernames: {}
   # How to run a command where Nextcloud lives. The default suits the Docker deployment of

@@ -56,3 +56,29 @@ approval-gate:
     MATRIX_CHECK: approvals
     MATRIX_AGENT_TEAM: ${agent_team}
     MATRIX_TEAMS: '${teams_json}'
+
+# Publishes what goes out with a release to the documents system: the support pack and the
+# change log of a product version, or the delivery record of a customer build. Runs only on
+# version tags, which only release managers can create, and only where the platform
+# configuration provides the documents account (protected variables: other pipelines never
+# see them).
+publish-documents:
+  stage: .post
+  image: ${image}
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/ && $MATRIX_DOCS_URL
+  allow_failure: false
+  needs: []
+  cache: {}
+  before_script: []
+  after_script: []
+  variables:
+    GIT_DEPTH: "1"
+    MATRIX_PRODUCTS_GROUP: ${products_group}
+    MATRIX_CUSTOMERS_GROUP: ${customers_group}
+  script:
+    - |
+      cat > /tmp/matrix_publish_documents.py <<'MATRIX_PUBLISH_EOF'
+      ${publish_script}
+      MATRIX_PUBLISH_EOF
+    - python3 /tmp/matrix_publish_documents.py

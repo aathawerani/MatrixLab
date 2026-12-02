@@ -43,9 +43,10 @@ SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-
 
 class Simulation:
     def __init__(self, admin, cfg: dict, user_api, out=print, run_id: str | None = None,
-                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None):
+                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None, documents=None):
         self.admin, self.cfg, self.user_api, self.out, self.sleep = admin, cfg, user_api, out, sleep
         self.releases = releases
+        self.documents = documents  # documents(path) -> bool: is this file in the documents system?
         self.run_id = run_id or time.strftime("%m%d%H%M")
         self.timeout = pipeline_timeout
         self.results: list[tuple[str, str, str, str, bool]] = []
@@ -149,6 +150,22 @@ class Simulation:
         for job in sorted(jobs, key=lambda j: j["id"]):
             latest[job["name"]] = job
         return latest
+
+    def tag_job(self, pid: int, tag: str, name: str) -> str:
+        """Wait for the pipeline of a tag; return the status of one of its jobs."""
+        deadline, shown = time.time() + self.timeout, False
+        while True:
+            pipelines = self.admin.get(f"/projects/{pid}/pipelines", {"ref": tag})
+            if pipelines and pipelines[0]["status"] in FINISHED:
+                break
+            if time.time() > deadline:
+                return f"timed out ({pipelines[0]['status'] if pipelines else 'no pipeline was created'})"
+            if not shown:
+                self.out(f"        waiting for the pipeline of the tag {tag} ...")
+                shown = True
+            self.sleep(5)
+        jobs = {j["name"]: j["status"] for j in self.admin.list(f"/projects/{pid}/pipelines/{pipelines[0]['id']}/jobs")}
+        return jobs.get(name, "did not run")
 
     def job_status(self, iid: int, name: str) -> str:
         jobs = self.jobs(iid)
@@ -425,6 +442,28 @@ class Simulation:
         self.record("R14", f"opening {fork_path} shows what {customer} runs", "shown",
                     "shown" if not missing else "MISSING: " + ", ".join(missing), not missing)
 
+        # -- and the release pipeline has published to the documents system
+        if self.documents is None:
+            self.out("        (publishing to the documents system is not configured; skipped)")
+            return
+        folder = (self.cfg.get("documents") or {}).get("folder", "Engineering")
+
+        def published(sid: str, pid: int, tag: str, text: str, files: list[str]) -> None:
+            job = self.tag_job(pid, tag, "publish-documents")
+            missing = [f for f in files if not self.documents(f)] if job == "success" else files
+            observed = "published" if job == "success" and not missing else \
+                f"publish-documents {job}" + (f"; missing {missing[0]}" if job == "success" else "")
+            self.record(sid, text, "published", observed, job == "success" and not missing)
+
+        pack = f"Products/{self.product}/v{line}/{number}"
+        published("R15", product_pid, f"v{number}",
+                  f"the pipeline publishes the support pack of {self.product} {number} to {folder}/{pack}",
+                  [f"{pack}/Published.md", f"{pack}/Support/services.md", f"{pack}/CHANGELOG.md"])
+        delivery = f"Customers/{customer}/Deliverables/{self.product}-{expected}"
+        published("R16", fork["id"], f"v{expected}",
+                  f"the pipeline records the delivery of {expected} in {folder}/{delivery}",
+                  [f"{delivery}/Delivery.md"])
+
     # ------------------------------------------------------------ run
 
     def run(self, only: str | None = None) -> int:
@@ -493,6 +532,34 @@ class Impersonation:
                 pass
 
 
+def documents_view(cfg: dict):
+    """A way to ask whether a file exists in the Nextcloud Team folder, or None if publishing is off.
+
+    Looks at Nextcloud's own storage through its command line, so it needs no account there.
+    """
+    doc = cfg.get("documents") or {}
+    if not doc.get("publish"):
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "matrix_nextcloud_configure", Path(__file__).resolve().parent.parent / "nextcloud" / "configure.py")
+    nextcloud = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nextcloud)
+    occ = nextcloud.Occ(doc.get("run") or nextcloud.DEFAULT_RUN)
+    structure = nextcloud.Structure(cfg, occ, apply=False, out=lambda line: None)
+    state: dict = {}
+
+    def exists(path: str) -> bool:
+        if "root" not in state:
+            folder_id = structure.ensure_folder()
+            if folder_id is None:
+                raise ConfigError("the Team folder does not exist in Nextcloud: run nextcloud/configure.py apply first")
+            state["root"] = structure.storage(folder_id)
+        return occ.exists(f"{state['root']}/{path}")
+
+    return exists
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path)
@@ -514,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tool = release_tool.Releases(admin, cfg, release_tool.git_mirror(url, token, ca_file),
                                      out=lambda line: print("      " + line))
-        return Simulation(admin, cfg, users, releases=tool).run(args.only)
+        return Simulation(admin, cfg, users, releases=tool, documents=documents_view(cfg)).run(args.only)
     except (ConfigError, ApiError) as exc:
         print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
         return 1
