@@ -34,7 +34,8 @@ in the YAML (hence `sudo`; or set `GITLAB_TOKEN` yourself), and keeps the state 
   labels are removed when they are removed from the file; that is how access is revoked.
 - **Apply is patient.** It waits for GitLab to answer before it starts, and if GitLab stops
   answering partway (a 502 under load, a restart), it waits and continues from where it stopped,
-  up to three times.
+  up to three times. Before continuing it adopts anything GitLab created without confirming
+  it, which would otherwise fail the next attempt with "already taken".
 - **Apply verifies itself.** After applying, `run.sh` plans again and repeats the apply if anything
   is still pending, and only then prints `Verified`. On a new GitLab the instance settings
   (sign-up off, project limits) take effect on the second pass; the lab found that.
@@ -65,6 +66,9 @@ sudo bash gitlab/opentofu/run.sh apply <your file>
 
 The full sequence, with the go/no-go checks, the backup and the rollback, is the runbook
 `documentation/runbooks/gitlab-operating-policy-rollout.md`.
+
+`adopt` covers every group and project the file names, and a skeleton file only when it is
+exactly the one from this repository; a file somebody else wrote is never taken over.
 
 What is inside an adopted group is left alone: projects the file does not name are never
 changed. The plan shows any setting of the group itself that would change. Existing accounts

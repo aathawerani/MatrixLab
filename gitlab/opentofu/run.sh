@@ -6,10 +6,11 @@
 #   sudo bash gitlab/opentofu/run.sh adopt gitlab/platform.example.yml
 #   sudo bash gitlab/opentofu/run.sh validate
 #
-# adopt is for a GitLab that is already in use. A top-level group from the file that
-# already exists (for example the sandbox group) is taken under management as it is,
-# instead of failing with "already taken". Nothing in GitLab changes; what is inside the
-# group is left alone. Run it once, before the first plan.
+# adopt is for a GitLab that is already in use, and for recovering from an interrupted apply.
+# A group or project from the file that already exists (for example the sandbox group) is
+# taken under management as it is, instead of failing with "already taken". Nothing in GitLab
+# changes; what is inside a group that the file does not name is left alone. Run it before
+# the first plan on a GitLab in use; apply runs it by itself when it has to continue.
 #
 # Run as root so the administrator token file can be read (or set GITLAB_TOKEN yourself).
 # Installs OpenTofu from its official package repository if it is missing. The state
@@ -71,34 +72,70 @@ pending() {
 }
 
 adopt() {
-  local known found key id path address adopted=0
+  # Take under management what the file names and GitLab already has, but OpenTofu's state does
+  # not know: groups and projects that existed before (a GitLab already in use), and anything a
+  # previous apply created without hearing back (GitLab stopped answering mid-request).
+  # Nothing in GitLab changes. A skeleton file is adopted only if it is exactly ours.
+  local known found address id label adopted=0
   known=$(tofu -chdir="$here" state list 2>/dev/null || true)
-  # One line per top-level group of the file that exists in GitLab: "<key> <id> <path>".
-  # Asked first and on its own, so that a failure to reach GitLab stops the script.
+  # One line per such object: "<address><TAB><id><TAB><what it is>". Asked first and on its
+  # own, so that a failure to reach GitLab stops the script.
   found=$(python3 - "$config" "$here/.." <<'PY'
-import os, pathlib, sys
+import base64, os, pathlib, sys
 sys.path.insert(0, sys.argv[2])
 import configure as c
 cfg = c.load_config(pathlib.Path(sys.argv[1]))
 api = c.Api(os.environ.get("GITLAB_URL") or cfg["gitlab"]["url"], os.environ["GITLAB_TOKEN"], cfg["gitlab"].get("ca_file"))
-for key, path in cfg["groups"].items():
-    group = api.find(f"/groups/{c.quote(path)}")
-    if group and "/" not in group["full_path"]:
-        print(key, group["id"], path)
+g = cfg["groups"]
+customers = cfg.get("customers") or {}
+
+def group(address, path):
+    found = api.find(f"/groups/{c.quote(path)}")
+    if found and found["full_path"] == path:
+        print(address, found["id"], f"group {path}/", sep="\t")
+
+def project(address, path):
+    found = api.find(f"/projects/{c.quote(path)}")
+    if found and found["path_with_namespace"] == path:
+        print(address, found["id"], f"project {path}", sep="\t")
+    return found
+
+for key, path in g.items():
+    group(f'gitlab_group.top["{key}"]', path)
+teams = list(cfg["teams"]) + [name for name, entry in customers.items() if (entry or {}).get("isolated")]
+for team in teams:
+    group(f'gitlab_group.team["{team}"]', f"{g['teams']}/{team}")
+project("gitlab_project.platform_config", f"{g['admin']}/platform-config")
+project("gitlab_project.ci_policy", f"{g['admin']}/ci-policy")
+skeleton = pathlib.Path(sys.argv[2]) / "skeleton"
+for name in cfg.get("products") or {}:
+    found = project(f'gitlab_project.product["{name}"]', f"{g['products']}/{name}")
+    for path in sorted(skeleton.rglob("*")) if found else []:
+        if not path.is_file():
+            continue
+        relative = path.relative_to(skeleton).as_posix()
+        have = api.find(f"/projects/{found['id']}/repository/files/{c.quote(relative)}", {"ref": "main"})
+        if have and base64.b64decode(have["content"]) == path.read_bytes():
+            print(f'gitlab_repository_file.skeleton["{name}:{relative}"]', f"{found['id']}:main:{relative}",
+                  f"file {relative} in {g['products']}/{name}", sep="\t")
+for customer, entry in customers.items():
+    group(f'gitlab_group.customer["{customer}"]', f"{g['customers']}/{customer}")
+    for name in (entry or {}).get("products") or {}:
+        project(f'gitlab_project.fork["{customer}/{name}"]', f"{g['customers']}/{customer}/{name}")
+    if (entry or {}).get("deployment"):
+        project(f'gitlab_project.deployment["{customer}"]', f"{g['customers']}/{customer}/deployment")
 PY
 )
-  while read -r key id path; do
-    [ -n "$key" ] || continue
-    address="gitlab_group.top[\"$key\"]"
+  while IFS=$'\t' read -r address id label; do
+    [ -n "$address" ] || continue
     if printf '%s\n' "$known" | grep -qxF "$address"; then
-      echo "== $path/ is already managed"
       continue
     fi
-    echo "== Adopting the existing group $path/ (id $id)"
+    echo "== Adopting the existing $label"
     tofu -chdir="$here" import -input=false -var "config_file=$config" "$address" "$id" >/dev/null
     adopted=$((adopted + 1))
   done <<<"$found"
-  echo "== $adopted group(s) adopted. Now run plan: it shows what would change on them."
+  echo "== $adopted existing item(s) adopted."
 }
 
 wait_for_gitlab() {
@@ -139,6 +176,9 @@ apply_once() {
     [ "$attempt" = 3 ] && return 1
     echo "== The apply stopped (attempt $attempt of 3). Waiting for GitLab to answer, then continuing."
     wait_for_gitlab || return 1
+    # A request GitLab completed but never confirmed leaves something OpenTofu does not know
+    # about, and the next attempt would fail with "already taken". Take such things over.
+    adopt
   done
 }
 
