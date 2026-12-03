@@ -35,6 +35,7 @@ import release as release_tool  # noqa: E402
 REFUSED = {400, 401, 403, 404, 405, 406, 409, 422}
 NOT_MERGEABLE = {405, 406, 422}   # the merge request is not in a state that can merge
 NOT_PERMITTED = {401, 403}        # this user may not merge it
+NOT_ALLOWED = {400, 403}          # seen, but refused
 FINISHED = {"success", "failed", "canceled", "skipped"}
 CHECKS, GATE = "merge-request-checks", "approval-gate"
 # Work packages 9000-9199 belong to the simulation.
@@ -213,15 +214,18 @@ class Simulation:
     def access(self) -> None:
         self.out("\nAccess rules (no pipeline involved)")
         dev, lead, agent, rid = self.user_api(self.developer), self.user_api(self.lead), self.user_api(self.agent), self.run_id
+        # "Not found" would mean the person cannot see the project at all: a different fault.
+        protected = ("the branch or tag is protected", NOT_ALLOWED)
         for sid, who, api in (("A1", self.developer, dev), ("A2", self.lead, lead), ("A3", self.agent, agent)):
             self.refused(sid, f"{who} commits straight to main of {self.project_path}",
-                         lambda api=api, sid=sid: self.commit(api, "main", {f"sim/{sid}-{rid}.txt": "x"}, "direct push"))
+                         lambda api=api, sid=sid: self.commit(api, "main", {f"sim/{sid}-{rid}.txt": "x"}, "direct push"),
+                         because=protected)
         self.refused("A4", f"{self.developer} creates a release tag",
                      lambda: dev.request("POST", self.project() + "/repository/tags",
-                                         {"tag_name": f"v0.0.{rid}", "ref": "main"}))
+                                         {"tag_name": f"v0.0.{rid}", "ref": "main"}), because=protected)
         self.refused("A5", f"{self.developer} creates a branch named release/0.{rid}",
                      lambda: dev.request("POST", self.project() + "/repository/branches",
-                                         {"branch": f"release/0.{rid}", "ref": "main"}))
+                                         {"branch": f"release/0.{rid}", "ref": "main"}), because=protected)
         self.allowed("A6", f"{self.developer} creates a work branch",
                      lambda: self.commit(dev, f"chore/WP-9000-access-{rid}", {f"sim/A6-{rid}.txt": "x"},
                                          "OP#9000 work branch", start="main"))
@@ -474,6 +478,8 @@ class Simulation:
         self.out(f"Simulation run {self.run_id} in {self.project_path} as "
                  f"{self.developer} (developer), {self.lead} (lead), {self.architect} (architect), {self.agent} (agent)")
         try:
+            if not self.members_can_open():
+                return self.finish()
             if only in (None, "access"):
                 self.access()
             if only in (None, "pipeline"):
@@ -497,6 +503,26 @@ class Simulation:
                             self.admin.request("DELETE", f"/projects/{pid}/repository/branches/{quote(branch['name'])}")
                 except ApiError:
                     pass
+        return self.finish()
+
+    def members_can_open(self, patience: int = 300) -> bool:
+        """Team members can open the product. GitLab works out who may see what in the background,
+        so straight after an apply this can take a moment; wait for it rather than test too early."""
+        cast = [self.developer, self.lead, self.architect, self.agent]
+        deadline, waiting = time.time() + patience, False
+        while True:
+            blind = [user for user in cast if self.user_api(user).find(self.project()) is None]
+            if not blind or time.time() > deadline:
+                break
+            if not waiting:
+                self.out("        waiting for GitLab to finish working out who may see the product ...")
+                waiting = True
+            self.sleep(5)
+        self.record("A0", f"team members can open {self.project_path}", "all can",
+                    "all can" if not blind else f"CANNOT: {', '.join(blind)} (after {patience // 60} minutes)", not blind)
+        return not blind
+
+    def finish(self) -> int:
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the policy says.")
         for sid, text, expected, observed, _ in failed:

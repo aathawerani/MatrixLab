@@ -321,6 +321,7 @@ class FakeLab:
         self.maintainers = set(self.teams["leads"]) | set(self.teams["release-managers"])
         self.mrs, self.job_ids, self.closed, self.revoked = {}, {}, [], []
         self.files, self.deleted = {}, []
+        self.blind_for = 0  # how many more times a member's view of the product is "not found"
 
     def deny(self, status, method, path):
         if self.enforce:
@@ -366,7 +367,10 @@ class FakeLab:
                     return {"id": 900}
                 if method == "DELETE" and path == "/projects/900":
                     return None
-                if method == "GET" and path == "/projects/products%2Fpayments":
+                if method == "GET" and path in ("/projects/products%2Fpayments", "/projects/1"):
+                    if path == "/projects/1" and lab.blind_for and user != "root":
+                        lab.blind_for -= 1
+                        return None
                     return {"id": 1}
                 if method == "GET" and path == "/projects/customers%2Fbank-b%2Fpayments":
                     if user not in lab.cfg["customers"]["bank-b"]["members"]:
@@ -441,10 +445,32 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(1, 11)] + [f"P{n}" for n in range(1, 15)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)])
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
         self.assertEqual(sorted(lab.deleted), sorted(lab.files))  # its work branches are removed; main is not
+
+    def test_it_waits_while_gitlab_works_out_who_may_see_the_product(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        lab, lines, naps = FakeLab(cfg), [], []
+        lab.blind_for = 3
+        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=naps.append)
+        self.assertEqual(sim.run("access"), 0, "\n".join(lines))
+        self.assertTrue(naps)
+        self.assertIn("waiting for GitLab to finish working out who may see the product", "\n".join(lines))
+
+    def test_members_who_never_get_access_fail_one_clear_scenario_instead_of_passing_by_accident(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        lab, lines = FakeLab(cfg), []
+        lab.blind_for = 10 ** 6
+        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None)
+        sim.members_can_open = lambda patience=0, real=sim.members_can_open: real(patience=0)
+        self.assertEqual(sim.run("access"), 1)
+        self.assertEqual([r[0] for r in sim.results], ["A0"])
+        self.assertIn("CANNOT: dana", sim.results[0][3])
+
+    def test_not_found_is_not_accepted_as_a_refusal_of_a_protected_branch(self):
+        self.assertNotIn(404, S.NOT_ALLOWED)
 
     def test_a_gitlab_that_enforces_nothing_is_caught(self):
         sim, code, _, text = self.run_simulation(enforce=False)
@@ -690,8 +716,8 @@ class ReleaseStory(unittest.TestCase):
         sim, code, text = self.play(lab, cfg, "1")
         self.assertEqual(code, 0, text)
         self.assertEqual([r[0] for r in sim.results],
-                         ["R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11", "R12",
-                          "R13", "R14", "R15", "R16"])
+                         ["A0", "R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11",
+                          "R12", "R13", "R14", "R15", "R16"])
         self.assertIn("Products/payments/v2.3/2.3.0/Published.md", lab.documents)      # every version keeps its folder
         self.assertIn("Products/payments/v2.3/2.3.1/Support/services.md", lab.documents)
         self.assertIn("Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1/Delivery.md", lab.documents)
