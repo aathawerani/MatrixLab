@@ -27,7 +27,10 @@ if ! command -v tofu >/dev/null 2>&1; then
   chmod +x "$installer"
   # Ubuntu's automatic updates often hold the package lock just after boot: retry.
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    "$installer" --install-method deb && break
+    # NEEDRESTART_SUSPEND: installing a package must not restart running services. On Ubuntu,
+    # "needrestart" otherwise restarts every service that uses an updated library, GitLab
+    # included, at the very moment the apply is about to start.
+    NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive "$installer" --install-method deb && break
     [ "$attempt" = 10 ] && { echo "OpenTofu could not be installed." >&2; exit 1; }
     echo "== The package manager is busy; trying again in 30 seconds ($attempt/10)"
     sleep 30
@@ -98,13 +101,53 @@ PY
   echo "== $adopted group(s) adopted. Now run plan: it shows what would change on them."
 }
 
+wait_for_gitlab() {
+  # GitLab can stop answering for a moment under load or after a restart. Wait until its API
+  # answers three times in a row, for at most ten minutes.
+  python3 - "$config" "$here/.." <<'PY'
+import os, pathlib, sys, time
+sys.path.insert(0, sys.argv[2])
+import configure as c
+cfg = c.load_config(pathlib.Path(sys.argv[1]))
+api = c.Api(os.environ.get("GITLAB_URL") or cfg["gitlab"]["url"], os.environ["GITLAB_TOKEN"], cfg["gitlab"].get("ca_file"))
+deadline, good = time.time() + 600, 0
+while time.time() < deadline:
+    try:
+        api.get("/version")
+        good += 1
+        if good == 3:
+            sys.exit(0)
+    except Exception:
+        good = 0
+    time.sleep(10)
+print("GitLab did not answer for ten minutes.", file=sys.stderr)
+sys.exit(1)
+PY
+}
+
+apply_once() {
+  # One change at a time: GitLab fails when two forks of one project are created together.
+  # Without MATRIX_AUTO_APPROVE, this shows the plan and asks for "yes" before changing anything.
+  #
+  # An apply that stops (GitLab not answering, a timeout) is continued, not repeated: OpenTofu
+  # remembers what it created. After three attempts the error is real and is left to be read.
+  local attempt
+  for attempt in 1 2 3; do
+    if tofu -chdir="$here" apply -parallelism=1 $approve -var "config_file=$config"; then
+      return 0
+    fi
+    [ "$attempt" = 3 ] && return 1
+    echo "== The apply stopped (attempt $attempt of 3). Waiting for GitLab to answer, then continuing."
+    wait_for_gitlab || return 1
+  done
+}
+
 case "$action" in
   adopt) adopt ;;
   plan)  tofu -chdir="$here" plan  -input=false -var "config_file=$config" ;;
   apply)
-    # One change at a time: GitLab fails when two forks of one project are created together.
-    # apply shows the plan and asks for "yes" before changing anything.
-    tofu -chdir="$here" apply -parallelism=1 $approve -var "config_file=$config"
+    wait_for_gitlab
+    apply_once
     # Never report success while something is still pending. On a new GitLab the instance
     # settings (sign-up, project limits) only take effect on a second pass.
     for pass in 2 3; do
@@ -116,7 +159,7 @@ case "$action" in
         exit 1
       fi
       echo "== Some settings are still pending after that pass. Pass $pass:"
-      tofu -chdir="$here" apply -parallelism=1 $approve -var "config_file=$config"
+      apply_once
     done
     if pending; then
       echo "== Verified: GitLab matches $(basename "$config"); nothing is left to change."

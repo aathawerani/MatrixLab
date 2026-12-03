@@ -48,7 +48,7 @@ stage "2/5 Apply the Nextcloud structure, then the GitLab structure and policy"
 # Nextcloud first: it creates the account release pipelines publish with, and GitLab is then
 # given that account's app password.
 sudo python3 nextcloud/configure.py apply --config "$config"
-sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep -v 'known after apply'
+sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep --line-buffered -v 'known after apply'
 
 stage "3/5 Independent check"
 sudo python3 gitlab/configure.py plan --config "$config" | tail -8

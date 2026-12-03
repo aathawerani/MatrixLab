@@ -32,6 +32,9 @@ in the YAML (hence `sudo`; or set `GITLAB_TOKEN` yourself), and keeps the state 
 - **Nothing is deleted by accident.** Groups, projects and users carry `prevent_destroy`:
   removing one from the YAML makes the plan fail. Memberships, shares, protection rules and
   labels are removed when they are removed from the file; that is how access is revoked.
+- **Apply is patient.** It waits for GitLab to answer before it starts, and if GitLab stops
+  answering partway (a 502 under load, a restart), it waits and continues from where it stopped,
+  up to three times.
 - **Apply verifies itself.** After applying, `run.sh` plans again and repeats the apply if anything
   is still pending, and only then prints `Verified`. On a new GitLab the instance settings
   (sign-up off, project limits) take effect on the second pass; the lab found that.
