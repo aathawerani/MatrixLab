@@ -152,6 +152,8 @@ class ExampleStructure(unittest.TestCase):
 
     def test_plan_changes_nothing(self):
         plan = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(plan.warnings, [])  # the account it is about to create is not reported as missing
+        self.assertIn("group publishers: add gitlab-publisher", plan.changes)
         self.assertEqual((self.fake.groups, self.fake.folders, self.fake.rules, self.fake.dirs), ({}, [], {}, set()))
         self.assertIn("group leads: create", plan.changes)
         self.assertIn("team folder Engineering: create", plan.changes)
@@ -422,8 +424,22 @@ class StarterStructure(unittest.TestCase):
                          set(self.cfg["documents"]["areas"]))
         names = {f.split("/__groupfolders/1/")[1] for f in fake.files}
         self.assertIn("Templates/Root-cause report.md", names)       # templates, yes
+        self.assertIn("Handbook/GitLab manual.md", names)            # and the manual
         self.assertFalse([n for n in names if "fictional" in fake.files[f"{DATA}/__groupfolders/1/{n}"]])  # examples, no
         self.assertNotIn("publishers", fake.groups)                   # publishing is switched on later
+
+    def test_folders_only_when_the_file_asks_for_no_files(self):
+        self.cfg["documents"].update(readme_files=False, templates=False)
+        self.cfg["teams"]["leads"]["members"] = ["jane"]
+        fake = FakeNextcloud()
+        fake.users["jane"] = "Jane"
+        done = run(fake, self.cfg, apply=True)
+        self.assertEqual(fake.files, {})                                  # not one file
+        self.assertEqual(fake.users, {"ncadmin": "Admin", "jane": "Jane"})  # not one account
+        self.assertEqual({d.split("/__groupfolders/1/")[1] for d in fake.dirs if "/__groupfolders/1/" in d},
+                         set(self.cfg["documents"]["areas"]))             # exactly the eight areas
+        self.assertFalse([c for c in done.changes if c.startswith(("file ", "account "))])
+        self.assertEqual(run(fake, self.cfg, apply=False).changes, [])
 
     def test_existing_accounts_are_used_under_their_nextcloud_name_and_missing_ones_reported(self):
         self.cfg["teams"]["leads"]["members"] = ["jane.gitlab", "nobody"]

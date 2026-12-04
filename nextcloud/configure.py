@@ -110,6 +110,7 @@ class Structure:
         self.content_dir = Path(__file__).resolve().parent / "content"
         self.publish = self.doc.get("publish") or None
         self.publish_group = (self.publish or {}).get("group", "publishers")
+        self.planned_accounts: set[str] = set()
         errors = [f"documents.teams: no such team {t!r}" for t in self.teams if t not in cfg["teams"]]
         for area, spec in self.areas.items():
             edit = (spec or {}).get("edit", [])
@@ -217,6 +218,7 @@ class Structure:
         if exists and token_file.exists() and token_file.stat().st_size:
             return
         self.change(f"account {user}: {'new app password' if exists else 'create'}, kept in {token_file} (root only)")
+        self.planned_accounts.add(user)
         if not self.apply:
             return
         password = secrets.token_urlsafe(24)
@@ -237,7 +239,7 @@ class Structure:
     def ensure_groups(self) -> None:
         self.out("Groups and members")
         have = self.occ.json("group:list")
-        users = set(self.occ.json("user:list"))
+        users = set(self.occ.json("user:list")) | self.planned_accounts  # a preview has not created them yet
         managed = {u["username"]: u for u in self.cfg.get("users") or []}
         for group, members in self.groups().items():
             if group not in have:
@@ -313,7 +315,7 @@ class Structure:
                 if self.apply:
                     self.occ.call(["mkdir", "-p", f"{root}/{path}"])
                     touched = True
-        for area in self.areas:
+        for area in self.areas if self.doc.get("readme_files", True) else []:
             source = self.readme_dir / f"{area}.md"
             if not source.exists():
                 continue
@@ -335,7 +337,7 @@ class Structure:
 
     def content(self) -> list[tuple[Path, str]]:
         """Starting documents: templates for everyone, and worked examples when the file asks for them."""
-        sets = ["common"] + (["example"] if self.doc.get("samples") else [])
+        sets = (["common"] if self.doc.get("templates", True) else []) + (["example"] if self.doc.get("samples") else [])
         found = []
         for name in sets:
             base = self.content_dir / name

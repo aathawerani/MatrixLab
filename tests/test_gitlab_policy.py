@@ -1012,6 +1012,43 @@ class PublishDocuments(unittest.TestCase):
         self.assertTrue(seen[0][2].startswith("Basic "))
 
 
+class Manual(unittest.TestCase):
+    """The GitLab manual describes the checks by the names the pipeline prints."""
+
+    def setUp(self):
+        self.text = (REPO / "nextcloud" / "content" / "common" / "Handbook" / "GitLab manual.md").read_text()
+
+    def test_every_check_a_person_can_meet_is_explained(self):
+        results = C.check_request(facts(description="no block"))
+        results += C.check_request(facts(source="x", title="y", labels=[], author="agent-coder",
+                                         changed=["db/changelog/1.xml", "web/x"], pipeline_keys=["approval-gate"],
+                                         description=description(type="fix", ai_assisted=True, allowed_paths=["a/**"])))
+        results += C.check_request(facts(description=description(type="fix", signal="gap"), labels=["type::fix"]))
+        results += C.check_request(facts(description=description(ai_assisted=True)))
+        results += C.check_approvals(facts())
+        for name in {n for n, _, _ in results}:
+            if name.startswith(("label ", "block: ")):
+                name = name.split("::")[0].split(": ")[0]
+            self.assertTrue(name in self.text, name)
+        self.assertIn("carries its record", self.text)
+        self.assertIn("approved by <team>", self.text)
+
+    def test_it_names_the_real_folders_templates_and_jobs(self):
+        for rule in RULES:
+            for path in rule["paths"]:
+                self.assertTrue(path.split("/**")[0].rstrip("/") in self.text, path)
+        for word in ("merge-request-checks", "approval-gate", "publish-documents", "release.py sync",
+                     "Guardrail-change", "Customer-change", "Patch", "v2.3.1+bank-a.1", "WP-123", "OP#123"):
+            self.assertIn(word, self.text, word)
+        for signal in C.SIGNALS:
+            self.assertIn(f"`{signal}`", self.text)
+
+    def test_it_carries_no_real_names(self):
+        self.assertIn("gitlab.example.internal", self.text)
+        self.assertNotIn("matrix-dev", self.text)
+        self.assertNotIn("matrixlab.internal", self.text)
+
+
 class StatusAndStore(unittest.TestCase):
     def test_status_reports_unmanaged_projects_and_invitations(self):
         status = load("matrix_status", GITLAB / "status.py")

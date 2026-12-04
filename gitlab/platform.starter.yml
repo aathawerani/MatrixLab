@@ -133,6 +133,8 @@ labels:
 documents:
   folder: Engineering            # the Team folder everybody in these teams sees
   empty_home_for_new_accounts: true   # no Nextcloud sample files in a new person's home
+  readme_files: true             # a short Readme.md in each area saying what belongs there
+  templates: true                # starting documents in Templates (root-cause report, release notes, ...)
   teams: [developers, leads, architects, security, release-managers]
   # Everybody reads everything, except isolated customers. `edit` names who may also change
   # an area; `all` means every team.

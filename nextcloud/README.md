@@ -90,6 +90,11 @@ few files it writes. It runs only when the file says
 
 ## Other settings
 
+- `documents.readme_files: false` and `documents.templates: false` give folders only: no
+  `Readme.md` in the areas and nothing in `Templates`. Switch them on later and apply again;
+  existing files are never overwritten.
+- Without a `documents.publish` section no account is created for release pipelines.
+
 - `documents.empty_home_for_new_accounts: true` stops Nextcloud from filling every new
   person's home with its sample files. It affects accounts created afterwards.
 - `documents.run` is how to reach Nextcloud's command line; the default suits the Docker
