@@ -100,6 +100,24 @@ few files it writes. It runs only when the file says
 - `documents.run` is how to reach Nextcloud's command line; the default suits the Docker
   deployment of this repository.
 
+## Replacing the publisher's app password
+
+Do this whenever the app password may have been seen (a log, a screen share, a chat), and at
+any time as routine. Removing the account removes every app password it had; the next apply
+creates the account again with a new one. Nothing published is lost: the files belong to the
+Team folder, not to the account.
+
+```bash
+# where Nextcloud runs
+sudo docker exec -u www-data nextcloud-app-1 php occ user:delete gitlab-publisher
+sudo rm -f /etc/matrix-platform/nextcloud-publisher-token
+sudo python3 nextcloud/configure.py apply --config <your file>
+```
+
+Then carry the new token file to the GitLab machine (same path, root only, never on screen)
+and apply `gitlab/opentofu` there. Previews and applies show the password as
+`(sensitive value)`; the other three publishing variables are shown the same way.
+
 ## Status
 
 Tested against a stand-in (`tests/test_nextcloud_structure.py`) and exercised on the local lab.

@@ -246,6 +246,12 @@ class GeneratedPipeline(unittest.TestCase):
         self.assertNotIn("MATRIX_POLICY_EOF", source)
         compile(body, "policy_check.py", "exec")
 
+    def test_the_documents_password_is_never_printed_by_a_preview(self):
+        source = (REPO / "gitlab/opentofu/main.tf").read_text()
+        self.assertIn("sensitive(trimspace(file(local.publish_token)))", source)
+        # Not in the for_each map: OpenTofu prints map keys and plain values in every plan.
+        self.assertNotIn('value = trimspace(file(local.publish_token))', source)
+
     def test_the_publish_job_runs_only_on_version_tags_and_carries_its_script(self):
         _, pipeline = self.render()
         job = pipeline["publish-documents"]

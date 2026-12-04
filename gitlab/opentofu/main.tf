@@ -480,11 +480,13 @@ locals {
   publish_token = try(local.publish.token_file, "/nonexistent/matrix-documents-token")
   publish_on    = fileexists(local.publish_token)
   publish_variables = merge([
-    for area in (local.publish_on ? ["products", "customers"] : []) : {
-      "${area}/MATRIX_DOCS_URL"      = { group = area, key = "MATRIX_DOCS_URL", value = local.publish.url, secret = false }
-      "${area}/MATRIX_DOCS_USER"     = { group = area, key = "MATRIX_DOCS_USER", value = local.publish.user, secret = false }
-      "${area}/MATRIX_DOCS_FOLDER"   = { group = area, key = "MATRIX_DOCS_FOLDER", value = try(local.cfg.documents.folder, "Engineering"), secret = false }
-      "${area}/MATRIX_DOCS_PASSWORD" = { group = area, key = "MATRIX_DOCS_PASSWORD", value = trimspace(file(local.publish_token)), secret = true }
+    for area in(local.publish_on ? ["products", "customers"] : []) : {
+      "${area}/MATRIX_DOCS_URL"    = { group = area, key = "MATRIX_DOCS_URL", value = local.publish.url, secret = false }
+      "${area}/MATRIX_DOCS_USER"   = { group = area, key = "MATRIX_DOCS_USER", value = local.publish.user, secret = false }
+      "${area}/MATRIX_DOCS_FOLDER" = { group = area, key = "MATRIX_DOCS_FOLDER", value = try(local.cfg.documents.folder, "Engineering"), secret = false }
+      # The password itself is read in the resource, marked sensitive, so that no preview or
+      # apply ever prints it (a secret may not be part of a for_each map).
+      "${area}/MATRIX_DOCS_PASSWORD" = { group = area, key = "MATRIX_DOCS_PASSWORD", value = "", secret = true }
     }
   ]...)
 }
@@ -494,7 +496,7 @@ resource "gitlab_group_variable" "publish" {
 
   group       = gitlab_group.top[each.value.group].id
   key         = each.value.key
-  value       = each.value.value
+  value       = each.value.secret ? sensitive(trimspace(file(local.publish_token))) : each.value.value
   description = "Documents account for release pipelines. Managed by MatrixLab."
   protected   = true
   masked      = each.value.secret
