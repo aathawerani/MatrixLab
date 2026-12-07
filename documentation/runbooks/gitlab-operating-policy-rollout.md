@@ -121,7 +121,7 @@ they protect against a bad change, not against losing the machine.
 
 ```bash
 sudo bash gitlab/opentofu/run.sh adopt /etc/matrix-platform/platform.yml
-sudo bash gitlab/opentofu/run.sh plan  /etc/matrix-platform/platform.yml 2>&1 | tee /tmp/tofu-plan.txt | grep -E 'will be|must be|Plan:|No changes|Error|^\s+[~-] |-/\+'
+sudo bash gitlab/opentofu/run.sh plan  /etc/matrix-platform/platform.yml 2>&1 | sudo tee /root/tofu-plan.txt | grep -E 'will be|must be|Plan:|No changes|Error|^\s+[~-] |-/\+'
 ```
 
 `adopt` installs OpenTofu on first use and records each existing top-level group of the file
@@ -139,7 +139,7 @@ in OpenTofu's state. It changes nothing in GitLab.
 ## 7. Apply
 
 ```bash
-sudo bash gitlab/opentofu/run.sh apply /etc/matrix-platform/platform.yml 2>&1 | tee /tmp/tofu-apply.txt
+sudo bash gitlab/opentofu/run.sh apply /etc/matrix-platform/platform.yml 2>&1 | sudo tee /root/tofu-apply.txt
 ```
 
 Do not pipe this through `tail` or `grep`: the question would be hidden. Type `yes` at
@@ -153,7 +153,7 @@ follows (`0 to add, 1 to change`) and asks again. It must end with:
 If it stops with an error, do not repeat it blindly. What was created stays and is remembered.
 
 ```bash
-grep -A12 'Error:' /tmp/tofu-apply.txt | head -60; tail -5 /tmp/tofu-apply.txt
+sudo grep -A12 'Error:' /root/tofu-apply.txt | head -60; sudo tail -5 /root/tofu-apply.txt
 ```
 
 ## 8. Verify and store

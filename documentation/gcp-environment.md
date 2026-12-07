@@ -120,6 +120,26 @@ Also observed: Docker Engine is installed on VM01 but unused; GitLab's NGINX sta
 on `0.0.0.0:8060` (VM01 has no external IP; restrict to `127.0.0.1` when GitLab is managed by the
 role).
 
+## Documents structure and release publishing (4 and 7 December 2026)
+
+- 4 December: the documents structure was applied on VM03 with `nextcloud/configure.py` from a
+  private platform file started from `gitlab/platform.starter.yml`: the Team folder
+  `Engineering` with its eight areas, the groups named after the GitLab teams, a Readme in each
+  area, the templates and the GitLab manual in `Handbook`. No example accounts, products or
+  customers. The Team folders app was installed for this; a database backup was taken first.
+- The account `gitlab-publisher` exists for release pipelines only. Its app password is in
+  `/etc/matrix-platform/nextcloud-publisher-token` (root only) on VM03 and on VM01.
+- 4 December: GitLab received the publishing variables (protected, on the `products` and
+  `customers` groups) and the central pipeline gained the `publish-documents` job. Nothing has
+  been published yet: there is no product, so the first version tag is the first real test.
+- 7 December: the first apply printed the app password, because the value was not marked
+  sensitive. The password was replaced the same way `nextcloud/README.md` describes (account
+  removed and recreated), the code was corrected so previews and applies show
+  `(sensitive value)`, and the saved apply output was deleted. Applies are no longer saved to
+  `/tmp`.
+- Existing GitLab accounts kept their own limits (they may still create personal projects and
+  groups); the instance defaults apply to accounts created from now on.
+
 ## Pending updates (held, 24 November 2026)
 
 | Package | Installed | Available | Plan |
