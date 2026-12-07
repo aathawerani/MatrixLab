@@ -1,0 +1,44 @@
+{% set db = matrix_mattermost_bundled_db %}
+{% set password = matrix_mattermost_db_password %}
+# Managed by Ansible. Mattermost Team Edition with a PostgreSQL of its own (bundled database).
+name: mattermost
+services:
+  app:
+    image: "{{ matrix_mattermost_team_image }}:{{ matrix_versions.mattermost }}"
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: UTC
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: "postgres://{{ db.user }}:{{ password }}@db:5432/{{ db.database }}?sslmode=disable&connect_timeout=10"
+      MM_SERVICESETTINGS_SITEURL: "{{ matrix_mattermost_settings.site_url }}"
+      # Local mode: administration from inside the container (mmctl --local), no password.
+      MM_SERVICESETTINGS_ENABLELOCALMODE: "true"
+      MM_BLEVESETTINGS_INDEXDIR: /mattermost/bleve-indexes
+    volumes:
+      - "{{ matrix_mattermost_root }}/config:/mattermost/config"
+      - "{{ matrix_mattermost_root }}/data:/mattermost/data"
+      - "{{ matrix_mattermost_root }}/logs:/mattermost/logs"
+      - "{{ matrix_mattermost_root }}/plugins:/mattermost/plugins"
+      - "{{ matrix_mattermost_root }}/client-plugins:/mattermost/client/plugins"
+      - "{{ matrix_mattermost_root }}/bleve-indexes:/mattermost/bleve-indexes"
+    ports:
+{% for address in matrix_binds.mattermost.http.addresses %}
+      - "{{ address }}:{{ matrix_binds.mattermost.http.port }}:8065"
+{% endfor %}
+    depends_on: [db]
+    networks: [app]
+  db:
+    image: "{{ db.image }}"
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_DB: "{{ db.database }}"
+      POSTGRES_USER: "{{ db.user }}"
+      POSTGRES_PASSWORD: "{{ password }}"
+    volumes: ["dbdata:/var/lib/postgresql/data"]
+    networks: [app]
+networks:
+  app: {}
+volumes:
+  dbdata: {}

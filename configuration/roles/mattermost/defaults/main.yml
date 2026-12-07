@@ -7,3 +7,15 @@ matrix_mattermost_keyring: /usr/share/keyrings/mattermost-archive-keyring.gpg
 matrix_mattermost_config_file: /opt/mattermost/config/config.json
 matrix_mattermost_data_directory: /opt/mattermost/data
 matrix_mattermost_service: mattermost
+
+# Bundled Team Edition (app_settings.mattermost.database: bundled): the open-source build as a
+# Compose project with its own PostgreSQL. For single-machine labs.
+matrix_mattermost_team_image: mattermost/mattermost-team-edition
+matrix_mattermost_root: /srv/alitech/services/mattermost
+matrix_mattermost_compose_file: "{{ matrix_mattermost_root }}/compose.yaml"
+matrix_mattermost_bundled_db:
+  image: postgres:17-alpine
+  database: mattermost
+  user: mattermost_app
+matrix_mattermost_secret_dir: /etc/matrix-platform
+matrix_mattermost_container: mattermost-app-1

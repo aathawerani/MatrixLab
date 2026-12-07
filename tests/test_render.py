@@ -616,13 +616,13 @@ class Stage3CaddyRole(unittest.TestCase):
 
 class Stage3MattermostRole(unittest.TestCase):
     def test_mattermost_role_is_guarded_and_installs_exact_package(self):
-        tasks = (REPO / "configuration/roles/mattermost/tasks/main.yml").read_text()
+        tasks = "".join((REPO / "configuration/roles/mattermost/tasks" / name).read_text() for name in ("main.yml", "package.yml"))
         self.assertIn("matrix_allow_changes", tasks)
         self.assertIn("matrix_versions.mattermost }}-0", tasks)
         self.assertIn("policy_rc_d: 101", tasks)
 
     def test_mattermost_requires_complete_protected_config(self):
-        tasks = (REPO / "configuration/roles/mattermost/tasks/main.yml").read_text()
+        tasks = (REPO / "configuration/roles/mattermost/tasks/package.yml").read_text()
         self.assertIn("matrix_mattermost_config.SqlSettings.DataSource", tasks)
         self.assertIn("no_log: true", tasks)
         self.assertIn("0600", tasks)
@@ -755,9 +755,31 @@ class HyperVLab(unittest.TestCase):
 
     def test_single_node_needs_no_firewall_flows_and_no_postgresql(self):
         self.assertEqual(self.res["rules"], [])
-        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "nextcloud"])
+        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud"])
         self.assertNotIn("postgresql", self.vm["matrix_endpoints"])
         self.assertEqual(self.vm["matrix_database_connections"], {})
+
+    def test_mattermost_is_team_edition_with_its_own_database(self):
+        self.assertEqual(self.vm["matrix_settings"]["mattermost"]["database"], "bundled")
+        self.assertTrue(self.vm["matrix_docker_required"])
+        self.assertEqual(self.vm["matrix_binds"]["mattermost"]["http"]["addresses"], ["127.0.0.1", "10.250.10.11"])
+        defaults = yaml.safe_load((REPO / "configuration/roles/mattermost/defaults/main.yml").read_text())
+        context = {**defaults, **self.vm, "matrix_mattermost_root": "/srv/x",
+                   "matrix_mattermost_settings": self.vm["matrix_settings"]["mattermost"],
+                   "matrix_mattermost_db_password": "0123456789abcdef0123"}
+        compose = yaml.safe_load(render_role_template("mattermost/templates/compose.yaml.j2", context))
+        self.assertEqual(set(compose["services"]), {"app", "db"})
+        app = compose["services"]["app"]
+        self.assertEqual(app["image"], "mattermost/mattermost-team-edition:" + self.vm["matrix_versions"]["mattermost"])
+        self.assertIn("@db:5432/mattermost", app["environment"]["MM_SQLSETTINGS_DATASOURCE"])
+        self.assertEqual(app["environment"]["MM_SERVICESETTINGS_SITEURL"], "http://10.250.10.11:8065")
+        self.assertEqual(app["ports"], ["127.0.0.1:8065:8065", "10.250.10.11:8065:8065"])
+        self.assertNotIn("ports", compose["services"]["db"])  # the database is never published
+
+    def test_mattermost_role_refuses_the_commercial_build_in_a_lab(self):
+        tasks = (REPO / "configuration/roles/mattermost/tasks/team_compose.yml").read_text()
+        self.assertIn("BuildEnterpriseReady", tasks)
+        self.assertIn("Require the open-source Team Edition", tasks)
 
     def nextcloud_compose(self, **env):
         defaults = yaml.safe_load((REPO / "configuration/roles/nextcloud/defaults/main.yml").read_text())
@@ -855,10 +877,10 @@ class HyperVLab(unittest.TestCase):
 
     def test_bundled_database_only_where_supported(self):
         topo = copy.deepcopy(REFERENCE)
-        topo["app_settings"]["mattermost"]["database"] = "bundled"
+        topo["app_settings"].setdefault("openproject", {})["database"] = "bundled"
         with self.assertRaises(R.TopologyError) as ctx:
             render_topology(topo)
-        self.assertIn("mattermost has no bundled database", str(ctx.exception))
+        self.assertIn("openproject has no bundled database", str(ctx.exception))
 
     def test_site_playbook_runs_docker_before_applications(self):
         plays = yaml.safe_load((REPO / "configuration/playbooks/site.yml").read_text())

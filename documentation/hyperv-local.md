@@ -10,7 +10,7 @@ reach a real environment.
 | | |
 |---|---|
 | Topology | `environments/hyperv/lab/topology.yml` |
-| What runs | GitLab CE with its bundled database, GitLab Runner, Nextcloud with its own database, and Docker, on one VM |
+| What runs | GitLab CE with its bundled database, GitLab Runner, Nextcloud with its own database, Mattermost Team Edition with its own database, and Docker, on one VM |
 | How it is built | `bash scripts/lab/build.sh`, run on the VM itself |
 | Differences from the cloud reference | one VM instead of three; bundled database instead of a separate PostgreSQL VM; its own private CA; Ansible connects locally instead of over SSH |
 
@@ -23,6 +23,7 @@ reach a real environment.
 | GitLab `root` password, administrator API token, Runner registration | `scripts/lab/build.sh`: generated on the VM and kept in root-only files (`bootstrap` and `registration.automatic` in the topology) |
 | Nextcloud with its database, administrator and database passwords, the Team folders app | `scripts/lab/build.sh`: passwords are generated on the VM (`/etc/matrix-platform`, root only) |
 | Groups, the Team folder, areas and permissions inside Nextcloud | `nextcloud/configure.py` (see `nextcloud/README.md`) |
+| Mattermost Team Edition (open source) with its database on `http://10.250.10.11:8065` | `scripts/lab/build.sh`: the database password is generated on the VM; administered with `sudo docker exec mattermost-app-1 mmctl --local` |
 | Groups, teams, projects, branch rules inside GitLab | OpenTofu, `gitlab/opentofu/run.sh` (see `gitlab/README.md`) |
 | Trusting the lab CA on the Windows host | By hand (below) |
 
@@ -31,7 +32,7 @@ reach a real environment.
 - Hyper-V enabled; VM files under `D:\MatrixLab\`.
 - Internal switch `MatrixLab-Internal`; host adapter `10.250.10.1/24`.
 - Windows NAT `MatrixLab-NAT` for `10.250.10.0/24`. VMs are not exposed to the physical network.
-- VM `matrix-vm01`, `10.250.10.11`: Generation 2, 2 vCPU, memory 8 GB at start, growing to 12 GB (headroom for GitLab and Nextcloud together), 80 GB disk,
+- VM `matrix-vm01`, `10.250.10.11`: Generation 2, 2 vCPU, memory 8 GB at start, growing to 12 GB (headroom for GitLab, Nextcloud and Mattermost together), 80 GB disk,
   Ubuntu Server 24.04 with OpenSSH, static address, DNS `1.1.1.1` and `8.8.8.8`.
 - A checkpoint of the freshly installed VM, exported as a reusable base image:
   `Export-VMSnapshot -VMName <vm> -Name <checkpoint> -Path D:\MatrixLab\Backups\ubuntu-24.04-base`.

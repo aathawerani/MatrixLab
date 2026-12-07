@@ -1,0 +1,96 @@
+---
+# Mattermost Team Edition (the open-source build: full message history, no licence) with a
+# PostgreSQL container of its own. For single-machine labs.
+- name: Generate the database password
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    install -d -m 700 "{{ matrix_mattermost_secret_dir }}"
+    [ -s "{{ matrix_mattermost_secret_dir }}/mattermost-db-password" ] || openssl rand -hex 20 > "{{ matrix_mattermost_secret_dir }}/mattermost-db-password"
+  args:
+    executable: /bin/bash
+    creates: "{{ matrix_mattermost_secret_dir }}/mattermost-db-password"
+  when: (matrix_mattermost_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
+- name: Read the database password
+  ansible.builtin.slurp:
+    src: "{{ matrix_mattermost_secret_dir }}/mattermost-db-password"
+  register: matrix_mattermost_db_secret
+  no_log: true
+
+- name: Keep the database password for the Compose definition
+  ansible.builtin.set_fact:
+    matrix_mattermost_db_password: "{{ matrix_mattermost_db_secret.content | b64decode | trim }}"
+  no_log: true
+
+- name: Validate placement and settings
+  ansible.builtin.assert:
+    that:
+      - matrix_versions.mattermost is defined
+      - matrix_binds.mattermost.http.port == 8065
+      - matrix_mattermost_settings.site_url is defined
+      - matrix_mattermost_db_password is match('^[0-9a-f]{20,}$')
+    fail_msg: "Set app_settings.mattermost.site_url and bootstrap.generate_secrets for the bundled Team Edition."
+  no_log: true
+
+- name: Require Docker Engine and Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+# The image runs as uid/gid 2000.
+- name: Create Mattermost directories
+  ansible.builtin.file:
+    path: "{{ matrix_mattermost_root }}/{{ item }}"
+    state: directory
+    owner: "2000"
+    group: "2000"
+    mode: "0750"
+  loop: ["", config, data, logs, plugins, client-plugins, bleve-indexes]
+
+- name: Render protected Mattermost Compose definition
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ matrix_mattermost_compose_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Validate Mattermost Compose configuration
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_mattermost_root }}", -f, "{{ matrix_mattermost_compose_file }}", config, --quiet]
+  changed_when: false
+  no_log: true
+
+- name: Start Mattermost services
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_mattermost_root }}", -f, "{{ matrix_mattermost_compose_file }}", up, -d]
+  register: matrix_mattermost_up
+  changed_when: >-
+    'Started' in (matrix_mattermost_up.stderr ~ matrix_mattermost_up.stdout)
+    or 'Created' in (matrix_mattermost_up.stderr ~ matrix_mattermost_up.stdout)
+    or 'Recreated' in (matrix_mattermost_up.stderr ~ matrix_mattermost_up.stdout)
+  no_log: true
+
+- name: Wait for Mattermost to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ matrix_binds.mattermost.http.port }}/api/v4/system/ping"
+    status_code: 200
+  register: matrix_mattermost_ping
+  retries: 40
+  delay: 10
+  until: matrix_mattermost_ping.status == 200
+
+# Guard against the commercial build, which hides history beyond 10,000 messages when it
+# runs without a licence ("Entry").
+- name: Read which build is running
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ matrix_binds.mattermost.http.port }}/api/v4/config/client?format=old"
+    return_content: true
+  register: matrix_mattermost_client
+
+- name: Require the open-source Team Edition
+  ansible.builtin.assert:
+    that: (matrix_mattermost_client.json.BuildEnterpriseReady | string | lower) == 'false'
+    fail_msg: "This is not Mattermost Team Edition (BuildEnterpriseReady is {{ matrix_mattermost_client.json.BuildEnterpriseReady }})."
+    success_msg: "Mattermost Team Edition {{ matrix_mattermost_client.json.Version }} is running."

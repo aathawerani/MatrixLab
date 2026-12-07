@@ -22,7 +22,16 @@ nodes:
     - gitlab
     - gitlab_runner
     - nextcloud
+    - mattermost
 app_settings:
+  mattermost:
+    # http://<private_ip>:8065 on the lab network. Team Edition (open source) with its own
+    # PostgreSQL; the database password is generated on the VM.
+    database: bundled
+    listen_private: true
+    site_url: http://10.250.10.11:8065
+    bootstrap:
+      generate_secrets: true
   nextcloud:
     # http://<private_ip>:8081 on the lab network. No TLS: disposable lab on an internal switch.
     database: bundled

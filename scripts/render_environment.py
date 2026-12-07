@@ -48,8 +48,10 @@ def requirements(app: str, apps: dict, settings: dict) -> list[dict]:
     return reqs
 
 
-def needs_docker(app: str, apps: dict) -> bool:
-    return apps[app].get("kind") == "compose" or bool(apps[app].get("requires_docker"))
+def needs_docker(app: str, apps: dict, settings: dict | None = None) -> bool:
+    bundled = ((settings or {}).get(app) or {}).get("database") == BUNDLED
+    return (apps[app].get("kind") == "compose" or bool(apps[app].get("requires_docker"))
+            or (bundled and apps[app].get("bundled_deployment") == "compose"))
 
 
 class TopologyError(Exception):
@@ -314,7 +316,7 @@ def resolve(topo: dict, catalog: dict, sizing: dict) -> dict:
             "matrix_binds": binds,
             "matrix_sysctls": sysctls,
             "matrix_extend_root_lvm": bool(node.get("extend_root_lvm", False)),
-            "matrix_docker_required": any(needs_docker(a, apps) for a in local_apps),
+            "matrix_docker_required": any(needs_docker(a, apps, settings) for a in local_apps),
             "matrix_docker_versions": docker_versions,
             "matrix_versions": {a: apps[a].get("version") for a in local_apps},
             "matrix_images": {a: apps[a].get("image") for a in local_apps if apps[a].get("image")},

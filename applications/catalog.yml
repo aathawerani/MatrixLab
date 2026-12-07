@@ -216,6 +216,9 @@ applications:
   mattermost:
     kind: package
     version: 12.0.2
+    # bundled = Team Edition as a Compose project (single-machine labs); needs Docker.
+    supports_bundled_database: true
+    bundled_deployment: compose
     ports:
       http: 8065
     requires:
