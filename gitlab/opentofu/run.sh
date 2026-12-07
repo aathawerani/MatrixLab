@@ -128,7 +128,9 @@ PY
 )
   while IFS=$'\t' read -r address id label; do
     [ -n "$address" ] || continue
-    if printf '%s\n' "$known" | grep -qxF "$address"; then
+    # A here-string, not a pipe: with pipefail, grep leaving at the first match can make a
+    # long list look like "not found", and a managed object would be imported a second time.
+    if grep -qxF -- "$address" <<<"$known"; then
       continue
     fi
     echo "== Adopting the existing $label"
@@ -162,17 +164,58 @@ sys.exit(1)
 PY
 }
 
+confirm() {
+  # Show what would change and ask once. The question is written to the terminal itself, so it
+  # is seen even when the output of this script is piped into another command. Returns 0 to go
+  # ahead, 1 when there is nothing to do, and stops the script when the answer is not "yes".
+  local plan="$state_dir/next.tfplan" code answer
+  set +e
+  tofu -chdir="$here" plan -input=false -detailed-exitcode -out="$plan" -var "config_file=$config"
+  code=$?
+  set -e
+  if [ "$code" != 2 ]; then
+    rm -f "$plan"
+    [ "$code" = 0 ] && return 1
+    exit 1
+  fi
+  if { : >/dev/tty; } 2>/dev/null; then
+    printf '\nApply these changes? Only "yes" is accepted: ' >/dev/tty
+    read -r answer </dev/tty || answer=""
+  else
+    echo "No terminal to ask on. Set MATRIX_AUTO_APPROVE=1 to apply without a question." >&2
+    exit 1
+  fi
+  if [ "$answer" != yes ]; then
+    rm -f "$plan"
+    echo "== Not applied. Nothing was changed."
+    exit 0
+  fi
+  return 0
+}
+
 apply_once() {
   # One change at a time: GitLab fails when two forks of one project are created together.
-  # Without MATRIX_AUTO_APPROVE, this shows the plan and asks for "yes" before changing anything.
+  # Without MATRIX_AUTO_APPROVE, the plan is shown and "yes" is asked for once, before anything
+  # changes. Saying anything else ends the run: it is not an error and nothing is retried.
   #
   # An apply that stops (GitLab not answering, a timeout) is continued, not repeated: OpenTofu
   # remembers what it created. After three attempts the error is real and is left to be read.
-  local attempt
+  local attempt plan="$state_dir/next.tfplan" ok
+  rm -f "$plan"
+  if [ -z "$approve" ]; then
+    confirm || return 0
+  fi
   for attempt in 1 2 3; do
-    if tofu -chdir="$here" apply -parallelism=1 $approve -var "config_file=$config"; then
-      return 0
+    ok=1
+    if [ -f "$plan" ]; then
+      # Exactly the plan that was shown and approved. The file holds secrets: it lives in the
+      # root-only state folder and is removed as soon as it has been used.
+      tofu -chdir="$here" apply -parallelism=1 "$plan" || ok=0
+      rm -f "$plan"
+    else
+      tofu -chdir="$here" apply -parallelism=1 -auto-approve -var "config_file=$config" || ok=0
     fi
+    [ "$ok" = 1 ] && return 0
     [ "$attempt" = 3 ] && return 1
     echo "== The apply stopped (attempt $attempt of 3). Waiting for GitLab to answer, then continuing."
     wait_for_gitlab || return 1

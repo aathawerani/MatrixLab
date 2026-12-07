@@ -439,6 +439,29 @@ class OpenTofuTeamRoles(unittest.TestCase):
         self.assertNotIn('access_level = "developer"', main)
 
 
+
+class RunScript(unittest.TestCase):
+    def setUp(self):
+        self.script = (Path(__file__).resolve().parent.parent / "gitlab/opentofu/run.sh").read_text()
+
+    def test_the_question_is_asked_on_the_terminal_and_a_refusal_is_not_retried(self):
+        # Piping the output into tail or grep must not hide the question, and answering
+        # anything but "yes" must end the run instead of starting the retry-and-adopt path.
+        self.assertIn(">/dev/tty", self.script)
+        self.assertIn("Not applied. Nothing was changed.", self.script)
+        self.assertNotIn("apply -parallelism=1 $approve", self.script)
+
+    def test_what_is_applied_is_the_plan_that_was_shown(self):
+        self.assertIn('-out="$plan"', self.script)
+        self.assertIn('apply -parallelism=1 "$plan"', self.script)
+        self.assertGreaterEqual(self.script.count('rm -f "$plan"'), 3)   # the plan file holds secrets
+
+    def test_adopt_never_imports_what_is_already_managed(self):
+        # With pipefail, `printf ... | grep -q` reports "not found" when grep leaves early.
+        self.assertIn('grep -qxF -- "$address" <<<"$known"', self.script)
+        self.assertNotRegex(self.script, r"\|\s*grep -q")
+
+
 if __name__ == "__main__":
     unittest.main()
 
