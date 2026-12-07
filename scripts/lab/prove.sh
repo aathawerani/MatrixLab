@@ -9,6 +9,7 @@
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line,
 #                 and that release arriving in Nextcloud and being announced in the chat
 #                 nextcloud/simulate.py: who can see and change which documents
+#                 mattermost/simulate.py: who can see and write in which channel
 #   5. check      every tool again, after the simulation
 #
 # Run on the lab VM, from the repository:   bash scripts/lab/prove.sh
@@ -59,6 +60,7 @@ stage "4/5 Simulation"
 simulation=0
 sudo python3 gitlab/simulate.py --config "$config" || simulation=$?
 sudo python3 nextcloud/simulate.py --config "$config" || simulation=$?
+sudo python3 mattermost/simulate.py --config "$config" || simulation=$?
 
 stage "5/5 Still consistent after the simulation"
 sudo bash gitlab/opentofu/run.sh plan "$config" | grep -E 'will be|must be|Plan:|No changes|Error' || true

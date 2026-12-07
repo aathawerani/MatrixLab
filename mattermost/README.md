@@ -81,9 +81,30 @@ to the GitLab machine at the same path, root only, without displaying it.
 GitLab refuses to send notifications to private addresses. Where the chat is reached by one
 (a lab), name it in `instance.allow_local_requests_to`.
 
+## Proving it (lab only)
+
+```bash
+sudo python3 mattermost/simulate.py --config gitlab/platform.example.yml
+```
+
+Acts as a developer, a developer on an isolated customer's team and a lead, through
+Mattermost's own API, and checks 15 things: each finds exactly their channels and can write
+there; the isolated customer's channel cannot be found, searched, read, joined or written to
+by an outsider, even with its internal id; a stranger cannot register; a member cannot read
+the posting addresses; and one channel's posting address cannot write into another channel.
+
+One scenario records a limit instead of a rule. In this edition any member of a private
+channel can add a colleague to it, and the server cannot be told otherwise. The simulation
+does exactly that and then checks that the structure tool's preview reports the outsider. So
+run `mattermost/configure.py plan` regularly on a real server: a warning there is how an
+unwanted member of a customer channel is noticed.
+
+It acts as people through personal access tokens it creates and removes; passwords are not
+touched. Its messages carry `sim-<run>` and are deleted at the end.
+
 ## Status
 
-Proven on the lab: installation (`configuration/roles/mattermost`, Team Edition) and the
-structure tool (team, channels, members, webhooks; a second run changes nothing). The GitLab
-side is tested against stand-ins; `gitlab/simulate.py` checks the two announcements (R17, R18)
-on a real run. A simulation of who can see which channel follows.
+Proven on the lab: installation (Team Edition), the structure tool (a second run changes
+nothing), GitLab's notifications and the two release announcements (`gitlab/simulate.py`,
+R17 and R18). `mattermost/simulate.py` is tested against a stand-in; `scripts/lab/prove.sh`
+runs all of it from clean Ubuntu.

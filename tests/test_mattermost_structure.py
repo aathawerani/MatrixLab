@@ -338,5 +338,139 @@ class Starter(unittest.TestCase):
         self.assertEqual({server.channels[h["channel_id"]]["name"] for h in server.hooks.values()}, {"releases"})
 
 
+
+sim_spec = importlib.util.spec_from_file_location("matrix_mattermost_simulate", REPO / "mattermost" / "simulate.py")
+SIM = importlib.util.module_from_spec(sim_spec)
+sim_spec.loader.exec_module(SIM)
+
+
+class FakeChat:
+    """Mattermost as people meet it: channels with members, private ones invisible to outsiders.
+
+    `flaw` switches on one thing a real server must never do, to show the simulation notices."""
+
+    def __init__(self, cfg, flaw=None):
+        tool = M.Structure(cfg, None, None, False, out=lambda line: None)
+        self.wanted, self.flaw = tool.channels(), flaw
+        self.members = {name: set(tool.channel_members(spec)) for name, spec in self.wanted.items()}
+        self.messages, self.posts, self.added, self.signed_in, self.closed = [], [], [], [], False
+
+    def private(self, name):
+        return self.wanted[name]["private"]
+
+    def user_id(self, username):
+        return "id-" + username
+
+    def channel_id(self, name):
+        return "ch-" + name
+
+    def sign_in(self, username):
+        self.signed_in.append(username)
+        return FakeView(self, username)
+
+    def holds(self, channel, text):
+        return any(c == channel and text in m for c, m in self.messages)
+
+    def hook_post(self, channel, payload):
+        target = payload.get("channel", channel)
+        if target != channel and self.flaw != "unlocked-hook":
+            return 403
+        self.messages.append((target, payload["text"]))
+        return 200
+
+    def register(self, name):
+        return 201 if self.flaw == "open-server" else 400
+
+    def reported(self):
+        if self.flaw == "silent-tool":
+            return []
+        return [f"private channel {name}: {user} is a member in Mattermost but not in the file"
+                for name, spec in self.wanted.items() if spec["private"]
+                for user in sorted(self.members[name] - set(M.Structure(CFG_FOR_SIM, None, None, False,
+                                                                        out=lambda line: None).channel_members(spec)))]
+
+
+class FakeView:
+    def __init__(self, chat, user):
+        self.chat, self.user = chat, user
+
+    def inside(self, name):
+        return self.user in self.chat.members[name]
+
+    def name(self, channel_id):
+        return channel_id[3:]
+
+    def channels(self):
+        return {n for n in self.chat.wanted if self.inside(n)} | {"town-square"}
+
+    def find(self, name):
+        return 200 if self.inside(name) or not self.chat.private(name) or self.chat.flaw == "visible-private" else 404
+
+    def search(self, term):
+        return {n for n in self.chat.wanted if term in n and (self.inside(n) or not self.chat.private(n))}
+
+    def read(self, channel_id):
+        name = self.name(channel_id)
+        return 200 if self.inside(name) or not self.chat.private(name) or self.chat.flaw == "visible-private" else 403
+
+    def join(self, channel_id):
+        return 403 if self.chat.private(self.name(channel_id)) else 201
+
+    def add(self, channel_id, user_id):
+        name = self.name(channel_id)
+        if not self.inside(name) or self.chat.flaw == "members-cannot-add":
+            return 403
+        self.chat.members[name].add(user_id[3:])
+        return 201
+
+    def post(self, channel_id, text):
+        name = self.name(channel_id)
+        if not self.inside(name):
+            return 403, None
+        self.chat.messages.append((name, text))
+        return 201, f"post{len(self.chat.messages)}"
+
+    def addresses(self):
+        return 200 if self.chat.flaw == "addresses-readable" else 403
+
+
+CFG_FOR_SIM = cfg_from()
+
+
+class ChatSimulation(unittest.TestCase):
+    def play(self, flaw=None):
+        chat, lines = FakeChat(CFG_FOR_SIM, flaw), []
+        sim = SIM.Simulation(CFG_FOR_SIM, chat, out=lines.append, run_id="1")
+        return sim, sim.run(), chat, "\n".join(lines)
+
+    def test_every_scenario_passes_against_a_server_that_behaves(self):
+        sim, code, chat, text = self.play()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([r[0] for r in sim.results], [f"C{n}" for n in range(1, 16)])
+        self.assertEqual((sim.outsider, sim.insider, sim.secret, sim.team_only, sim.lead),
+                         ("dana", "devi", "cust-bank-b", "platform", "lee"))
+        self.assertIn("15 of 15 scenarios went as the structure says.", text)
+        # Nothing reached the isolated customer's channel except its own member's message.
+        self.assertEqual([m for c, m in chat.messages if c == "cust-bank-b"], ["sim-1 hello from devi"])
+        self.assertEqual(len(chat.posts), 3)                       # every message it wrote is queued for deletion
+        self.assertEqual(chat.added, [("ch-cust-bank-b", "id-dana")])   # and the member it added, for removal
+
+    def test_each_flaw_of_a_server_is_noticed(self):
+        for flaw, scenario in (("visible-private", "C5"), ("open-server", "C12"), ("addresses-readable", "C13"),
+                               ("unlocked-hook", "C14"), ("silent-tool", "C15")):
+            sim, code, _, text = self.play(flaw)
+            self.assertEqual(code, 1, flaw)
+            failed = [r[0] for r in sim.results if not r[4]]
+            self.assertIn(scenario, failed, (flaw, text))
+
+    def test_an_edition_that_refuses_the_invitation_also_passes(self):
+        sim, code, chat, text = self.play("members-cannot-add")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(chat.added, [])
+
+    def test_it_refuses_a_file_that_is_not_a_lab(self):
+        self.assertEqual(SIM.main(["--config", str(STARTER)]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
