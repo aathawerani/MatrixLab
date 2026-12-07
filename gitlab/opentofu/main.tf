@@ -194,6 +194,9 @@ resource "gitlab_application_settings" "this" {
   can_create_group                  = try(local.instance.users_can_create_groups, null)
   require_two_factor_authentication = try(local.instance.require_two_factor, null)
   two_factor_grace_period           = try(local.instance.require_two_factor, false) ? try(local.instance.two_factor_grace_hours, 48) : null
+  # GitLab refuses to send notifications to addresses on its own network unless they are named
+  # here. Needed only where the chat is reached by a private address (a lab).
+  outbound_local_requests_whitelist = try(local.instance.allow_local_requests_to, null)
 }
 
 # ------------------------------------------------------------------ users
@@ -420,6 +423,7 @@ resource "gitlab_repository_file" "ci_policy" {
     script     = indent(6, trimspace(file("${local.policy_dir}/policy_check.py")))
 
     publish_script  = indent(6, trimspace(file("${local.policy_dir}/publish_documents.py")))
+    announce_script = indent(6, trimspace(file("${local.policy_dir}/announce_release.py")))
     products_group  = local.g.products
     customers_group = local.g.customers
   }))
@@ -500,6 +504,70 @@ resource "gitlab_group_variable" "publish" {
   description = "Documents account for release pipelines. Managed by MatrixLab."
   protected   = true
   masked      = each.value.secret
+  raw         = true
+}
+
+# ------------------------------------------------------------------ chat
+
+# mattermost/configure.py makes one incoming webhook per channel and keeps their addresses in a
+# root-only file (chat.webhook_file). An address lets whoever has it post to that channel, so
+# it is handled as a secret: marked sensitive wherever it is used, never part of a for_each map.
+#
+#   product  -> merge requests and failed pipelines in <product>-dev, releases in the releases channel
+#   customer -> all of it in that customer's private channel
+locals {
+  chat        = try(local.cfg.chat, null)
+  chat_file   = local.chat == null ? "/nonexistent/matrix-chat-webhooks" : try(local.chat.webhook_file, "/etc/matrix-platform/mattermost-webhooks.json")
+  chat_hooks  = try(jsondecode(file(local.chat_file)), {})
+  chat_names  = keys(local.chat_hooks)
+  chat_suffix = try(local.chat.product_channels.suffix, "-dev")
+  chat_prefix = try(local.chat.customer_channels.prefix, "cust-")
+  chat_projects = {
+    for path, p in local.code_projects : path => {
+      kind    = p.kind
+      key     = p.key
+      events  = p.kind == "product" ? "${p.key}${local.chat_suffix}" : "${local.chat_prefix}${try(local.forks[p.key].customer, "")}"
+      release = p.kind == "product" ? try(local.chat.release_channel, "releases") : "${local.chat_prefix}${try(local.forks[p.key].customer, "")}"
+    }
+  }
+  chat_events   = { for path, p in local.chat_projects : path => p if contains(local.chat_names, p.events) }
+  chat_releases = { for path, p in local.chat_projects : path => p if contains(local.chat_names, p.release) }
+}
+
+resource "gitlab_project_integration_mattermost" "chat" {
+  for_each = local.chat_events
+
+  project  = each.value.kind == "product" ? gitlab_project.product[each.value.key].id : gitlab_project.fork[each.value.key].id
+  webhook  = sensitive(local.chat_hooks[each.value.events])
+  username = "GitLab"
+
+  merge_requests_events        = true
+  pipeline_events              = true
+  notify_only_broken_pipelines = true
+  branches_to_be_notified      = "default_and_protected"
+
+  push_events                = false
+  tag_push_events            = false
+  issues_events              = false
+  confidential_issues_events = false
+  note_events                = false
+  confidential_note_events   = false
+  wiki_page_events           = false
+
+  # The address is checked when it is saved: the allow-list must be in place first.
+  depends_on = [gitlab_application_settings.this]
+}
+
+# Where the announce-release job posts. Protected: only pipelines of protected tags get it.
+resource "gitlab_project_variable" "chat" {
+  for_each = local.chat_releases
+
+  project     = each.value.kind == "product" ? gitlab_project.product[each.value.key].id : gitlab_project.fork[each.value.key].id
+  key         = "MATRIX_CHAT_URL"
+  value       = sensitive(local.chat_hooks[each.value.release])
+  description = "Chat channel for release announcements. Managed by MatrixLab."
+  masked      = true
+  protected   = true
   raw         = true
 }
 

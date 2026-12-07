@@ -25,6 +25,9 @@ instance:
   # without enrolling a device.
   require_two_factor: false
   two_factor_grace_hours: 48
+  # GitLab refuses to send notifications to private addresses unless they are named here.
+  # The lab's chat is reached by one; a chat with a public name needs nothing.
+  allow_local_requests_to: ["10.250.10.11"]
 
 # Top-level group names. GitLab reserves some names (admin, api, groups, projects,
 # users, help, ...); the tools refuse those before anything is created.

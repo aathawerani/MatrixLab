@@ -44,10 +44,11 @@ SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-
 
 class Simulation:
     def __init__(self, admin, cfg: dict, user_api, out=print, run_id: str | None = None,
-                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None, documents=None):
+                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None, documents=None, chat=None):
         self.admin, self.cfg, self.user_api, self.out, self.sleep = admin, cfg, user_api, out, sleep
         self.releases = releases
         self.documents = documents  # documents(path) -> bool: is this file in the documents system?
+        self.chat = chat  # chat(channel, text) -> bool: is there a message with this text in this channel?
         self.run_id = run_id or time.strftime("%m%d%H%M")
         self.timeout = pipeline_timeout
         self.results: list[tuple[str, str, str, str, bool]] = []
@@ -446,7 +447,11 @@ class Simulation:
         self.record("R14", f"opening {fork_path} shows what {customer} runs", "shown",
                     "shown" if not missing else "MISSING: " + ", ".join(missing), not missing)
 
-        # -- and the release pipeline has published to the documents system
+        self.release_published(product_pid, fork, line, number, customer, expected)
+        self.release_announced(product_pid, fork, number, customer, expected)
+
+    def release_published(self, product_pid: int, fork: dict, line: str, number: str, customer: str, expected: str) -> None:
+        """The release pipeline has published to the documents system."""
         if self.documents is None:
             self.out("        (publishing to the documents system is not configured; skipped)")
             return
@@ -467,6 +472,29 @@ class Simulation:
         published("R16", fork["id"], f"v{expected}",
                   f"the pipeline records the delivery of {expected} in {folder}/{delivery}",
                   [f"{delivery}/Delivery.md"])
+
+    def release_announced(self, product_pid: int, fork: dict, number: str, customer: str, expected: str) -> None:
+        """The release pipeline has told the chat: everybody about the version, the customer's people about the delivery."""
+        if self.chat is None:
+            self.out("        (announcing releases in the chat is not configured; skipped)")
+            return
+        chat = self.cfg.get("chat") or {}
+        prefix = (chat.get("customer_channels") or {}).get("prefix", "cust-")
+
+        def announced(sid: str, pid: int, tag: str, channel: str, text: str) -> None:
+            job = self.tag_job(pid, tag, "announce-release")
+            try:
+                seen = job == "success" and self.chat(channel, text)
+            except Exception as exc:  # the chat is another system: report, do not stop the story
+                self.out(f"        {str(exc)[-200:]}")
+                seen = False
+            observed = "announced" if seen else f"announce-release {job}" + ("; no such message" if job == "success" else "")
+            self.record(sid, f"the pipeline announces \"{text}\" in the channel {channel}", "announced", observed, seen)
+
+        announced("R17", product_pid, f"v{number}", chat.get("release_channel", "releases"),
+                  f"{self.product} {number} is published")
+        announced("R18", fork["id"], f"v{expected}", prefix + customer,
+                  f"{self.product} {expected} was delivered to {customer}")
 
     # ------------------------------------------------------------ run
 
@@ -586,6 +614,40 @@ def documents_view(cfg: dict):
     return exists
 
 
+def chat_view(cfg: dict):
+    """A way to ask whether a channel holds a message, or None if the chat is not set up.
+
+    Signs in to Mattermost as the tools' administrator account (mattermost/configure.py made it).
+    """
+    chat = cfg.get("chat") or {}
+    if not chat:
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "matrix_mattermost_configure", Path(__file__).resolve().parent.parent / "mattermost" / "configure.py")
+    mattermost = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mattermost)
+    structure = mattermost.Structure(cfg, mattermost.Api(chat.get("url", "http://localhost:8065")), None,
+                                     apply=False, out=lambda line: None)
+    if not Path(structure.webhook_file).exists():
+        return None
+    state: dict = {}
+
+    def holds(channel: str, text: str) -> bool:
+        if "team" not in state:
+            structure.sign_in()
+            if not structure.signed_in:
+                raise ConfigError("cannot sign in to Mattermost: run mattermost/configure.py apply first")
+            state["team"] = structure.api.get(f"/teams/name/{structure.team_name}")["id"]
+        found = structure.api.get(f"/teams/{state['team']}/channels/name/{channel}", missing_ok=True)
+        if not found:
+            return False
+        posts = structure.api.get(f"/channels/{found['id']}/posts?per_page=200")
+        return any(text in (post.get("message") or "") for post in (posts.get("posts") or {}).values())
+
+    return holds
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path)
@@ -607,7 +669,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         tool = release_tool.Releases(admin, cfg, release_tool.git_mirror(url, token, ca_file),
                                      out=lambda line: print("      " + line))
-        return Simulation(admin, cfg, users, releases=tool, documents=documents_view(cfg)).run(args.only)
+        return Simulation(admin, cfg, users, releases=tool, documents=documents_view(cfg),
+                          chat=chat_view(cfg)).run(args.only)
     except (ConfigError, ApiError) as exc:
         print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
         return 1

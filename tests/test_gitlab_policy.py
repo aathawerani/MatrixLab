@@ -230,7 +230,9 @@ class GeneratedPipeline(unittest.TestCase):
         source = (GITLAB / "policy" / "policy_check.py").read_text().strip()
         template = (GITLAB / "policy" / "pipeline.gitlab-ci.yml.tftpl").read_text()
         publish = (GITLAB / "policy" / "publish_documents.py").read_text().strip()
-        values = {"image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
+        announce = (GITLAB / "policy" / "announce_release.py").read_text().strip()
+        values = {"announce_script": announce.replace("\n", "\n" + " " * 6),
+                  "image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
                   "script": source.replace("\n", "\n" + " " * 6),
                   "publish_script": publish.replace("\n", "\n" + " " * 6),
                   "products_group": "products", "customers_group": "customers"}
@@ -264,6 +266,26 @@ class GeneratedPipeline(unittest.TestCase):
         compile(body, "publish_documents.py", "exec")
         self.assertNotIn("import yaml", source)  # the job installs nothing
         self.assertIn("publish-documents", C.RESERVED_PIPELINE_KEYS)
+
+    def test_the_announce_job_follows_publishing_and_never_fails_a_release(self):
+        _, pipeline = self.render()
+        job = pipeline["announce-release"]
+        self.assertEqual(job["stage"], ".post")
+        self.assertEqual(job["rules"], [{"if": "$CI_COMMIT_TAG =~ /^v[0-9]+\\.[0-9]+\\.[0-9]+/ && $MATRIX_CHAT_URL"}])
+        self.assertEqual(job["needs"], [{"job": "publish-documents", "optional": True}])
+        self.assertIs(job["allow_failure"], True)
+        body = job["script"][0].split("<<'MATRIX_ANNOUNCE_EOF'\n", 1)[1].rsplit("\nMATRIX_ANNOUNCE_EOF", 1)[0]
+        source = (GITLAB / "policy" / "announce_release.py").read_text().strip()
+        self.assertEqual([line.rstrip() for line in body.split("\n")], source.split("\n"))
+        compile(body, "announce_release.py", "exec")
+        self.assertIn("announce-release", C.RESERVED_PIPELINE_KEYS)
+
+    def test_chat_addresses_are_never_printed_by_a_preview(self):
+        source = (REPO / "gitlab/opentofu/main.tf").read_text()
+        self.assertIn("sensitive(local.chat_hooks[each.value.release])", source)
+        self.assertIn("sensitive(local.chat_hooks[each.value.events])", source)
+        # Only channel names are in the for_each maps, never an address.
+        self.assertNotRegex(source, r"chat_(events|releases)\s*=.*chat_hooks\[")
 
     def test_policy_jobs_are_fixed_and_the_product_pipeline_is_included(self):
         _, pipeline = self.render()
@@ -508,6 +530,7 @@ class SimulationScenarios(unittest.TestCase):
 
 R = load("matrix_release", GITLAB / "release.py")
 PUB = load("matrix_publish_documents", GITLAB / "policy" / "publish_documents.py")
+ANN = load("matrix_announce_release", GITLAB / "policy" / "announce_release.py")
 
 
 class RepoLab:
@@ -529,6 +552,7 @@ class RepoLab:
                       for i, path in enumerate(self.PATHS)}
         self.mrs, self.closed, self.mirrored = {}, [], []
         self.tag_pipelines, self.documents = [], set()
+        self.chat = []  # (channel, message)
 
     def tag_published(self, project_path, tag):
         """A tag starts a pipeline; its publish job follows the real publishing rules."""
@@ -539,6 +563,10 @@ class RepoLab:
             kind, path, _ = where
             names = ["Published.md", "Support/services.md", "CHANGELOG.md"] if kind == "product" else ["Delivery.md"]
             self.documents.update(f"{path}/{name}" for name in names)
+        text = ANN.message({"CI_COMMIT_TAG": tag, "CI_PROJECT_PATH": project_path})
+        if text:
+            channel = "releases" if project_path.startswith("products/") else "cust-" + project_path.split("/")[1]
+            self.chat.append((channel, text))
 
     def rules(self, pid):
         if self.repos[pid]["path"].startswith("products/"):
@@ -694,7 +722,8 @@ class RepoLab:
                     return {}
                 found = re.match(r"^/pipelines/(\d+)/jobs$", rest)
                 if found and int(found.group(1)) >= 5000:
-                    return [{"name": "build", "status": "success"}, {"name": "publish-documents", "status": "success"}]
+                    return [{"name": "build", "status": "success"}, {"name": "publish-documents", "status": "success"},
+                            {"name": "announce-release", "status": "success"}]
                 if found:
                     iid = int(found.group(1))
                     return [{"id": iid * 10 + n, "name": name, "status": lab.job_status((pid, iid), name)}
@@ -713,7 +742,8 @@ class ReleaseStory(unittest.TestCase):
         lines = []
         tool = R.Releases(lab.api("root"), cfg, lab.mirror, out=lines.append)
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id=run_id,
-                           sleep=lambda s: None, releases=tool, documents=lambda path: path in lab.documents)
+                           sleep=lambda s: None, releases=tool, documents=lambda path: path in lab.documents,
+                           chat=lambda channel, text: any(c == channel and text in m for c, m in lab.chat))
         return sim, sim.run("release"), "\n".join(lines)
 
     def test_release_fix_patch_and_inventory(self):
@@ -723,7 +753,10 @@ class ReleaseStory(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual([r[0] for r in sim.results],
                          ["A0", "R1", "R2", "R3", "R4", "R5", "R6a", "R6b", "R7", "R8", "R9a", "R9b", "R10", "R11",
-                          "R12", "R13", "R14", "R15", "R16"])
+                          "R12", "R13", "R14", "R15", "R16", "R17", "R18"])
+        self.assertIn(("releases", "#### payments 2.3.1 is published"), lab.chat)
+        self.assertIn(("cust-bank-a", "#### payments 2.3.1+bank-a.1 was delivered to bank-a"), lab.chat)
+        self.assertFalse([c for c, _ in lab.chat if c == "cust-bank-b"])  # the other customer hears nothing
         self.assertIn("Products/payments/v2.3/2.3.0/Published.md", lab.documents)      # every version keeps its folder
         self.assertIn("Products/payments/v2.3/2.3.1/Support/services.md", lab.documents)
         self.assertIn("Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1/Delivery.md", lab.documents)
@@ -1018,6 +1051,70 @@ class PublishDocuments(unittest.TestCase):
         self.assertTrue(seen[0][2].startswith("Basic "))
 
 
+class Announce(unittest.TestCase):
+    ENV = {"CI_PROJECT_URL": "https://gitlab.example.internal/products/payments", "GITLAB_USER_NAME": "Rita Release",
+           "MATRIX_DOCS_URL": "https://cloud.example.com/", "MATRIX_DOCS_FOLDER": "Engineering",
+           "MATRIX_CHAT_URL": "https://chat.example.com/hooks/s3cr3t"}
+
+    def play(self, env, status=200):
+        lines, sent = [], []
+        code = ANN.main(env, out=lines.append, send=lambda url, text: sent.append((url, text)) or status)
+        return code, sent, "\n".join(lines)
+
+    def test_a_product_version_is_announced_with_links_to_the_tag_and_the_support_pack(self):
+        code, sent, text = self.play({**self.ENV, "CI_PROJECT_PATH": "products/payments", "CI_COMMIT_TAG": "v2.3.1"})
+        self.assertEqual(code, 0, text)
+        (url, message), = sent
+        self.assertEqual(url, self.ENV["MATRIX_CHAT_URL"])
+        self.assertEqual(message.splitlines(), [
+            "#### payments 2.3.1 is published",
+            "[Tag in GitLab](https://gitlab.example.internal/products/payments/-/tags/v2.3.1) | [Support pack and change log]"
+            "(https://cloud.example.com/apps/files/?dir=/Engineering/Products/payments/v2.3/2.3.1)",
+            "Published by Rita Release."])
+
+    def test_a_customer_build_is_announced_as_a_delivery(self):
+        env = {**self.ENV, "CI_PROJECT_PATH": "customers/bank-a/payments", "CI_COMMIT_TAG": "v2.3.1+bank-a.1",
+               "CI_PROJECT_URL": "https://gitlab.example.internal/customers/bank-a/payments"}
+        code, sent, _ = self.play(env)
+        message = sent[0][1]
+        self.assertIn("#### payments 2.3.1+bank-a.1 was delivered to bank-a", message)
+        self.assertIn("/-/tags/v2.3.1%2Bbank-a.1)", message)
+        self.assertIn("dir=/Engineering/Customers/bank-a/Deliverables/payments-2.3.1%2Bbank-a.1)", message)
+
+    def test_it_agrees_with_the_publish_job_about_what_a_tag_is(self):
+        for path, tag in (("products/payments", "v2.3.1"), ("customers/bank-a/payments", "v2.3.1+bank-a.1"),
+                          ("customers/bank-a/payments", "v2.3.1"), ("customers/bank-a/payments", "v2.3.1+bank-b.1"),
+                          ("products/payments", "v2.3.1+bank-a.1"), ("dev/pocs", "v1.0.0"), ("products/payments", "v2.3")):
+            published = PUB.destination(path, tag)
+            announced = ANN.message({"CI_PROJECT_PATH": path, "CI_COMMIT_TAG": tag, "MATRIX_DOCS_URL": "https://d"})
+            self.assertEqual(published is None, announced is None, (path, tag))
+            if published:
+                self.assertIn(urllib.parse.quote("/Engineering/" + published[1]), announced)
+
+    def test_nothing_to_announce_is_not_a_failure_and_the_address_is_never_shown(self):
+        code, sent, text = self.play({**self.ENV, "CI_PROJECT_PATH": "customers/bank-a/payments", "CI_COMMIT_TAG": "v2.3.1"})
+        self.assertEqual((code, sent), (0, []))
+        for status, words in ((403, "answered HTTP 403"), (0, "did not answer")):
+            code, _, text = self.play({**self.ENV, "CI_PROJECT_PATH": "products/payments", "CI_COMMIT_TAG": "v2.3.1"}, status)
+            self.assertEqual(code, 1)
+            self.assertIn(words, text)
+            self.assertNotIn("s3cr3t", text)
+        code, sent, text = self.play({"CI_PROJECT_PATH": "products/payments", "CI_COMMIT_TAG": "v2.3.1"})
+        self.assertEqual((code, sent), (1, []))
+        self.assertIn("MATRIX_CHAT_URL is not available", text)
+
+    def test_posting_reports_the_status_and_survives_a_chat_that_is_down(self):
+        class Answer:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        seen = []
+        self.assertEqual(ANN.post("https://chat/hooks/x", "hello", opener=lambda req, timeout: seen.append(req) or Answer()), 200)
+        self.assertEqual(json.loads(seen[0].data), {"text": "hello", "username": "GitLab"})
+        def down(req, timeout): raise OSError("refused")
+        self.assertEqual(ANN.post("https://chat/hooks/x", "hello", opener=down), 0)
+
+
 class Manual(unittest.TestCase):
     """The GitLab manual describes the checks by the names the pipeline prints."""
 
@@ -1043,7 +1140,7 @@ class Manual(unittest.TestCase):
         for rule in RULES:
             for path in rule["paths"]:
                 self.assertTrue(path.split("/**")[0].rstrip("/") in self.text, path)
-        for word in ("merge-request-checks", "approval-gate", "publish-documents", "release.py sync",
+        for word in ("merge-request-checks", "approval-gate", "publish-documents", "announce-release", "release.py sync",
                      "Guardrail-change", "Customer-change", "Patch", "v2.3.1+bank-a.1", "WP-123", "OP#123"):
             self.assertIn(word, self.text, word)
         for signal in C.SIGNALS:

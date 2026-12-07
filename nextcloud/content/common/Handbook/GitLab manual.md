@@ -371,8 +371,9 @@ glab release create v2.3.0 --ref release/2.3 --name "payments 2.3.0" --notes "Fi
 
 ### 9.3 What happens by itself
 
-Creating the tag starts a pipeline. Its last job, **publish-documents**, copies the support
-pack (`docs/support/`) and the change log to the documents system:
+Creating the tag starts a pipeline. Near its end, **publish-documents** copies the support
+pack (`docs/support/`) and the change log to the documents system, and **announce-release**
+then tells the `releases` channel in the chat, with links to the tag and to those documents:
 
 ```
 Engineering/Products/payments/v2.3/2.3.0/
@@ -432,7 +433,8 @@ plus the product fix merged in; do that merge on your computer and resolve it th
 
 ### 10.2 What happens by itself
 
-The tag starts a pipeline whose **publish-documents** job writes the delivery record:
+The tag starts a pipeline whose **publish-documents** job writes the delivery record, and
+whose **announce-release** job tells that customer's private channel in the chat:
 
 ```
 Engineering/Customers/bank-a/Deliverables/payments-2.3.1+bank-a.1/Delivery.md
@@ -476,6 +478,7 @@ customers need it, it is a product feature: raise it there.
 | You cannot see a customer's repository | That customer is restricted to its own team | Ask a lead whether you should be on that team |
 | A policy job fails with a message about a token or about reaching GitLab | A platform problem, not yours | Tell an administrator |
 | `publish-documents` is red on a release | The documents system was not reachable, or its account is not set up | Tell an administrator; run the job again afterwards. Nothing is lost. |
+| `announce-release` shows a warning on a release | The chat was not reachable | Nothing to repair: the release is complete. Tell the channel yourself, and tell an administrator if it happens again. |
 
 When a rule seems wrong for your case, say so to a lead. The rules live in files
 (`.gitlab/protected-paths.yml`, the platform file) and are changed by merge request like

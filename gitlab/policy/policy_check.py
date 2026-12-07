@@ -27,7 +27,8 @@ import yaml
 RULES_FILE = ".gitlab/protected-paths.yml"
 PIPELINE_FILE = ".gitlab-ci.yml"
 # Names the product pipeline must not define: they belong to the central policy pipeline.
-RESERVED_PIPELINE_KEYS = {"merge-request-checks", "approval-gate", "publish-documents", ".matrix-policy", "workflow"}
+RESERVED_PIPELINE_KEYS = {"merge-request-checks", "approval-gate", "publish-documents", "announce-release",
+                          ".matrix-policy", "workflow"}
 
 # Branches that are not work on one work package (section 4.4 of the operating policy).
 EXEMPT_SOURCE = re.compile(r"^(main|release/.+|customer/.+|upgrade/.+)$")

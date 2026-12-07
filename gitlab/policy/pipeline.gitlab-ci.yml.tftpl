@@ -82,3 +82,29 @@ publish-documents:
       ${publish_script}
       MATRIX_PUBLISH_EOF
     - python3 /tmp/matrix_publish_documents.py
+
+# Tells the chat that the release went out, once the documents are published: a product
+# version in the releases channel, a customer build in that customer's private channel. The
+# address it posts to is a protected variable too. A chat that is down does not fail a release.
+announce-release:
+  stage: .post
+  image: ${image}
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+/ && $MATRIX_CHAT_URL
+  allow_failure: true
+  needs:
+    - job: publish-documents
+      optional: true
+  cache: {}
+  before_script: []
+  after_script: []
+  variables:
+    GIT_STRATEGY: none
+    MATRIX_PRODUCTS_GROUP: ${products_group}
+    MATRIX_CUSTOMERS_GROUP: ${customers_group}
+  script:
+    - |
+      cat > /tmp/matrix_announce_release.py <<'MATRIX_ANNOUNCE_EOF'
+      ${announce_script}
+      MATRIX_ANNOUNCE_EOF
+    - python3 /tmp/matrix_announce_release.py

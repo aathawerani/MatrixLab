@@ -59,8 +59,31 @@ force two-factor authentication on (people can still switch it on for themselves
 make a channel read-only for some members. "Only leads post in announcements" is therefore an
 agreement, not a rule the server enforces.
 
+## What GitLab posts
+
+`gitlab/opentofu` reads the webhook file and connects every product and customer repository:
+
+| In GitLab | Posted to | How |
+|---|---|---|
+| Merge request opened, merged or closed; a failed pipeline on the main or a protected branch, in a product | `<product>-dev` | GitLab's Mattermost notifications |
+| The same, in a customer's repository | `cust-<customer>` | GitLab's Mattermost notifications |
+| A product version is tagged (`v2.3.1`) | `releases`, with links to the tag and the support pack in Nextcloud | the `announce-release` job of the central pipeline |
+| A customer build is tagged (`v2.3.1+bank-a.1`) | `cust-<customer>`, with links to the tag and the delivery record | the `announce-release` job |
+
+It is one-way. GitLab posts to Mattermost; Mattermost has no access to GitLab or to code. The
+announcement runs after `publish-documents`, so its link to the documents already works, and a
+chat that is down never fails a release (the job shows a warning).
+
+Order matters on a new installation: `mattermost/configure.py apply` first (it writes the
+webhook file), then `gitlab/opentofu`. Where the two run on different machines, carry the file
+to the GitLab machine at the same path, root only, without displaying it.
+
+GitLab refuses to send notifications to private addresses. Where the chat is reached by one
+(a lab), name it in `instance.allow_local_requests_to`.
+
 ## Status
 
-Proven on the lab: installation (`configuration/roles/mattermost`, Team Edition). The structure
-tool is tested against a stand-in for Mattermost (`tests/test_mattermost_structure.py`); its
-first run against a real server is the next step. Posting from GitLab and the simulation follow.
+Proven on the lab: installation (`configuration/roles/mattermost`, Team Edition) and the
+structure tool (team, channels, members, webhooks; a second run changes nothing). The GitLab
+side is tested against stand-ins; `gitlab/simulate.py` checks the two announcements (R17, R18)
+on a real run. A simulation of who can see which channel follows.

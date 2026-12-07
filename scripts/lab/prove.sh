@@ -7,7 +7,7 @@
 #                 gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line,
-#                 and that release arriving in Nextcloud
+#                 and that release arriving in Nextcloud and being announced in the chat
 #                 nextcloud/simulate.py: who can see and change which documents
 #   5. check      every tool again, after the simulation
 #
@@ -46,8 +46,8 @@ stage "1/5 Build the machine"
 bash scripts/lab/build.sh
 
 stage "2/5 Apply the Nextcloud and Mattermost structures, then the GitLab structure and policy"
-# Nextcloud first: it creates the account release pipelines publish with, and GitLab is then
-# given that account's app password.
+# Nextcloud and Mattermost first: they create the account release pipelines publish with and
+# the addresses they announce to, and GitLab is then given both.
 sudo python3 nextcloud/configure.py apply --config "$config"
 sudo python3 mattermost/configure.py apply --config "$config"
 sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep --line-buffered -v 'known after apply'
