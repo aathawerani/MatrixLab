@@ -162,6 +162,33 @@ documents:
   # tool from Nextcloud's directory.
   # run: [docker, exec, -i, -e, NC_PASS, -e, OC_PASS, -u, www-data, nextcloud-app-1]
 
+# Chat (Mattermost). mattermost/configure.py reads this together with the teams, products and
+# customers above: one team everybody joins, the channels below, a channel per product and a
+# PRIVATE channel per customer for the people who can see that customer in GitLab.
+chat:
+  url: http://localhost:8065           # where Mattermost answers, from the machine it runs on
+  # publish_url: https://chat.example.com   # where a pipeline job reaches it
+  team: {name: engineering, display_name: Engineering}
+  teams: [developers, leads, architects, security, release-managers]
+  channels:
+    announcements: {purpose: "News for everybody. By convention only leads post here."}
+    releases:      {purpose: "Every published product version, with links to GitLab and the documents.", post: true}
+    support:       {purpose: "Questions about running the products at customers."}
+    platform:      {private: true, members: [leads], purpose: "Changes to the platform itself."}
+  product_channels:  {suffix: -dev}    # payments-dev, wallet-dev, ...
+  customer_channels: {prefix: cust-}   # cust-bank-a, ...: private
+  # Mattermost settings, as Section.Key: value. The tool already keeps the server closed to
+  # self-registration and switches incoming webhooks on.
+  settings: {}
+  # GitLab username: Mattermost username, where they differ.
+  usernames: {}
+  # How to run a command where Mattermost lives (for the first run only, which creates the
+  # tools' administrator account through local mode). The default suits the Docker deployment
+  # of this repository. Where local mode is not available, create a personal access token for
+  # an administrator and name its root-only file here instead:
+  # token_file: /etc/matrix-platform/mattermost-admin-token
+  # run: [docker, exec, -i, mattermost-app-1]
+
 # Optional. Accounts the tool creates if they are missing (random password; set a real
 # one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
 users: []

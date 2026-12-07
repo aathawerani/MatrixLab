@@ -10,7 +10,6 @@ matrix_mattermost_service: mattermost
 
 # Bundled Team Edition (app_settings.mattermost.database: bundled): the open-source build as a
 # Compose project with its own PostgreSQL. For single-machine labs.
-matrix_mattermost_team_image: mattermost/mattermost-team-edition
 matrix_mattermost_root: /srv/alitech/services/mattermost
 matrix_mattermost_compose_file: "{{ matrix_mattermost_root }}/compose.yaml"
 matrix_mattermost_bundled_db:

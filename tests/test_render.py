@@ -770,7 +770,8 @@ class HyperVLab(unittest.TestCase):
         compose = yaml.safe_load(render_role_template("mattermost/templates/compose.yaml.j2", context))
         self.assertEqual(set(compose["services"]), {"app", "db"})
         app = compose["services"]["app"]
-        self.assertEqual(app["image"], "mattermost/mattermost-team-edition:" + self.vm["matrix_versions"]["mattermost"])
+        self.assertRegex(app["image"], r"^mattermost/mattermost-team-edition:12\.0\.2@sha256:[0-9a-f]{64}$")
+        self.assertEqual(self.vm["matrix_components"]["mattermost"]["team_edition"]["version"], self.vm["matrix_versions"]["mattermost"])
         self.assertIn("@db:5432/mattermost", app["environment"]["MM_SQLSETTINGS_DATASOURCE"])
         self.assertEqual(app["environment"]["MM_SERVICESETTINGS_SITEURL"], "http://10.250.10.11:8065")
         self.assertEqual(app["ports"], ["127.0.0.1:8065:8065", "10.250.10.11:8065:8065"])

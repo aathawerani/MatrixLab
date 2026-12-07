@@ -26,7 +26,8 @@
 - name: Validate placement and settings
   ansible.builtin.assert:
     that:
-      - matrix_versions.mattermost is defined
+      - matrix_components.mattermost.team_edition.observed_digest is match('^sha256:[0-9a-f]{64}$')
+      - matrix_components.mattermost.team_edition.version == matrix_versions.mattermost
       - matrix_binds.mattermost.http.port == 8065
       - matrix_mattermost_settings.site_url is defined
       - matrix_mattermost_db_password is match('^[0-9a-f]{20,}$')

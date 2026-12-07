@@ -1,10 +1,11 @@
 {% set db = matrix_mattermost_bundled_db %}
 {% set password = matrix_mattermost_db_password %}
+{% set team = matrix_components.mattermost.team_edition %}
 # Managed by Ansible. Mattermost Team Edition with a PostgreSQL of its own (bundled database).
 name: mattermost
 services:
   app:
-    image: "{{ matrix_mattermost_team_image }}:{{ matrix_versions.mattermost }}"
+    image: "{{ team.image }}:{{ team.version }}@{{ team.observed_digest }}"
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     environment:
