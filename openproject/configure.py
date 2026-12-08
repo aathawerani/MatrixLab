@@ -47,6 +47,8 @@ from configure import ConfigError, load_config  # noqa: E402
 DEFAULT_RUN = ["docker", "exec", "-i", "openproject-web-1"]
 DEFAULT_ADMIN = {"login": "matrix-tools", "email": "matrix-tools@localhost.invalid",
                  "token_file": "/etc/matrix-platform/openproject-tools-token"}
+DEFAULT_LINK = {"user": "gitlab-link", "email": "gitlab-link@localhost.invalid", "role": "Reader",
+                "token_file": "/etc/matrix-platform/openproject-gitlab-token"}
 DEFAULT_ROLES = {"products": {}, "customers": {}, "customer_team": "Member"}
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,99}$")
 MARK = "MATRIX-RESULT "
@@ -63,7 +65,8 @@ begin
   out["settings"] = {
     "self_registration" => Setting.self_registration.to_i,
     "default_projects_modules" => Setting.default_projects_modules.map(&:to_s),
-    "two_factor_enforced" => (two["enforced"] || two[:enforced]) ? true : false
+    "two_factor_enforced" => (two["enforced"] || two[:enforced]) ? true : false,
+    "gitlab_tab_roles" => Role.all.select { |r| r.permissions.include?(:show_gitlab_content) }.map(&:name)
   }
   (input["set"] || {}).each do |key, value|
     begin
@@ -72,6 +75,8 @@ begin
       when "default_projects_modules" then Setting.default_projects_modules = value
       when "two_factor_enforced"
         Setting.plugin_openproject_two_factor_authentication = two.to_h.merge("enforced" => value)
+      when "gitlab_tab_roles"
+        Role.where(name: value).each { |r| r.add_permission!(:show_gitlab_content) }
       end
       out["changed"] << key
     rescue StandardError => e
@@ -154,6 +159,15 @@ class Api:
     def get(self, path: str):
         return self.request("GET", path)
 
+    def who(self, token: str) -> dict | None:
+        """Whose access token this is; None if OpenProject does not accept it."""
+        try:
+            return Api(self.url[:-len("/api/v3")], token).get("/users/me")
+        except ApiError as exc:
+            if exc.status == 401:
+                return None
+            raise
+
     def all(self, path: str) -> list[dict]:
         """Every element of a collection, however many pages it has."""
         found: list[dict] = []
@@ -233,7 +247,10 @@ class Structure:
         self.products_parent = {"identifier": "products", "name": "Products", **(self.plan.get("products_project") or {})}
         self.customers_parent = {"identifier": "customers", "name": "Customers", **(self.plan.get("customers_project") or {})}
         self.customer_prefix = self.plan.get("customer_prefix", "cust-")
+        # The account GitLab reports merge requests with; None when the file does not ask for the link.
+        self.link = {**DEFAULT_LINK, **(self.plan.get("gitlab") or {})} if "gitlab" in self.plan else None
         self.signed_in = False
+        self.link_planned = False
         self.users: dict[str, dict] = {}       # login -> account
         self.groups: dict[str, dict] = {}      # name -> group
         self.role_ids: dict[str, int] = {}     # role name -> id
@@ -324,6 +341,11 @@ class Structure:
             wanted["two_factor_enforced"] = bool(self.plan["require_two_factor"])
         return wanted
 
+    def tab_roles(self) -> list[str]:
+        """The roles the file hands out: each must be allowed to see the GitLab tab."""
+        return sorted({self.roles.get("customer_team", "Member"), *self.product_access().values(),
+                       *(self.roles.get("customers") or {}).values()})
+
     # ------------------------------------------------------------ signing in
 
     def sign_in(self) -> bool:
@@ -348,13 +370,34 @@ class Structure:
                     f"{token_file} (root only)")
         return False
 
+    def link_needed(self) -> bool:
+        """Does the account GitLab reports with still need to be made, or its token replaced?"""
+        if not self.link:
+            return False
+        token_file = Path(self.link["token_file"])
+        token = read_secret(token_file)
+        owner = self.api.who(token) if token and self.signed_in else None
+        if owner and owner.get("login") == self.link["user"]:
+            return False
+        if token and not self.signed_in:
+            return False                 # cannot be checked yet; the next run will
+        self.change(f"account {self.link['user']}: {'new access token' if token else 'create'}, for GitLab to report "
+                    f"merge requests with; its access token is kept in {token_file} (root only)")
+        return True
+
     def server_side(self, need_account: bool) -> None:
         """One visit inside the server: read the settings, and when applying, set them and make the account."""
+        need_link = self.link_needed()
         self.out("Settings")
-        request: dict = {}
+        request: dict = {"accounts": []}
         if need_account and self.apply:
-            request["accounts"] = [{"login": self.admin["login"], "mail": self.admin["email"], "firstname": "Matrix",
-                                    "lastname": "Tools", "admin": True, "create": True, "token_name": "matrix-tools"}]
+            request["accounts"].append({"login": self.admin["login"], "mail": self.admin["email"], "firstname": "Matrix",
+                                        "lastname": "Tools", "admin": True, "create": True, "token_name": "matrix-tools"})
+        if need_link and self.apply:
+            request["accounts"].append({"login": self.link["user"], "mail": self.link["email"], "firstname": "GitLab",
+                                        "lastname": "Link", "admin": False, "create": True, "token_name": "gitlab"})
+        if not request["accounts"]:
+            request = {}
         answer = self.local.server_side(request)
         current = answer.get("settings") or {}
         to_set: dict[str, object] = {}
@@ -367,6 +410,11 @@ class Structure:
             elif current.get(key) != value:
                 self.change(f"setting {key}: {json.dumps(value)}")
                 to_set[key] = value
+        if self.plan.get("gitlab_tab", True):
+            blind = [r for r in self.tab_roles() if r not in (current.get("gitlab_tab_roles") or [])]
+            if blind:
+                self.change(f"roles {', '.join(blind)}: may see the GitLab tab of a work package")
+                to_set["gitlab_tab_roles"] = blind
         if to_set and self.apply:
             answer["errors"] = (answer.get("errors") or []) + (self.local.server_side({"set": to_set}).get("errors") or [])
         for error in answer.get("errors") or []:
@@ -378,6 +426,10 @@ class Structure:
             self.signed_in = True
         elif need_account and self.apply:
             raise PlanningError(f"the account {self.admin['login']} could not be made; see the warnings above")
+        linked = (answer.get("tokens") or {}).get(self.link["user"]) if self.link else None
+        if linked:
+            write_secret(Path(self.link["token_file"]), linked["value"] + "\n")
+        self.link_planned = need_link and not linked
 
     # ------------------------------------------------------------ doing it
 
@@ -385,6 +437,8 @@ class Structure:
         self.out("Accounts")
         if self.signed_in:
             self.users = {u["login"]: u for u in self.api.all("/users") if u.get("login")}
+        if self.link and self.link_planned:
+            self.users.setdefault(self.link["user"], {"id": None, "login": self.link["user"]})
         managed = {self.op_user(u["username"]): u for u in self.cfg.get("users") or []}
         for login in self.everyone():
             found = self.users.get(login)
@@ -466,6 +520,8 @@ class Structure:
 
     def ensure_members(self, label: str, project: dict | None, groups: dict[str, str], people: dict[str, str]) -> None:
         """Give the named groups and people their role in one project, and name who else is in it."""
+        if self.link:      # GitLab's account comments on work packages wherever they are
+            people = {**people, self.link["user"]: self.link["role"]}
         wanted: list[tuple[str, str, dict | None, str]] = []      # (kind, name, principal, role)
         wanted += [("groups", team, self.groups.get(team), role) for team, role in sorted(groups.items())]
         wanted += [("users", login, self.users.get(login), role) for login, role in sorted(people.items())
@@ -509,8 +565,7 @@ class Structure:
                 project_id = ident(membership["_links"].get("project"))
                 if project_id:
                     self.memberships.setdefault(project_id, []).append(membership)
-            used = {self.roles.get("customer_team", "Member"), *self.product_access().values(),
-                    *(self.roles.get("customers") or {}).values()}
+            used = {*self.tab_roles(), *([self.link["role"]] if self.link else [])}
             unknown = sorted(r for r in used if r not in self.role_ids)
             if unknown:
                 raise PlanningError(f"planning.roles: OpenProject has no role named {', '.join(unknown)} "

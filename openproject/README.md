@@ -20,7 +20,8 @@ to open from the inside, which the tool does once per run to look at the setting
 | `customers` | A project per customer (`cust-bank-a`), inside a project `Customers` |
 | `planning.roles` | Each team's role in every product and in every customer: Reader, Member or Project admin |
 | `planning.require_two_factor` | Nobody signs in without two-factor authentication |
-| always | Nobody registers by themselves; every new project has the GitLab tab |
+| `planning.gitlab` | An account `gitlab-link` for GitLab to report merge requests with: Reader in every project above, so it can read and comment on work packages and nothing more |
+| always | Nobody registers by themselves; every new project has the GitLab tab, and every role the file hands out may see it |
 
 ```
 Products
@@ -68,6 +69,7 @@ crosses projects.
 | File (root only) | What |
 |---|---|
 | `/etc/matrix-platform/openproject-tools-token` | Access token of `matrix-tools`, the administrator account the tool makes for itself on its first run. No password of that account is kept anywhere. |
+| `/etc/matrix-platform/openproject-gitlab-token` | Access token of `gitlab-link`. `gitlab/opentofu` puts it into the webhook of each repository. If the file is lost, the next run makes a new token. |
 
 ## Status
 

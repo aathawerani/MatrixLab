@@ -231,6 +231,11 @@ planning:
     customer_team: Member              # customer_default_team, and the people of an isolated customer
   # true: nobody signs in without two-factor authentication.
   require_two_factor: true
+  # The link from GitLab: a merge request that names a work package (OP#123 in its title or
+  # description) appears on that work package's GitLab tab. The tool makes the account GitLab
+  # reports with, and keeps its access token in a root-only file for gitlab/opentofu.
+  # publish_url: https://projects.example.com   # where GitLab reaches OpenProject
+  gitlab: {user: gitlab-link}
   # GitLab username: OpenProject username, where they differ.
   usernames: {}
   # How to run a command where OpenProject lives. The default suits the Docker deployment of
