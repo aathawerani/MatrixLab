@@ -140,6 +140,29 @@ role).
 - Existing GitLab accounts kept their own limits (they may still create personal projects and
   groups); the instance defaults apply to accounts created from now on.
 
+## Chat structure and release announcements (8 December 2026)
+
+- Mattermost on VM03 was converted from the packaged commercial build (which runs as the free
+  "Entry" edition and hides history beyond 10,000 messages) to the open-source Team Edition of
+  the same version, 12.0.2, following `documentation/runbooks/mattermost-team-edition.md`.
+  A database dump was taken on VM02 first. The previous program folder is kept beside the new
+  one until the server has been in use for a while. The rollback in the runbook was exercised
+  once and took seconds. The package stays registered and held; it is not upgraded with `apt`.
+- Consequences of the edition, accepted: two-factor authentication cannot be forced (the
+  structure tool names who has not switched it on), no single sign-on, no read-only channels,
+  phone notifications through Mattermost's free test service. Local mode is on, so the
+  structure tool administers the server from VM03 without a password.
+- The chat structure was applied with `mattermost/configure.py` from the private platform
+  file: the existing team was used as it is, and received `announcements`, `releases`,
+  `support` and the private `platform` channel, plus one posting address for `releases`.
+  No example people, products or customers. The tools work through the account
+  `matrix-tools`; its password and the posting addresses are root-only files on VM03.
+- Administration and daily use are separate accounts, as in GitLab. Mattermost allows one
+  account per email address, so the administration account uses a plus-address.
+- GitLab received the posting-address file (root only, on VM01) and the central pipeline gained
+  the `announce-release` job. Nothing is announced yet: there is no product. The connections
+  from repositories to channels appear when the first product is added to the platform file.
+
 ## Pending updates (held, 24 November 2026)
 
 | Package | Installed | Available | Plan |

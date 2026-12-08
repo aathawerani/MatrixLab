@@ -119,6 +119,20 @@ unwanted member of a customer channel is noticed.
 It acts as people through personal access tokens it creates and removes; passwords are not
 touched. Its messages carry `sim-<run>` and are deleted at the end.
 
+Changing an account by hand, where Mattermost runs with local mode on (prefix with
+`sudo docker exec -it mattermost-app-1` for the Docker deployment, `sudo -u mattermost` for a
+native one):
+
+```bash
+mmctl --local user list
+mmctl --local user edit email <user> <new address>
+mmctl --local user create --email <address> --username <name> --firstname <name> --password "$(openssl rand -base64 18)Aa1!"
+mmctl --local user change-password <user>      # asks at a hidden prompt
+```
+
+Mattermost allows one account per email address. To keep an administration account apart from
+a personal one with a single mailbox, give the administration account a plus-address.
+
 A server installed from Mattermost's package is converted with
 `documentation/runbooks/mattermost-team-edition.md`.
 
