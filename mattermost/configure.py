@@ -179,6 +179,7 @@ class Structure:
         self.admin = {**DEFAULT_ADMIN, **(self.chat.get("admin") or {})}
         self.webhook_file = Path(self.chat.get("webhook_file", DEFAULT_WEBHOOK_FILE))
         self.signed_in = False
+        self.me: dict = {}                     # the account the tool itself works with
         self.ids: dict[str, str] = {}          # username -> user id
         self.hooks: dict[str, str] = {}        # channel -> webhook address
         errors = [f"chat.teams: no such team {t!r}" for t in self.teams if t not in cfg["teams"]]
@@ -293,6 +294,7 @@ class Structure:
         me = self.api.get("/users/me")
         if "system_admin" not in (me.get("roles") or "").split():
             raise ChatError(f"{me.get('username')} is not a Mattermost administrator; the tools need one")
+        self.me = me
 
     def bootstrap(self, password_file: Path) -> None:
         """Make the account with a throwaway password, then set the real one through the API,
@@ -365,6 +367,12 @@ class Structure:
                 return None
             team = self.api.post("/teams", {"name": self.team_name, "display_name": self.team_display, "type": "I"})
         members = {m["user_id"] for m in self.api.pages(f"/teams/{team['id']}/members")}
+        # In a team that existed before, the tools' account is a stranger. It joins, so that the
+        # channels it creates do not end up with a member from outside the team.
+        if self.me.get("id") and self.me["id"] not in members:
+            self.change(f"team {self.team_name}: add {self.me['username']} (the tools' own account)")
+            if self.apply:
+                self.api.post(f"/teams/{team['id']}/members", {"team_id": team["id"], "user_id": self.me["id"]})
         for username, user_id in sorted(self.ids.items()):
             if user_id not in members:
                 self.change(f"team {self.team_name}: add {username}")

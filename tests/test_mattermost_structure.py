@@ -263,6 +263,24 @@ class Preview(unittest.TestCase):
         self.assertNotIn("account matrix-tools", "\n".join(preview.changes))
         self.assertIn('choices=["plan", "apply", "account"]', (REPO / "mattermost/configure.py").read_text())
 
+    def test_an_existing_team_is_used_as_it_is_and_the_tools_account_joins_it(self):
+        cfg, server = cfg_from(STARTER), FakeMattermost()
+        server.mmctl("user", "create", "--email", "boss@x.invalid", "--username", "boss", "--password", "pw", "--system-admin")
+        server.login("boss", "pw")
+        server.post("/teams", {"name": "acme", "display_name": "ACME Ltd", "type": "O"})
+        cfg["chat"]["team"] = {"name": "acme"}
+        M.Structure(cfg, server, server, True, out=lambda line: None).sign_in()
+        preview, _ = run(cfg, server, apply=False)
+        self.assertIn("team acme: add matrix-tools (the tools' own account)", preview.changes)
+        self.assertFalse([c for c in preview.changes if c.startswith("team acme: create")])
+        run(cfg, server)
+        team = next(iter(server.teams.values()))
+        self.assertEqual((team["display_name"], team["type"], len(server.teams)), ("ACME Ltd", "O", 1))  # left alone
+        tools = server.by_name("matrix-tools")["id"]
+        self.assertIn(tools, server.team_members[team["id"]])
+        again, _ = run(cfg, server, apply=False)
+        self.assertEqual(again.changes, [])
+
     def test_an_interrupted_first_run_is_continued(self):
         cfg, server = cfg_from(), FakeMattermost()
         server.mmctl("user", "create", "--email", "x@y.invalid", "--username", "matrix-tools", "--password", "lost",
