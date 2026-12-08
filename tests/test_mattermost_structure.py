@@ -296,6 +296,16 @@ class Drift(unittest.TestCase):
         self.assertIn("dino", self.server.members_of("cust-bank-a"))       # the default team sees bank-a
         self.assertNotIn("dino", self.server.members_of("cust-bank-b"))    # but not the isolated customer
 
+    def test_people_without_two_factor_are_named_when_the_file_asks_for_it(self):
+        self.server.by_name("lee")["mfa_active"] = True
+        self.cfg["chat"]["require_two_factor"] = True
+        again, _ = run(self.cfg, self.server, apply=False)
+        self.assertEqual(again.changes, [])
+        self.assertEqual(again.warnings, [f"{u} has not switched on two-factor authentication"
+                                          for u in ("ari", "dana", "devi", "rita", "sam")])
+        # The tools' own account is not a person and is not chased.
+        self.assertFalse([w for w in again.warnings if "matrix-tools" in w])
+
     def test_someone_without_an_account_is_reported(self):
         self.cfg["teams"]["leads"]["members"].append("lena")
         again, _ = run(self.cfg, self.server)
@@ -336,6 +346,14 @@ class Starter(unittest.TestCase):
         self.assertEqual({c["name"] for c in server.channels.values()}, {"announcements", "releases", "support", "platform"})
         self.assertEqual(structure.warnings, [])
         self.assertEqual({server.channels[h["channel_id"]]["name"] for h in server.hooks.values()}, {"releases"})
+        self.assertEqual(server.config["PasswordSettings"]["MinimumLength"], 12)
+        self.assertIs(cfg["chat"]["require_two_factor"], True)
+
+    def test_local_mode_can_be_reached_without_docker(self):
+        cfg = cfg_from(STARTER)
+        cfg["chat"]["run"] = ["sudo", "-u", "mattermost"]
+        self.assertEqual(M.Local(cfg["chat"]["run"]).run, ["sudo", "-u", "mattermost"])
+        self.assertIn('chat["run"] if "run" in chat else DEFAULT_RUN', (REPO / "mattermost/configure.py").read_text())
 
 
 

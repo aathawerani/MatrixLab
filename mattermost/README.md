@@ -52,6 +52,19 @@ Where local mode is not available, create a personal access token for an adminis
 it in a root-only file and name it as `chat.token_file`. The tool then uses that account and
 creates none.
 
+## Two-factor authentication
+
+The open-source edition lets people switch two-factor on but cannot force it. With
+`chat.require_two_factor: true`, every preview and apply names the accounts in the file that
+have not switched it on:
+
+```
+  WARNING  dana has not switched on two-factor authentication
+```
+
+Run the preview after giving somebody an account, and from time to time: it is the check that
+replaces the lock.
+
 ## What the edition does not offer
 
 The open-source Team Edition keeps the full message history but has no single sign-on, cannot
@@ -101,6 +114,9 @@ unwanted member of a customer channel is noticed.
 
 It acts as people through personal access tokens it creates and removes; passwords are not
 touched. Its messages carry `sim-<run>` and are deleted at the end.
+
+A server installed from Mattermost's package is converted with
+`documentation/runbooks/mattermost-team-edition.md`.
 
 ## Status
 

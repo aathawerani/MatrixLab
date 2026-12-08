@@ -335,6 +335,9 @@ class Structure:
                 self.ids[username] = found["id"]
                 if found.get("delete_at"):
                     self.warn(f"account {username} is deactivated in Mattermost but is in the file")
+                elif self.chat.get("require_two_factor") and not found.get("mfa_active"):
+                    # This edition cannot force two-factor on; the least it can do is say who lacks it.
+                    self.warn(f"{username} has not switched on two-factor authentication")
                 continue
             source = managed.get(username)
             if source is None:
@@ -451,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config(args.config)
         chat = cfg.get("chat") or {}
-        structure = Structure(cfg, Api(chat.get("url", "http://localhost:8065")), Local(chat.get("run") or DEFAULT_RUN), apply)
+        structure = Structure(cfg, Api(chat.get("url", "http://localhost:8065")), Local(chat["run"] if "run" in chat else DEFAULT_RUN), apply)
         structure.run()
     except ConfigError as exc:
         print(f"Configuration problem:\n{exc}", file=sys.stderr)

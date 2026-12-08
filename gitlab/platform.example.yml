@@ -195,6 +195,9 @@ chat:
     platform:      {private: true, members: [leads], purpose: "Changes to the platform itself."}
   product_channels:  {suffix: -dev}    # payments-dev, wallet-dev, ...
   customer_channels: {prefix: cust-}   # cust-bank-a, ...: private
+  # The open-source edition cannot force two-factor authentication on. With `true`, every
+  # preview names the people who have not switched it on. Off here: the example people are not real.
+  require_two_factor: false
   # Mattermost settings, as Section.Key: value. The tool already keeps the server closed to
   # self-registration and switches incoming webhooks on.
   settings: {}

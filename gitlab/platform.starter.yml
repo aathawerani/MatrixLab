@@ -177,9 +177,16 @@ chat:
     platform:      {private: true, members: [leads], purpose: "Changes to the platform itself."}
   product_channels:  {suffix: -dev}    # payments-dev, wallet-dev, ...
   customer_channels: {prefix: cust-}   # cust-bank-a, ...: private
+  # The open-source edition cannot force two-factor authentication on. With this, every preview
+  # names the people who have not switched it on for themselves.
+  require_two_factor: true
   # Mattermost settings, as Section.Key: value. The tool already keeps the server closed to
   # self-registration and switches incoming webhooks on.
-  settings: {}
+  settings:
+    PasswordSettings.MinimumLength: 12
+    # Phone notifications in the open-source edition go through Mattermost's free test service
+    # (no delivery guarantee). Remove this line on an edition with a licence.
+    EmailSettings.PushNotificationServer: https://push-test.mattermost.com
   # GitLab username: Mattermost username, where they differ.
   usernames: {}
   # How to run a command where Mattermost lives (for the first run only, which creates the
@@ -188,6 +195,8 @@ chat:
   # an administrator and name its root-only file here instead:
   # token_file: /etc/matrix-platform/mattermost-admin-token
   # run: [docker, exec, -i, mattermost-app-1]
+  # For Mattermost installed directly on the machine (not in Docker), with local mode on:
+  # run: [sudo, -u, mattermost]
 
 # Optional. Accounts the tool creates if they are missing (random password; set a real
 # one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
