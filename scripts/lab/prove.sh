@@ -4,6 +4,7 @@
 #   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, Mattermost, OpenProject, secrets
 #   2. apply      nextcloud/configure.py: groups, the Team folder, areas, permissions, templates
 #                 mattermost/configure.py: team, channels, members, webhooks
+#                 openproject/configure.py: groups, projects per product and customer, roles
 #                 gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line,
@@ -51,6 +52,7 @@ stage "2/5 Apply the Nextcloud and Mattermost structures, then the GitLab struct
 # the addresses they announce to, and GitLab is then given both.
 sudo python3 nextcloud/configure.py apply --config "$config"
 sudo python3 mattermost/configure.py apply --config "$config"
+sudo python3 openproject/configure.py apply --config "$config"
 sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep --line-buffered -v 'known after apply'
 
 stage "3/5 Independent check"
@@ -68,6 +70,7 @@ sudo python3 gitlab/configure.py plan --config "$config" | tail -4
 sudo python3 gitlab/release.py plan --config "$config" | tail -3
 sudo python3 nextcloud/configure.py plan --config "$config" | tail -2
 sudo python3 mattermost/configure.py plan --config "$config" | tail -2
+sudo python3 openproject/configure.py plan --config "$config" | tail -2
 
 printf '\n========== Result  (%s)\n' "$(date +%H:%M:%S)"
 if [ "$simulation" = 0 ]; then

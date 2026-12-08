@@ -1,0 +1,372 @@
+"""The planning structure in OpenProject, against a stand-in for OpenProject's API."""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+EXAMPLE = REPO / "gitlab" / "platform.example.yml"
+STARTER = REPO / "gitlab" / "platform.starter.yml"
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+O = load("openproject_configure", REPO / "openproject" / "configure.py")
+
+
+class FakeOpenProject:
+    """Answers the API calls the tool makes, and plays the inside of the server too."""
+
+    def __init__(self):
+        self.token = None
+        self.valid: set[str] = set()
+        self.users = {1: {"id": 1, "login": "admin", "admin": True, "status": "active"}}
+        self.groups: dict[int, dict] = {}
+        self.projects: dict[int, dict] = {}
+        self.memberships: dict[int, dict] = {}
+        self.roles = {3: "Member", 4: "Reader", 5: "Project admin", 8: "Staff and projects manager"}
+        self.settings = {"self_registration": 2, "default_projects_modules": ["work_package_tracking", "gantt"],
+                         "two_factor_enforced": False}
+        self.writes: list[tuple[str, str]] = []
+        self.visits: list[dict] = []
+        self.next = 10
+
+    def new_id(self) -> int:
+        self.next += 1
+        return self.next
+
+    # -- the inside of the server
+    def server_side(self, request: dict) -> dict:
+        self.visits.append(copy.deepcopy(request))
+        out = {"errors": [], "changed": [], "tokens": {}, "settings": copy.deepcopy(self.settings)}
+        for key, value in (request.get("set") or {}).items():
+            self.settings[key] = value
+            out["changed"].append(key)
+        for account in request.get("accounts") or []:
+            user = self.by_login(account["login"])
+            if user is None and account.get("create"):
+                user = {"id": self.new_id(), "login": account["login"], "admin": bool(account.get("admin")), "status": "active"}
+                self.users[user["id"]] = user
+            if user is None:
+                out["errors"].append(f"account {account['login']}: does not exist")
+                continue
+            value = f"secret-token-{len(self.valid) + 1}"
+            self.valid.add(value)
+            out["tokens"][account["login"]] = {"id": len(self.valid), "value": value}
+        return out
+
+    # -- the API
+    def by_login(self, login: str):
+        return next((u for u in self.users.values() if u["login"] == login), None)
+
+    def check(self) -> dict:
+        if self.token not in self.valid:
+            raise O.ApiError(401, "GET", "/", "{}")
+        return next(u for u in self.users.values() if u["login"] == "matrix-tools")
+
+    def get(self, path: str):
+        me = self.check()
+        if path == "/users/me":
+            return me
+        if path.startswith("/groups/"):
+            return self.groups[int(path.rsplit("/", 1)[1])]
+        raise AssertionError(path)
+
+    def all(self, path: str) -> list[dict]:
+        self.check()
+        if path == "/groups":       # as the real list may: without the members
+            return [{"id": g["id"], "name": g["name"], "_links": {}} for g in self.groups.values()]
+        if path == "/roles":
+            return [{"id": i, "name": n} for i, n in self.roles.items()]
+        return list({"/users": self.users, "/projects": self.projects, "/memberships": self.memberships}[path].values())
+
+    def post(self, path: str, body: dict):
+        self.check()
+        self.writes.append(("POST", path))
+        made = {"id": self.new_id()}
+        if path == "/users":
+            assert body["password"] and body["status"] == "active" and body["admin"] is False
+            made.update(login=body["login"], status="active", admin=False, email=body["email"])
+            self.users[made["id"]] = made
+        elif path == "/groups":
+            made.update(name=body["name"], _links={"members": []})
+            self.groups[made["id"]] = made
+        elif path == "/projects":
+            assert body["public"] is False
+            assert not any(p["identifier"] == body["identifier"] for p in self.projects.values()), "duplicate project"
+            made.update(identifier=body["identifier"], name=body["name"], public=False, active=True,
+                        _links={"parent": (body.get("_links") or {}).get("parent") or {"href": None}})
+            self.projects[made["id"]] = made
+        elif path == "/memberships":
+            links = body["_links"]
+            assert not any(m["_links"]["project"] == links["project"] and m["_links"]["principal"] == links["principal"]
+                           for m in self.memberships.values()), "duplicate membership"
+            made.update(_links=links)
+            self.memberships[made["id"]] = made
+        else:
+            raise AssertionError(path)
+        return made
+
+    def patch(self, path: str, body: dict):
+        self.check()
+        self.writes.append(("PATCH", path))
+        kind, number = path.strip("/").split("/")
+        target = {"groups": self.groups, "memberships": self.memberships}[kind][int(number)]
+        target["_links"].update(body["_links"])
+        return target
+
+    # -- for the tests
+    def project(self, identifier: str) -> dict:
+        return next(p for p in self.projects.values() if p["identifier"] == identifier)
+
+    def parent_of(self, identifier: str) -> str | None:
+        parent = O.ident(self.project(identifier)["_links"]["parent"])
+        return self.projects[parent]["identifier"] if parent else None
+
+    def members_of(self, identifier: str) -> dict[str, str]:
+        """Who is a member of a project, and as what. Groups are written as 'group name'."""
+        project, found = self.project(identifier), {}
+        for m in self.memberships.values():
+            if O.ident(m["_links"]["project"]) != project["id"]:
+                continue
+            kind, number = m["_links"]["principal"]["href"].split("/")[-2:]
+            name = f"group {self.groups[int(number)]['name']}" if kind == "groups" else self.users[int(number)]["login"]
+            found[name] = ", ".join(self.roles[O.ident(r)] for r in m["_links"]["roles"])
+        return found
+
+    def add_member(self, identifier: str, login: str, role: str = "Member") -> None:
+        role_id = next(i for i, n in self.roles.items() if n == role)
+        self.memberships[self.new_id()] = {"id": self.next, "_links": {
+            "project": {"href": f"/api/v3/projects/{self.project(identifier)['id']}"},
+            "principal": {"href": f"/api/v3/users/{self.by_login(login)['id']}"},
+            "roles": [{"href": f"/api/v3/roles/{role_id}"}]}}
+
+    def add_project(self, identifier: str, parent: str) -> None:
+        self.projects[self.new_id()] = {"id": self.next, "identifier": identifier, "name": identifier, "public": False,
+                                        "active": True, "_links": {"parent": {"href": f"/api/v3/projects/{self.project(parent)['id']}"}}}
+
+
+def example(tmp: str, source: Path = EXAMPLE) -> dict:
+    cfg = yaml.safe_load(source.read_text())
+    cfg["planning"]["admin"] = {"token_file": str(Path(tmp) / "openproject-tools-token")}
+    return cfg
+
+
+def run(cfg, server, apply):
+    lines = []
+    structure = O.Structure(cfg, server, server, apply, out=lines.append)
+    structure.run()
+    return structure, lines
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = example(self.tmp.name)
+        self.server = FakeOpenProject()
+
+
+class ExampleCompany(Base):
+    def setUp(self):
+        super().setUp()
+        self.first, self.first_lines = run(self.cfg, self.server, apply=True)
+
+    def test_the_first_run_makes_an_administrator_for_the_tools_and_keeps_only_its_token(self):
+        token_file = Path(self.cfg["planning"]["admin"]["token_file"])
+        self.assertEqual(stat.S_IMODE(token_file.stat().st_mode), 0o600)
+        kept = token_file.read_text().strip()
+        self.assertIn(kept, self.server.valid)
+        self.assertTrue(self.server.by_login("matrix-tools")["admin"])
+        self.assertFalse(any(kept in line for line in self.first_lines))     # the token is never shown
+        self.assertNotIn(kept, O.SERVER_SIDE)
+
+    def test_the_server_is_closed_and_new_projects_get_the_gitlab_tab(self):
+        self.assertEqual(self.server.settings["self_registration"], 0)
+        self.assertEqual(self.server.settings["default_projects_modules"], ["work_package_tracking", "gantt", "gitlab"])
+        self.assertIs(self.server.settings["two_factor_enforced"], False)   # the example people are not real
+
+    def test_everybody_gets_an_account_and_a_group_per_team_except_agents(self):
+        logins = {u["login"] for u in self.server.users.values()}
+        self.assertEqual(logins, {"admin", "matrix-tools", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete"})
+        groups = {g["name"]: sorted(self.server.users[O.ident(m)]["login"] for m in g["_links"]["members"])
+                  for g in self.server.groups.values()}
+        self.assertEqual(groups, {"developers": ["dana", "devi"], "leads": ["lee"], "architects": ["ari"],
+                                  "security": ["sam"], "release-managers": ["rita"], "project-managers": ["pam", "pete"]})
+
+    def test_a_project_per_product_and_per_customer_all_private(self):
+        tree = {p["identifier"]: self.server.parent_of(p["identifier"]) for p in self.server.projects.values()}
+        self.assertEqual(tree, {"products": None, "payments": "products", "wallet": "products",
+                                "customers": None, "cust-bank-a": "customers", "cust-bank-b": "customers"})
+        self.assertFalse(any(p["public"] for p in self.server.projects.values()))
+        self.assertEqual(self.server.project("cust-bank-a")["name"], "bank-a")
+
+    def test_roles_in_a_product(self):
+        self.assertEqual(self.server.members_of("payments"), {
+            "group developers": "Member", "group leads": "Project admin", "group architects": "Member",
+            "group security": "Reader", "group release-managers": "Member", "group project-managers": "Member"})
+        self.assertEqual(self.server.members_of("products"), {})
+
+    def test_a_customer_is_open_to_the_same_people_as_everywhere_else(self):
+        self.assertEqual(self.server.members_of("cust-bank-a"), {
+            "group developers": "Member", "group leads": "Project admin", "group architects": "Member",
+            "group security": "Reader", "group release-managers": "Member", "group project-managers": "Project admin"})
+        # bank-b is isolated: no developers group and no project-managers group, only the two
+        # people listed under it. pam manages its projects; devi works on them.
+        self.assertEqual(self.server.members_of("cust-bank-b"), {
+            "group leads": "Project admin", "group architects": "Member", "group security": "Reader",
+            "group release-managers": "Member", "devi": "Member", "pam": "Project admin"})
+
+    def test_a_second_run_changes_nothing(self):
+        before = len(self.server.writes)
+        for apply in (False, True):
+            again, _ = run(self.cfg, self.server, apply=apply)
+            self.assertEqual((again.changes, again.warnings), ([], []))
+        self.assertEqual(len(self.server.writes), before)
+        self.assertEqual(len(self.server.valid), 1)        # and no second token
+
+
+class Engagements(Base):
+    """Project managers create projects inside a customer by hand; the tool follows."""
+
+    def setUp(self):
+        super().setUp()
+        run(self.cfg, self.server, apply=True)
+        self.server.add_project("bank-b-upgrade-2-4", "cust-bank-b")
+        self.server.add_member("bank-b-upgrade-2-4", "pam", "Project admin")     # as OpenProject does for its creator
+        self.server.add_project("bank-b-data-migration", "bank-b-upgrade-2-4")   # and one inside that
+
+    def test_a_project_created_inside_a_customer_gets_the_customers_people(self):
+        plan, _ = run(self.cfg, self.server, apply=False)
+        self.assertIn("project cust-bank-b / bank-b-upgrade-2-4: devi becomes Member", plan.changes)
+        self.assertNotIn("project cust-bank-b / bank-b-upgrade-2-4: pam becomes Project admin", plan.changes)
+        run(self.cfg, self.server, apply=True)
+        for engagement in ("bank-b-upgrade-2-4", "bank-b-data-migration"):
+            self.assertEqual(self.server.members_of(engagement), self.server.members_of("cust-bank-b"), engagement)
+        again, _ = run(self.cfg, self.server, apply=False)
+        self.assertEqual((again.changes, again.warnings), ([], []))
+
+    def test_somebody_added_by_hand_is_reported_and_never_removed(self):
+        run(self.cfg, self.server, apply=True)
+        self.server.add_member("bank-b-upgrade-2-4", "pete")
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, [])
+        self.assertEqual(again.warnings, ["project cust-bank-b / bank-b-upgrade-2-4: pete is a member but the file "
+                                          "gives them no place here"])
+        self.assertIn("pete", self.server.members_of("bank-b-upgrade-2-4"))
+
+
+class Preview(Base):
+    def test_a_preview_of_a_fresh_server_lists_everything_and_touches_nothing(self):
+        plan, lines = run(self.cfg, self.server, apply=False)
+        self.assertEqual(self.server.writes, [])
+        self.assertEqual(self.server.visits, [{}])               # one look at the settings, nothing set
+        self.assertEqual(self.server.settings["self_registration"], 2)
+        self.assertFalse(Path(self.cfg["planning"]["admin"]["token_file"]).exists())
+        for expected in ("setting self_registration: 0", "setting: new projects get the GitLab tab",
+                         "account pam: create (random password; set one in OpenProject or reset it)",
+                         "group project-managers: create", "group project-managers: add pete",
+                         "project payments: create inside products", "project cust-bank-b: create inside customers",
+                         "project cust-bank-b: pam becomes Project admin", "project payments: group leads becomes Project admin"):
+            self.assertIn(expected, plan.changes)
+        self.assertEqual(plan.warnings, [])
+
+    def test_a_wrong_role_is_corrected_and_a_missing_member_added(self):
+        run(self.cfg, self.server, apply=True)
+        security = next(g for g in self.server.groups.values() if g["name"] == "security")
+        membership = next(m for m in self.server.memberships.values()
+                          if O.ident(m["_links"]["project"]) == self.server.project("payments")["id"]
+                          and m["_links"]["principal"]["href"].endswith(f"/groups/{security['id']}"))
+        membership["_links"]["roles"] = [{"href": "/api/v3/roles/3"}]
+        self.cfg["teams"]["developers"]["members"].append("dino")
+        self.cfg["users"].append({"username": "dino", "name": "Dino Developer", "email": "dino@acme.example"})
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, ["account dino: create (random password; set one in OpenProject or reset it)",
+                                         "group developers: add dino", "project payments: group security becomes Reader"])
+        self.assertEqual(self.server.members_of("payments")["group security"], "Reader")
+
+    def test_what_the_file_does_not_know_is_reported(self):
+        run(self.cfg, self.server, apply=True)
+        self.cfg["teams"]["leads"]["members"].append("lou")              # no account, and not under `users`
+        self.cfg["teams"]["developers"]["members"].remove("dana")        # still in the group in OpenProject
+        self.server.project("wallet")["public"] = True
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, [])
+        self.assertEqual(sorted(again.warnings), sorted([
+            "lou has no OpenProject account and is not under `users`; skipped",
+            "group developers: dana is a member but is not in the file",
+            "project wallet is public: everybody who signs in can see it"]))
+
+    def test_two_factor_is_required_when_the_file_says_so(self):
+        self.cfg["planning"]["require_two_factor"] = True
+        run(self.cfg, self.server, apply=True)
+        self.assertIs(self.server.settings["two_factor_enforced"], True)
+
+
+class Checks(Base):
+    def test_the_file_is_checked_before_anything_happens(self):
+        for mutate, message in (
+                (lambda c: c["planning"]["teams"].append("ghosts"), "no such team 'ghosts'"),
+                (lambda c: c["planning"]["roles"]["products"].update({"agents": "Member"}), "in planning.teams"),
+                (lambda c: c.pop("planning"), "no `planning` section"),
+                (lambda c: c["products"].update({"9lives": {}}), "cannot be a project identifier")):
+            cfg = copy.deepcopy(self.cfg)
+            mutate(cfg)
+            with self.assertRaises(O.ConfigError) as ctx:
+                O.Structure(cfg, self.server, self.server, False)
+            self.assertIn(message, str(ctx.exception))
+        self.assertEqual(self.server.writes, [])
+
+    def test_a_role_openproject_does_not_have_stops_the_run(self):
+        self.cfg["planning"]["roles"]["products"]["leads"] = "Boss"
+        with self.assertRaises(O.PlanningError) as ctx:
+            run(self.cfg, self.server, apply=True)
+        self.assertIn("no role named Boss", str(ctx.exception))
+
+    def test_the_script_that_runs_inside_the_server_takes_its_request_safely(self):
+        calls = []
+
+        def fake_run(command, input, capture_output, text):
+            calls.append((command, input))
+            return type("Done", (), {"stdout": 'noise\nMATRIX-RESULT {"errors": [], "settings": {}}\n', "stderr": ""})()
+
+        original, O.subprocess.run = O.subprocess.run, fake_run
+        try:
+            answer = O.Local(["docker", "exec", "-i", "openproject-web-1"]).server_side({"set": {"x": "'; evil"}})
+        finally:
+            O.subprocess.run = original
+        command, script = calls[0]
+        self.assertEqual(command[-5:], ["bundle", "exec", "rails", "runner", "-"])
+        self.assertNotIn("evil", script)          # the request travels encoded, never as code
+        self.assertNotIn("evil", " ".join(command))
+        self.assertEqual(answer["settings"], {})
+
+
+class Starter(unittest.TestCase):
+    def test_the_starter_file_makes_the_structure_and_no_people_products_or_customers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, server = example(tmp, STARTER), FakeOpenProject()
+            done, _ = run(cfg, server, apply=True)
+            self.assertEqual(sorted(p["identifier"] for p in server.projects.values()), ["customers", "products"])
+            self.assertEqual({u["login"] for u in server.users.values()}, {"admin", "matrix-tools"})
+            self.assertEqual(len(server.groups), 6)
+            self.assertIs(server.settings["two_factor_enforced"], True)
+            self.assertEqual(done.warnings, [])
+            self.assertEqual(cfg["planning"]["roles"], yaml.safe_load(EXAMPLE.read_text())["planning"]["roles"])
+
+
+if __name__ == "__main__":
+    unittest.main()

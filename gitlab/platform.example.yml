@@ -215,6 +215,40 @@ chat:
   # token_file: /etc/matrix-platform/mattermost-admin-token
   # run: [docker, exec, -i, mattermost-app-1]
 
+# Planning (OpenProject). openproject/configure.py reads this together with the teams, products
+# and customers above: a group per team, a project per product under `Products` (its versions
+# are the roadmap) and a project per customer under `Customers`. Engagement projects (an
+# implementation, an upgrade, a migration) are created by hand inside a customer, by whoever is
+# Project admin there; the tool then gives each the same people as the customer itself.
+planning:
+  url: http://localhost:8085           # where OpenProject answers, from the machine it runs on
+  teams: [developers, leads, architects, security, release-managers, project-managers]
+  # Team: role. The roles are OpenProject's own: Reader, Member, Project admin.
+  roles:
+    products:
+      developers: Member
+      leads: Project admin             # they keep the roadmap: versions and what goes into them
+      architects: Member
+      security: Reader
+      release-managers: Member
+      project-managers: Member
+    # Teams with a role in GitLab's customers group see every customer; a team named only here
+    # (project managers) sees every customer that is not isolated.
+    customers:
+      leads: Project admin
+      architects: Member
+      security: Reader
+      release-managers: Member
+      project-managers: Project admin  # they create the engagement projects
+    customer_team: Member              # customer_default_team, and the people of an isolated customer
+  # true: nobody signs in without two-factor authentication. Off here: the example people are not real.
+  require_two_factor: false
+  # GitLab username: OpenProject username, where they differ.
+  usernames: {}
+  # How to run a command where OpenProject lives. The default suits the Docker deployment of
+  # this repository.
+  # run: [docker, exec, -i, openproject-web-1]
+
 # Optional. Accounts the tool creates if they are missing (random password; set a real
 # one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
 users:

@@ -1,0 +1,76 @@
+# Planning structure (OpenProject)
+
+`configure.py` sets up OpenProject from the same platform file as GitLab, the documents and
+chat, so a team, a product or a customer has one name everywhere.
+
+```bash
+sudo python3 openproject/configure.py plan  --config gitlab/platform.example.yml   # preview
+sudo python3 openproject/configure.py apply --config gitlab/platform.example.yml
+```
+
+Run it on the machine where OpenProject runs. A run takes a minute or two: OpenProject is slow
+to open from the inside, which the tool does once per run to look at the settings.
+
+## What it makes
+
+| From the file | In OpenProject |
+|---|---|
+| `planning.teams` | One group per team, with the team's members |
+| `products` | A project per product, inside a project `Products`. Its **versions** are the roadmap. |
+| `customers` | A project per customer (`cust-bank-a`), inside a project `Customers` |
+| `planning.roles` | Each team's role in every product and in every customer: Reader, Member or Project admin |
+| `planning.require_two_factor` | Nobody signs in without two-factor authentication |
+| always | Nobody registers by themselves; every new project has the GitLab tab |
+
+```
+Products
+  payments            versions 2.3, 2.4, ...: the roadmap
+  wallet
+Customers
+  cust-bank-a         who may see this customer
+    (created by hand) payments 2.3 and wallet 1.8 implementation
+    (created by hand) upgrade to 2.4 and data migration
+  cust-bank-b         isolated: only the people listed under it, and the teams that see every customer
+```
+
+## Engagement projects
+
+The tool creates the customer; the projects inside it are created in the browser, by whoever
+is Project admin in that customer (project managers and leads in the example), with
+**+ Project** and the customer as parent. Nobody can create a project anywhere else.
+
+OpenProject does not hand a project's members down to the projects inside it. The person who
+creates one is its only member until the tool runs again: `apply` gives every project inside a
+customer the same people, with the same roles, as the customer itself.
+
+Work that belongs on a product's roadmap is created in the product's project, in a version.
+A customer project that depends on it links to it with a relation (**Relations** on the work
+package: "requires", "relates to"); work package numbers are the same everywhere, so the link
+crosses projects.
+
+## Rules it follows
+
+- An isolated customer is open to the same people as in GitLab, the documents and chat: the
+  teams GitLab invites into the customers group, and the people listed under the customer.
+  Each of those gets the role their team has for customers (`pam`, a project manager, becomes
+  Project admin of `cust-bank-b`; `pete` does not see it).
+- A team marked `gitlab: false` (project managers) is a team like any other here.
+- It creates accounts only for people under `users` in the file; anybody else must have an
+  account already, and is reported if not.
+- It never deletes or archives a project, group or account, never removes a member and never
+  makes a project public or private. Somebody who is a member of a project but has no place
+  there according to the file is reported as a warning. A Project admin can add anybody to
+  their project; this is how that is seen.
+- The two example projects OpenProject creates at its first start are left alone.
+
+## Secrets it keeps
+
+| File (root only) | What |
+|---|---|
+| `/etc/matrix-platform/openproject-tools-token` | Access token of `matrix-tools`, the administrator account the tool makes for itself on its first run. No password of that account is kept anywhere. |
+
+## Status
+
+Proven against a stand-in server in `tests/test_openproject_structure.py`. On the lab: in
+progress. Still to come: the link from GitLab merge requests to work packages, and a simulation
+that signs in as the example people.

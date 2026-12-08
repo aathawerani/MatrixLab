@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""Set up the planning structure in OpenProject from the platform file.
+
+    sudo python3 openproject/configure.py plan  --config gitlab/platform.example.yml
+    sudo python3 openproject/configure.py apply --config gitlab/platform.example.yml
+    sudo python3 openproject/configure.py account --config <file>   # only the tools' own account
+
+It reads the same file as the GitLab, Nextcloud and Mattermost tools, so a team, a product or
+a customer has one name everywhere. From the `planning` section and the teams, products and
+customers it makes:
+
+  - the server settings the platform relies on (nobody registers by themselves, the GitLab
+    tab is on in every new project, two-factor authentication is required if the file says so);
+  - one group per team, with the team's members;
+  - a project `Products` with one project per product inside it: its versions are the roadmap;
+  - a project `Customers` with one project per customer inside it. Project managers create the
+    engagement projects (an implementation, an upgrade, a migration) inside their customer by
+    hand; the tool then gives each of them the same people as the customer itself;
+  - who has which role where, following the same rule as everywhere else: an isolated customer
+    is open only to the people listed under it and to the teams that see every customer.
+
+Run it on the machine where OpenProject runs. The first run creates an administrator account
+for the tools from inside the server (`planning.run`) and keeps its access token in a root-only
+file; after that it works through OpenProject's API, plus one look at the server's settings
+per run, which takes about a minute. It never deletes or archives a project, a group or an
+account and never removes anybody: what is in OpenProject but not in the file is reported as a
+warning.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gitlab"))
+from configure import ConfigError, load_config  # noqa: E402
+
+DEFAULT_RUN = ["docker", "exec", "-i", "openproject-web-1"]
+DEFAULT_ADMIN = {"login": "matrix-tools", "email": "matrix-tools@localhost.invalid",
+                 "token_file": "/etc/matrix-platform/openproject-tools-token"}
+DEFAULT_ROLES = {"products": {}, "customers": {}, "customer_team": "Member"}
+IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,99}$")
+MARK = "MATRIX-RESULT "
+
+# Runs inside OpenProject. It receives what to do as JSON and answers with one line of JSON.
+# Settings and access tokens are the two things OpenProject's API does not offer.
+SERVER_SIDE = r'''
+require "json"
+require "securerandom"
+input = JSON.parse("%s".unpack1("m"))
+out = { "errors" => [], "changed" => [], "tokens" => {} }
+begin
+  two = Setting.plugin_openproject_two_factor_authentication || {}
+  out["settings"] = {
+    "self_registration" => Setting.self_registration.to_i,
+    "default_projects_modules" => Setting.default_projects_modules.map(&:to_s),
+    "two_factor_enforced" => (two["enforced"] || two[:enforced]) ? true : false
+  }
+  (input["set"] || {}).each do |key, value|
+    begin
+      case key
+      when "self_registration" then Setting.self_registration = value
+      when "default_projects_modules" then Setting.default_projects_modules = value
+      when "two_factor_enforced"
+        Setting.plugin_openproject_two_factor_authentication = two.to_h.merge("enforced" => value)
+      end
+      out["changed"] << key
+    rescue StandardError => e
+      out["errors"] << "setting #{key}: #{e.message[0, 200]}"
+    end
+  end
+  (input["accounts"] || []).each do |a|
+    begin
+      u = User.find_by(login: a["login"])
+      if u.nil? && a["create"]
+        u = User.new
+        u.login = a["login"]
+        u.firstname = a["firstname"]
+        u.lastname = a["lastname"]
+        u.mail = a["mail"]
+        u.status = :active
+        password = SecureRandom.urlsafe_base64(24) + "aA1!"
+        u.password = password
+        u.password_confirmation = password
+        u.admin = a["admin"] ? true : false
+        u.save!
+      end
+      if u.nil?
+        out["errors"] << "account #{a["login"]}: does not exist"
+        next
+      end
+      if a["admin"] && !u.admin?
+        u.admin = true
+        u.save!
+      end
+      t = Token::API.create!(user: u, data: { "token_name" => a["token_name"] || "matrix" })
+      out["tokens"][a["login"]] = { "id" => t.id, "value" => t.plain_value }
+    rescue StandardError => e
+      out["errors"] << "account #{a["login"]}: #{e.message[0, 200]}"
+    end
+  end
+  Token::API.where(id: input["revoke"]).destroy_all if input["revoke"]
+rescue StandardError => e
+  out["errors"] << "#{e.class}: #{e.message[0, 200]}"
+end
+puts "MATRIX-RESULT " + JSON.generate(out)
+'''
+
+
+class PlanningError(Exception):
+    pass
+
+
+class ApiError(PlanningError):
+    def __init__(self, status: int, method: str, path: str, body: str):
+        self.status = status
+        try:
+            body = json.loads(body).get("message") or body
+        except (ValueError, AttributeError):
+            pass
+        super().__init__(f"{method} {path.split('?')[0]}: HTTP {status} {str(body)[:300]}")
+
+
+class Api:
+    """OpenProject's REST API (v3). The token is an access token; it is sent as OpenProject asks:
+    as the password of the user `apikey`."""
+
+    def __init__(self, url: str, token: str | None = None):
+        self.url, self.token = url.rstrip("/") + "/api/v3", token
+
+    def request(self, method: str, path: str, body=None):
+        req = urllib.request.Request(self.url + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode())
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"apikey:{self.token}".encode()).decode())
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                text = resp.read().decode()
+        except urllib.error.HTTPError as exc:
+            raise ApiError(exc.code, method, path, exc.read().decode(errors="replace")) from None
+        except urllib.error.URLError as exc:
+            raise PlanningError(f"OpenProject does not answer at {self.url}: {exc.reason}") from None
+        return json.loads(text) if text else {}
+
+    def get(self, path: str):
+        return self.request("GET", path)
+
+    def all(self, path: str) -> list[dict]:
+        """Every element of a collection, however many pages it has."""
+        found: list[dict] = []
+        page = 1
+        while True:
+            answer = self.get(f"{path}{'&' if '?' in path else '?'}pageSize=200&offset={page}")
+            elements = (answer.get("_embedded") or {}).get("elements") or []
+            found += elements
+            if not elements or len(found) >= int(answer.get("total", 0)):
+                return found
+            page += 1
+
+    def post(self, path: str, body):
+        return self.request("POST", path, body)
+
+    def patch(self, path: str, body):
+        return self.request("PATCH", path, body)
+
+
+class Local:
+    """Inside OpenProject, from where the server runs: for settings and access tokens."""
+
+    def __init__(self, run: list[str]):
+        self.run = list(run)
+
+    def server_side(self, request: dict) -> dict:
+        script = SERVER_SIDE % base64.b64encode(json.dumps(request).encode()).decode()
+        try:
+            done = subprocess.run(self.run + ["bundle", "exec", "rails", "runner", "-"], input=script,
+                                  capture_output=True, text=True)
+        except FileNotFoundError as exc:
+            raise PlanningError(f"cannot run {self.run[0]}: {exc}") from None
+        for line in done.stdout.splitlines():
+            if line.startswith(MARK):
+                return json.loads(line[len(MARK):])
+        # Never echo standard output: it may hold a token.
+        raise PlanningError(f"could not work inside OpenProject ({' '.join(self.run)}): {done.stderr.strip()[-300:]}")
+
+
+def strong_password() -> str:
+    return secrets.token_urlsafe(24) + "aA1!"
+
+
+def read_secret(path: Path) -> str | None:
+    try:
+        text = path.read_text().strip()
+    except (FileNotFoundError, PermissionError):
+        return None
+    return text or None
+
+
+def write_secret(path: Path, text: str) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.touch(mode=0o600, exist_ok=True)
+    path.chmod(0o600)
+    path.write_text(text)
+
+
+def ident(link: dict | None) -> int | None:
+    """The number at the end of a link such as /api/v3/users/7."""
+    href = (link or {}).get("href")
+    return int(href.rstrip("/").rsplit("/", 1)[1]) if href else None
+
+
+class Structure:
+    def __init__(self, cfg: dict, api, local, apply: bool, out=print):
+        self.cfg, self.api, self.local, self.apply, self.out = cfg, api, local, apply, out
+        self.plan = cfg.get("planning")
+        if not self.plan:
+            raise ConfigError("the file has no `planning` section; see gitlab/platform.example.yml")
+        self.changes: list[str] = []
+        self.warnings: list[str] = []
+        self.teams = list(self.plan.get("teams") or [])
+        self.usernames = self.plan.get("usernames") or {}
+        self.admin = {**DEFAULT_ADMIN, **(self.plan.get("admin") or {})}
+        self.roles = {**DEFAULT_ROLES, **(self.plan.get("roles") or {})}
+        self.products_parent = {"identifier": "products", "name": "Products", **(self.plan.get("products_project") or {})}
+        self.customers_parent = {"identifier": "customers", "name": "Customers", **(self.plan.get("customers_project") or {})}
+        self.customer_prefix = self.plan.get("customer_prefix", "cust-")
+        self.signed_in = False
+        self.users: dict[str, dict] = {}       # login -> account
+        self.groups: dict[str, dict] = {}      # name -> group
+        self.role_ids: dict[str, int] = {}     # role name -> id
+        self.projects: dict[int, dict] = {}    # id -> project
+        self.memberships: dict[int, list[dict]] = {}   # project id -> memberships
+        errors = [f"planning.teams: no such team {t!r}" for t in self.teams if t not in cfg["teams"]]
+        if not self.teams:
+            errors.append("planning.teams: name at least one team")
+        for area in ("products", "customers"):
+            errors += [f"planning.roles.{area}: no such team {t!r} in planning.teams"
+                       for t in self.roles.get(area) or {} if t not in self.teams]
+        for identifier in [self.products_parent["identifier"], self.customers_parent["identifier"],
+                           *(p for p in cfg.get("products") or {}),
+                           *(self.customer_prefix + c for c in cfg.get("customers") or {})]:
+            if not IDENTIFIER.match(str(identifier)):
+                errors.append(f"planning: {identifier!r} cannot be a project identifier "
+                              "(lowercase letters, digits, - or _, starting with a letter)")
+        clash = set(cfg.get("products") or {}) & {self.products_parent["identifier"], self.customers_parent["identifier"]}
+        errors += [f"planning: product {p!r} has the same identifier as a parent project" for p in sorted(clash)]
+        if errors:
+            raise ConfigError("\n".join(errors))
+
+    # ------------------------------------------------------------ reporting
+
+    def change(self, message: str) -> None:
+        self.changes.append(message)
+        self.out(f"  {'changed ' if self.apply else 'would   '} {message}")
+
+    def warn(self, message: str) -> None:
+        self.warnings.append(message)
+        self.out(f"  WARNING   {message}")
+
+    # ------------------------------------------------------------ what the file asks for
+
+    def op_user(self, username: str) -> str:
+        return self.usernames.get(username, username)
+
+    def members(self, team: str) -> list[str]:
+        return [self.op_user(u) for u in (self.cfg["teams"][team] or {}).get("members") or []]
+
+    def isolated(self) -> dict[str, list[str]]:
+        return {name: [self.op_user(u) for u in (entry or {}).get("members") or []]
+                for name, entry in sorted((self.cfg.get("customers") or {}).items()) if (entry or {}).get("isolated")}
+
+    def everyone(self) -> list[str]:
+        """Who has a place in planning: the listed teams and the people of isolated customers."""
+        people = [u for team in self.teams for u in self.members(team)]
+        people += [u for members in self.isolated().values() for u in members]
+        return sorted(set(people))
+
+    def product_access(self) -> dict[str, str]:
+        """Group -> role, in every product's project."""
+        return dict(self.roles.get("products") or {})
+
+    def customer_access(self, customer: str) -> tuple[dict[str, str], dict[str, str]]:
+        """(group -> role, person -> role) for one customer, and for every project inside it.
+
+        The same rule as in GitLab, the documents and chat. Teams GitLab invites into the
+        customers group see every customer. The default team, and teams that have a role here
+        but none in GitLab (project managers), see every customer that is not isolated. An
+        isolated customer is otherwise open only to the people listed under it; each of them
+        gets the role their team has for customers.
+        """
+        roles = self.roles.get("customers") or {}
+        team_role = self.roles.get("customer_team", "Member")
+        sees_all = [t for t in (self.cfg.get("access") or {}).get("customers") or {} if t in self.teams]
+        groups = {team: roles.get(team, team_role) for team in sees_all}
+        people: dict[str, str] = {}
+        isolated = self.isolated()
+        if customer in isolated:
+            for person in isolated[customer]:
+                own = [t for t in self.teams if t in roles and t not in sees_all and person in self.members(t)]
+                if not any(person in self.members(t) for t in sees_all):
+                    people[person] = roles[own[0]] if own else team_role
+        else:
+            default_team = self.cfg.get("customer_default_team")
+            if default_team in self.teams:
+                groups.setdefault(default_team, roles.get(default_team, team_role))
+            for team in roles:
+                groups.setdefault(team, roles[team])
+        return groups, people
+
+    def settings(self) -> dict[str, object]:
+        wanted: dict[str, object] = {"self_registration": 0}      # 0: nobody registers by themselves
+        if self.plan.get("gitlab_tab", True):
+            wanted["gitlab_module"] = True
+        if "require_two_factor" in self.plan:
+            wanted["two_factor_enforced"] = bool(self.plan["require_two_factor"])
+        return wanted
+
+    # ------------------------------------------------------------ signing in
+
+    def sign_in(self) -> bool:
+        """Use the tools' access token. Returns False when the account has still to be made."""
+        self.out("Administrator account for the tools")
+        token_file = Path(self.admin["token_file"])
+        token = os.environ.get("OPENPROJECT_TOKEN") or read_secret(token_file)
+        if token:
+            self.api.token = token
+            try:
+                me = self.api.get("/users/me")
+            except ApiError as exc:
+                if exc.status != 401:
+                    raise
+                me = None
+            if me and me.get("admin"):
+                self.signed_in = True
+                return True
+            if me:
+                raise PlanningError(f"{me.get('login')} is not an OpenProject administrator; the tools need one")
+        self.change(f"account {self.admin['login']}: create as administrator, access token kept in "
+                    f"{token_file} (root only)")
+        return False
+
+    def server_side(self, need_account: bool) -> None:
+        """One visit inside the server: read the settings, and when applying, set them and make the account."""
+        self.out("Settings")
+        request: dict = {}
+        if need_account and self.apply:
+            request["accounts"] = [{"login": self.admin["login"], "mail": self.admin["email"], "firstname": "Matrix",
+                                    "lastname": "Tools", "admin": True, "create": True, "token_name": "matrix-tools"}]
+        answer = self.local.server_side(request)
+        current = answer.get("settings") or {}
+        to_set: dict[str, object] = {}
+        for key, value in self.settings().items():
+            if key == "gitlab_module":
+                modules = list(current.get("default_projects_modules") or [])
+                if "gitlab" not in modules:
+                    self.change("setting: new projects get the GitLab tab")
+                    to_set["default_projects_modules"] = modules + ["gitlab"]
+            elif current.get(key) != value:
+                self.change(f"setting {key}: {json.dumps(value)}")
+                to_set[key] = value
+        if to_set and self.apply:
+            answer["errors"] = (answer.get("errors") or []) + (self.local.server_side({"set": to_set}).get("errors") or [])
+        for error in answer.get("errors") or []:
+            self.warn(f"inside OpenProject: {error}")
+        made = (answer.get("tokens") or {}).get(self.admin["login"])
+        if made:
+            write_secret(Path(self.admin["token_file"]), made["value"] + "\n")
+            self.api.token = made["value"]
+            self.signed_in = True
+        elif need_account and self.apply:
+            raise PlanningError(f"the account {self.admin['login']} could not be made; see the warnings above")
+
+    # ------------------------------------------------------------ doing it
+
+    def ensure_accounts(self) -> None:
+        self.out("Accounts")
+        if self.signed_in:
+            self.users = {u["login"]: u for u in self.api.all("/users") if u.get("login")}
+        managed = {self.op_user(u["username"]): u for u in self.cfg.get("users") or []}
+        for login in self.everyone():
+            found = self.users.get(login)
+            if found:
+                if found.get("status") == "locked":
+                    self.warn(f"account {login} is locked in OpenProject but is in the file")
+                continue
+            source = managed.get(login)
+            if source is None:
+                self.warn(f"{login} has no OpenProject account and is not under `users`; skipped")
+                continue
+            self.change(f"account {login}: create (random password; set one in OpenProject or reset it)")
+            self.users[login] = {"id": None, "login": login}
+            if self.apply:
+                first, _, last = source["name"].partition(" ")
+                self.users[login] = self.api.post("/users", {
+                    "login": login, "email": source["email"], "firstName": first, "lastName": last or first,
+                    "admin": False, "status": "active", "password": strong_password()})
+
+    def ensure_groups(self) -> None:
+        self.out("Groups and members")
+        if self.signed_in:
+            self.groups = {g["name"]: g for g in self.api.all("/groups")}
+            # The list may leave the members out; each group by itself always names them.
+            self.groups = {name: self.api.get(f"/groups/{g['id']}") if name in self.teams else g
+                           for name, g in self.groups.items()}
+        by_id = {u["id"]: login for login, u in self.users.items() if u.get("id")}
+        for team in self.teams:
+            wanted = [u for u in self.members(team) if u in self.users]
+            group = self.groups.get(team)
+            if group is None:
+                self.change(f"group {team}: create")
+                group = {"id": None, "name": team, "_links": {"members": []}}
+                if self.apply:
+                    group = self.api.post("/groups", {"name": team})
+                self.groups[team] = group
+            have_ids = [ident(m) for m in (group.get("_links") or {}).get("members") or []]
+            have = {by_id.get(i, f"account {i}") for i in have_ids}
+            missing = [u for u in wanted if u not in have]
+            for login in missing:
+                self.change(f"group {team}: add {login}")
+            for login in sorted(have - set(self.members(team))):
+                self.warn(f"group {team}: {login} is a member but is not in the file")
+            if missing and self.apply:
+                ids = have_ids + [self.users[u]["id"] for u in missing]
+                self.groups[team] = self.api.patch(f"/groups/{group['id']}", {
+                    "_links": {"members": [{"href": f"/api/v3/users/{i}"} for i in ids]}})
+
+    def project(self, identifier: str, name: str, parent: dict | None, parent_planned: bool = False) -> dict | None:
+        """Make sure a private project exists; returns it, or None while it is only planned."""
+        found = next((p for p in self.projects.values() if p["identifier"] == identifier), None)
+        if found:
+            if not found.get("active", True):
+                self.warn(f"project {identifier} is archived in OpenProject but is in the file")
+            elif found.get("public"):
+                self.warn(f"project {identifier} is public: everybody who signs in can see it")
+            if parent and parent.get("id") and ident((found.get("_links") or {}).get("parent")) != parent["id"]:
+                self.warn(f"project {identifier} is not inside {parent['identifier']}; left where it is")
+            return found
+        self.change(f"project {identifier}: create{' inside ' + parent['identifier'] if parent else ''}")
+        if not self.apply or parent_planned:
+            return None
+        body: dict = {"name": name, "identifier": identifier, "public": False}
+        if parent:
+            body["_links"] = {"parent": {"href": f"/api/v3/projects/{parent['id']}"}}
+        made = self.api.post("/projects", body)
+        self.projects[made["id"]] = made
+        return made
+
+    def inside(self, project: dict) -> list[dict]:
+        """Every project below this one, at any depth: the engagements people create by hand."""
+        found, level = [], [project["id"]]
+        while level:
+            children = [p for p in self.projects.values()
+                        if ident((p.get("_links") or {}).get("parent")) in level and p.get("active", True)]
+            found += children
+            level = [p["id"] for p in children]
+        return sorted(found, key=lambda p: p["identifier"])
+
+    def ensure_members(self, label: str, project: dict | None, groups: dict[str, str], people: dict[str, str]) -> None:
+        """Give the named groups and people their role in one project, and name who else is in it."""
+        wanted: list[tuple[str, str, dict | None, str]] = []      # (kind, name, principal, role)
+        wanted += [("groups", team, self.groups.get(team), role) for team, role in sorted(groups.items())]
+        wanted += [("users", login, self.users.get(login), role) for login, role in sorted(people.items())
+                   if login in self.users]
+        current = {(m["_links"]["principal"]["href"].split("/")[-2], ident(m["_links"]["principal"])): m
+                   for m in self.memberships.get((project or {}).get("id"), [])}
+        expected_users = {login for team in groups for login in self.members(team)} | set(people)
+        expected_users.add(self.admin["login"])      # OpenProject may add whoever creates a project
+        for kind, name, principal, role in wanted:
+            what = f"group {name}" if kind == "groups" else name
+            membership = current.get((kind, (principal or {}).get("id")))
+            if membership is None:
+                self.change(f"project {label}: {what} becomes {role}")
+                if self.apply and project and principal and principal.get("id"):
+                    self.api.post("/memberships", {"_links": {
+                        "project": {"href": f"/api/v3/projects/{project['id']}"},
+                        "principal": {"href": f"/api/v3/{kind}/{principal['id']}"},
+                        "roles": [{"href": f"/api/v3/roles/{self.role_ids[role]}"}]}})
+                continue
+            have = {ident(r) for r in membership["_links"].get("roles") or []}
+            if self.role_ids[role] not in have:
+                self.change(f"project {label}: {what} becomes {role}")
+                if self.apply:
+                    self.api.patch(f"/memberships/{membership['id']}", {"_links": {
+                        "roles": [{"href": f"/api/v3/roles/{self.role_ids[role]}"}]}})
+        users_by_id = {u["id"]: login for login, u in self.users.items() if u.get("id")}
+        groups_by_id = {g["id"]: name for name, g in self.groups.items() if g.get("id")}
+        for (kind, principal_id), _ in sorted(current.items(), key=lambda item: (item[0][0], item[0][1] or 0)):
+            if kind == "groups" and groups_by_id.get(principal_id) not in groups:
+                self.warn(f"project {label}: group {groups_by_id.get(principal_id, principal_id)} is a member "
+                          "but the file gives it no place here")
+            elif kind == "users" and users_by_id.get(principal_id) not in expected_users:
+                self.warn(f"project {label}: {users_by_id.get(principal_id, principal_id)} is a member "
+                          "but the file gives them no place here")
+
+    def ensure_projects(self) -> None:
+        if self.signed_in:
+            self.projects = {p["id"]: p for p in self.api.all("/projects")}
+            self.role_ids = {r["name"]: r["id"] for r in self.api.all("/roles")}
+            for membership in self.api.all("/memberships"):
+                project_id = ident(membership["_links"].get("project"))
+                if project_id:
+                    self.memberships.setdefault(project_id, []).append(membership)
+            used = {self.roles.get("customer_team", "Member"), *self.product_access().values(),
+                    *(self.roles.get("customers") or {}).values()}
+            unknown = sorted(r for r in used if r not in self.role_ids)
+            if unknown:
+                raise PlanningError(f"planning.roles: OpenProject has no role named {', '.join(unknown)} "
+                                    f"(it has: {', '.join(sorted(self.role_ids))})")
+
+        self.out("Products")
+        parent = self.project(self.products_parent["identifier"], self.products_parent["name"], None)
+        for product in sorted(self.cfg.get("products") or {}):
+            project = self.project(product, product, parent or self.products_parent, parent_planned=parent is None)
+            self.ensure_members(product, project, self.product_access(), {})
+
+        self.out("Customers")
+        parent = self.project(self.customers_parent["identifier"], self.customers_parent["name"], None)
+        for customer in sorted(self.cfg.get("customers") or {}):
+            identifier = self.customer_prefix + customer
+            project = self.project(identifier, customer, parent or self.customers_parent, parent_planned=parent is None)
+            groups, people = self.customer_access(customer)
+            self.ensure_members(identifier, project, groups, people)
+            for engagement in self.inside(project) if project else []:
+                self.ensure_members(f"{identifier} / {engagement['identifier']}", engagement, groups, people)
+
+    def run(self) -> None:
+        need_account = not self.sign_in()
+        self.server_side(need_account)
+        self.ensure_accounts()
+        self.ensure_groups()
+        self.ensure_projects()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["plan", "apply", "account"])
+    parser.add_argument("--config", required=True, type=Path)
+    args = parser.parse_args(argv)
+    apply = args.command != "plan"
+    try:
+        cfg = load_config(args.config)
+        plan = cfg.get("planning") or {}
+        structure = Structure(cfg, Api(plan.get("url", "http://localhost:8085")),
+                              Local(plan["run"] if "run" in plan else DEFAULT_RUN), apply)
+        if args.command == "account":
+            if not structure.sign_in():      # makes the tools' account if it is missing, and nothing else
+                answer = structure.local.server_side({"accounts": [{
+                    "login": structure.admin["login"], "mail": structure.admin["email"], "firstname": "Matrix",
+                    "lastname": "Tools", "admin": True, "create": True, "token_name": "matrix-tools"}]})
+                made = (answer.get("tokens") or {}).get(structure.admin["login"])
+                if not made:
+                    raise PlanningError("; ".join(answer.get("errors") or ["the account could not be made"]))
+                write_secret(Path(structure.admin["token_file"]), made["value"] + "\n")
+        else:
+            structure.run()
+    except ConfigError as exc:
+        print(f"Configuration problem:\n{exc}", file=sys.stderr)
+        return 1
+    except (PlanningError, FileNotFoundError) as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    print(f"\n{len(structure.changes)} {'changed' if apply else 'to change'}, {len(structure.warnings)} warning(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
