@@ -25,6 +25,11 @@ needs no Nextcloud password, and it needs the **Team folders** app (`groupfolder
 | `areas.<name>.edit` | Who may change that area; everybody else reads it |
 | `isolated: true` on a customer | That customer's folder is hidden from teams that GitLab does not invite into `customers/` |
 
+A team marked `gitlab: false` under `teams` (project managers) is a group here like any other
+and its people get no GitLab account. They read what everybody reads and write where `edit`
+says; with `Projects: {edit: all}` that is where their project work goes. To let one of them
+see an isolated customer, list the person under that customer's `members`.
+
 ```
 Engineering
   Handbook      how we work: access, the GitLab manual, tool guides
@@ -79,8 +84,8 @@ Nextcloud refers to GitLab's inventory; it does not keep its own copy.
 sudo python3 nextcloud/simulate.py --config gitlab/platform.example.yml
 ```
 
-Signs in as the example developer, lead, release manager, security reviewer and the developer
-assigned to the isolated customer, through the same door a person's computer uses (WebDAV),
+Signs in as the example developer, lead, release manager, security reviewer, the developer
+assigned to the isolated customer and two project managers who have no GitLab account, through the same door a person's computer uses (WebDAV),
 and tries what each should and should not be able to do. Prints PASS or FAIL per scenario.
 To sign in it replaces the passwords of the example accounts it uses with random ones, never
 shown and replaced again at the end (Nextcloud does not issue an app password without the

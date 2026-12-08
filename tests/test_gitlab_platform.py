@@ -367,6 +367,38 @@ class ExampleConfiguration(unittest.TestCase):
         self.assertTrue(any("teams/leads: mallory is a member but is not in the file" in w for w in plan.warnings))
 
 
+class TeamsOutsideGitLab(unittest.TestCase):
+    """Project managers plan and talk; they have no account, group or role in GitLab."""
+
+    def setUp(self):
+        self.cfg = P.load_config(EXAMPLE)
+        self.fake = FakeGitLab()
+        run(self.fake, self.cfg, apply=True)
+
+    def test_they_get_no_account_no_group_and_no_membership(self):
+        self.assertEqual(P.outside_gitlab(self.cfg), {"pam", "pete"})
+        names = {u["username"] for u in self.fake.users.values()}
+        self.assertFalse({"pam", "pete"} & names)
+        self.assertIn("dana", names)
+        groups = {g["full_path"]: g["id"] for g in self.fake.groups.values()}
+        self.assertNotIn("teams/project-managers", groups)
+        # pam manages the isolated customer bank-b: listed there for chat and documents, absent here.
+        self.assertIn("pam", self.cfg["customers"]["bank-b"]["members"])
+        self.assertEqual([m["username"] for m in self.fake.members[groups["teams/bank-b"]]], ["devi"])
+        again, _ = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(again.changes, [])
+
+    def test_someone_who_is_also_in_a_gitlab_team_keeps_gitlab(self):
+        self.cfg["teams"]["project-managers"]["members"].append("lee")
+        self.assertEqual(P.outside_gitlab(self.cfg), {"pam", "pete"})
+
+    def test_opentofu_leaves_them_out_the_same_way(self):
+        main = (REPO / "gitlab" / "opentofu" / "main.tf").read_text()
+        self.assertIn("if !contains(local.outside_gitlab, u.username)", main)
+        self.assertIn("teams_json = jsonencode(local.gitlab_teams)", main)   # nor are they named to pipelines
+        self.assertNotIn("for team, spec in local.cfg.teams : team => try(spec.members, []) }", main)
+
+
 class ConfigurationValidation(unittest.TestCase):
     def load(self, mutate):
         cfg = yaml.safe_load(EXAMPLE.read_text())
@@ -387,6 +419,8 @@ class ConfigurationValidation(unittest.TestCase):
             (lambda c: c["branches"]["product"][0].update({"push": "owner"}), "push must be"),
             (lambda c: c["groups"].update({"admin": "admin"}), "GitLab reserves"),
             (lambda c: c["groups"].update({"products": "projects"}), "GitLab reserves"),
+            (lambda c: c["access"]["customers"].update({"project-managers": "developer"}), "cannot have a role in GitLab"),
+            (lambda c: c.update({"customer_default_team": "project-managers"}), "is marked `gitlab: false`"),
         ]
         for mutate, message in cases:
             with self.assertRaises(P.ConfigError) as ctx:

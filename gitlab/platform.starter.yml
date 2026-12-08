@@ -44,6 +44,9 @@ teams:
   security:         {members: []}
   release-managers: {members: []}
   agents:           {members: []}
+  # gitlab: false = this team has no place in GitLab. Its people get no GitLab account and
+  # no group there; they exist in the documents, the chat and the project planning only.
+  project-managers: {members: [], gitlab: false}
 
 # Which team gets which role in which area. On GitLab Free, protected branches
 # distinguish only Developer and Maintainer, so "who may merge" means Maintainer.
@@ -135,7 +138,7 @@ documents:
   empty_home_for_new_accounts: true   # no Nextcloud sample files in a new person's home
   readme_files: true             # a short Readme.md in each area saying what belongs there
   templates: true                # starting documents in Templates (root-cause report, release notes, ...)
-  teams: [developers, leads, architects, security, release-managers]
+  teams: [developers, leads, architects, security, release-managers, project-managers]
   # Everybody reads everything, except isolated customers. `edit` names who may also change
   # an area; `all` means every team.
   areas:
@@ -169,14 +172,16 @@ chat:
   url: http://localhost:8065           # where Mattermost answers, from the machine it runs on
   # publish_url: https://chat.example.com   # where a pipeline job reaches it
   team: {name: engineering, display_name: Engineering}
-  teams: [developers, leads, architects, security, release-managers]
+  teams: [developers, leads, architects, security, release-managers, project-managers]
   channels:
     announcements: {purpose: "News for everybody. By convention only leads post here."}
     releases:      {purpose: "Every published product version, with links to GitLab and the documents.", post: true}
     support:       {purpose: "Questions about running the products at customers."}
     platform:      {private: true, members: [leads], purpose: "Changes to the platform itself."}
   product_channels:  {suffix: -dev}    # payments-dev, wallet-dev, ...
-  customer_channels: {prefix: cust-}   # cust-bank-a, ...: private
+  # cust-bank-a, ...: private. `teams` are teams without a role in GitLab that join every
+  # customer's channel, except an isolated customer's (list the person under that customer).
+  customer_channels: {prefix: cust-, teams: [project-managers]}
   # The open-source edition cannot force two-factor authentication on. With this, every preview
   # names the people who have not switched it on for themselves.
   require_two_factor: true

@@ -32,6 +32,11 @@ invited into the `customers` group, plus the customer's own team when it is `iso
 `customer_default_team` when it is not. A developer who is not on an isolated customer's team
 does not see that its channel exists.
 
+A team marked `gitlab: false` under `teams` (project managers) has no place in GitLab at all,
+so nothing above gives it a customer. Name it under `chat.customer_channels.teams`: its people
+join every customer's channel, except an isolated customer's. For that one, list the person
+under the customer's `members`; GitLab ignores them there.
+
 ## Rules it follows
 
 - It never deletes a channel, a team or an account, and never removes anybody from a channel.
@@ -105,10 +110,11 @@ sudo python3 mattermost/simulate.py --config gitlab/platform.example.yml
 ```
 
 Acts as a developer, a developer on an isolated customer's team and a lead, through
-Mattermost's own API, and checks 15 things: each finds exactly their channels and can write
+Mattermost's own API, and checks 16 things: each finds exactly their channels and can write
 there; the isolated customer's channel cannot be found, searched, read, joined or written to
 by an outsider, even with its internal id; a stranger cannot register; a member cannot read
-the posting addresses; and one channel's posting address cannot write into another channel.
+the posting addresses; one channel's posting address cannot write into another channel; and a
+project manager, who has no GitLab account, is in exactly the channels the file gives them.
 
 One scenario records a limit instead of a rule. In this edition any member of a private
 channel can add a colleague to it, and the server cannot be told otherwise. The simulation

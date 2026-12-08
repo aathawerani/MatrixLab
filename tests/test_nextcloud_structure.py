@@ -163,9 +163,11 @@ class ExampleStructure(unittest.TestCase):
     def test_apply_builds_groups_folders_and_files_then_finds_nothing_to_change(self):
         run(self.fake, self.cfg, apply=True)
         self.assertEqual(sorted(self.fake.groups),
-                         ["architects", "bank-b", "developers", "leads", "publishers", "release-managers", "security"])
+                         ["architects", "bank-b", "developers", "leads", "project-managers", "publishers",
+                          "release-managers", "security"])
         self.assertEqual(self.fake.groups["developers"], ["dana", "devi"])
-        self.assertEqual(self.fake.groups["bank-b"], ["devi"])
+        self.assertEqual(self.fake.groups["bank-b"], ["devi", "pam"])
+        self.assertEqual(self.fake.groups["project-managers"], ["pam", "pete"])
         self.assertNotIn("agent-coder", self.fake.users)  # agents are not a documents team
         root = f"{DATA}/__groupfolders/1"
         for path in ("Handbook", "Products/payments/Overview", "Products/payments/v2.3", "Products/wallet/v1.8",
@@ -202,10 +204,19 @@ class ExampleStructure(unittest.TestCase):
         self.assertTrue(can("sam", "Customers/bank-b/Profile", "read"))       # so does security, read-only
         self.assertFalse(can("sam", "Customers/bank-b/Profile", "write"))
 
+    def test_project_managers_have_no_gitlab_account_and_work_in_the_documents_like_everybody(self):
+        run(self.fake, self.cfg, apply=True)
+        can = self.fake.can
+        self.assertTrue(can("pete", "Projects", "create"))
+        self.assertTrue(can("pete", "Customers/bank-a/Profile", "read"))
+        self.assertFalse(can("pete", "Customers/bank-a/Profile", "write"))
+        self.assertFalse(can("pete", "Customers/bank-b", "read"))             # isolated, and not assigned
+        self.assertTrue(can("pam", "Customers/bank-b/Profile", "read"))       # assigned to bank-b
+
     def test_passwords_never_appear_in_a_command(self):
         run(self.fake, self.cfg, apply=True)
         secrets_used = {env["NC_PASS"] for _, env in self.fake.calls if env.get("NC_PASS")}
-        self.assertEqual(len(secrets_used), 7)  # one per account, all different
+        self.assertEqual(len(secrets_used), 9)  # one per account, all different
         token = Path(self.cfg["documents"]["publish"]["token_file"])
         for args, _ in self.fake.calls:
             self.assertNotIn(token.read_text().strip(), args)
@@ -358,7 +369,7 @@ class NextcloudSimulation(unittest.TestCase):
     def test_every_scenario_passes_when_nextcloud_enforces_the_structure(self):
         sim, code, fake, before, text = self.play()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"D{n}" for n in range(1, 20)])
+        self.assertEqual([r[0] for r in sim.results], [f"D{n}" for n in range(1, 24)])
         self.assertEqual(fake.files, before)                      # its test files are removed again
         for user, history in fake.tokens.items():
             self.assertEqual(len(history), 2, user)        # the password used is replaced when the run ends
@@ -373,7 +384,7 @@ class NextcloudSimulation(unittest.TestCase):
         sim, code, _, _, text = self.play(enforce=False)
         self.assertEqual(code, 1)
         failed = {r[0] for r in sim.results if not r[4]}
-        self.assertEqual(failed, {"D3", "D5", "D9", "D12", "D13", "D14", "D16", "D19"}, text)
+        self.assertEqual(failed, {"D3", "D5", "D9", "D12", "D13", "D14", "D16", "D19", "D22"}, text)
 
     def test_a_failed_sign_in_is_not_mistaken_for_a_refusal(self):
         sim = SIM.Simulation(example_cfg(), None, out=lambda line: None, run_id="1")

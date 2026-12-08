@@ -200,10 +200,10 @@ class ExampleCompany(unittest.TestCase):
 
     def test_everybody_gets_an_account_and_joins_the_team_except_agents(self):
         names = {u["username"] for u in self.server.users.values()}
-        self.assertEqual(names, {"matrix-tools", "dana", "devi", "lee", "ari", "sam", "rita"})
+        self.assertEqual(names, {"matrix-tools", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete"})
         team = next(iter(self.server.teams.values()))
         self.assertEqual((team["name"], team["type"]), ("engineering", "I"))  # by invitation only
-        self.assertEqual(len(self.server.team_members[team["id"]]), 7)
+        self.assertEqual(len(self.server.team_members[team["id"]]), 9)
 
     def test_channels_follow_the_file_the_products_and_the_customers(self):
         kinds = {c["name"]: c["type"] for c in self.server.channels.values()}
@@ -212,10 +212,20 @@ class ExampleCompany(unittest.TestCase):
 
     def test_a_customer_channel_holds_exactly_the_people_who_see_that_customer_in_gitlab(self):
         self.assertEqual(self.server.members_of("cust-bank-a"),
-                         ["ari", "dana", "devi", "lee", "matrix-tools", "rita", "sam"])
+                         ["ari", "dana", "devi", "lee", "matrix-tools", "pam", "pete", "rita", "sam"])
         # bank-b is isolated: dana, a developer who is not on its team, is not in its channel.
-        self.assertEqual(self.server.members_of("cust-bank-b"), ["ari", "devi", "lee", "matrix-tools", "rita", "sam"])
+        self.assertEqual(self.server.members_of("cust-bank-b"),
+                         ["ari", "devi", "lee", "matrix-tools", "pam", "rita", "sam"])
         self.assertEqual(self.server.members_of("platform"), ["lee", "matrix-tools"])
+
+    def test_project_managers_have_no_role_in_gitlab_and_still_join_the_customers_they_manage(self):
+        self.assertIs(self.cfg["teams"]["project-managers"]["gitlab"], False)
+        self.assertNotIn("project-managers", self.cfg["access"]["customers"])
+        for channel in ("announcements", "payments-dev", "cust-bank-a"):
+            self.assertIn("pete", self.server.members_of(channel), channel)
+        # An isolated customer: only the project manager listed under that customer.
+        self.assertIn("pam", self.server.members_of("cust-bank-b"))
+        self.assertNotIn("pete", self.server.members_of("cust-bank-b"))
 
     def test_pipelines_get_a_locked_webhook_per_channel_they_post_to_and_the_addresses_are_kept_private(self):
         posting = {self.server.channels[h["channel_id"]]["name"] for h in self.server.hooks.values()}
@@ -331,7 +341,7 @@ class Drift(unittest.TestCase):
         again, _ = run(self.cfg, self.server, apply=False)
         self.assertEqual(again.changes, [])
         self.assertEqual(again.warnings, [f"{u} has not switched on two-factor authentication"
-                                          for u in ("ari", "dana", "devi", "rita", "sam")])
+                                          for u in ("ari", "dana", "devi", "pam", "pete", "rita", "sam")])
         # The tools' own account is not a person and is not chased.
         self.assertFalse([w for w in again.warnings if "matrix-tools" in w])
 
@@ -493,10 +503,11 @@ class ChatSimulation(unittest.TestCase):
     def test_every_scenario_passes_against_a_server_that_behaves(self):
         sim, code, chat, text = self.play()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"C{n}" for n in range(1, 16)])
+        self.assertEqual([r[0] for r in sim.results], [f"C{n}" for n in range(1, 17)])
         self.assertEqual((sim.outsider, sim.insider, sim.secret, sim.team_only, sim.lead),
                          ("dana", "devi", "cust-bank-b", "platform", "lee"))
-        self.assertIn("15 of 15 scenarios went as the structure says.", text)
+        self.assertEqual(sim.manager, "pete")       # a project manager who is not on the isolated customer
+        self.assertIn("16 of 16 scenarios went as the structure says.", text)
         # Nothing reached the isolated customer's channel except its own member's message.
         self.assertEqual([m for c, m in chat.messages if c == "cust-bank-b"], ["sim-1 hello from devi"])
         self.assertEqual(len(chat.posts), 3)                       # every message it wrote is queued for deletion

@@ -191,6 +191,11 @@ class Simulation:
         self.team_only = restricted[0] if restricted else None    # e.g. the leads' platform channel
         self.lead = next((u for u in everyone if self.team_only
                           and u in self.tool.channel_members(wanted[self.team_only])), None)
+        # Someone from a team that has no place in GitLab (a project manager), outside the secret if possible.
+        teams = cfg["teams"]
+        managers = [self.tool.mm_user(u) for team in cfg["chat"].get("teams") or []
+                    if (teams.get(team) or {}).get("gitlab") is False for u in (teams.get(team) or {}).get("members") or []]
+        self.manager = next((u for u in managers if u not in inside), managers[0] if managers else None)
         self.posting = next((n for n, s in wanted.items() if s["post"] and not s["private"]), None)
 
     def record(self, sid: str, text: str, expected: str, observed: str, ok: bool) -> None:
@@ -272,6 +277,12 @@ class Simulation:
         else:
             self.record("C15", f"{ins}, a member, adds {out} to {self.secret}", "refused or reported",
                         self.describe(status), status in REFUSED)
+
+        # -- chat is also for people who have no GitLab account
+        if self.manager:
+            expected, seen = self.member_of(self.manager), s.sign_in(self.manager).channels() & set(self.wanted)
+            self.record("C16", f"{self.manager}, who has no GitLab account, is in the channels the file gives them, "
+                               "and only those", ", ".join(sorted(expected)), ", ".join(sorted(seen)), seen == expected)
 
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")

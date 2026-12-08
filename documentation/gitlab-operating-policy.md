@@ -59,6 +59,8 @@ teams/                      membership only; no code
   security                  approve security-sensitive changes
   release-managers          create release and customer branches, tags
   agents                    bot accounts used by AI coding agents (see section 11)
+                            (project managers are a team too, marked `gitlab: false`: they have no
+                            account or group here, only in the documents, chat and project planning)
 products/                   one repository per product
   payments
   wallet

@@ -23,7 +23,14 @@ locals {
 
   # Omit the customers / users keys entirely if there are none.
   customers = try(local.cfg.customers, {})
-  users     = { for u in try(local.cfg.users, []) : u.username => u }
+  # A team marked `gitlab: false` (project managers, say) lives only in the other tools.
+  # People who are in no other team get nothing in GitLab: no account, no membership.
+  gitlab_teams = { for team, spec in local.cfg.teams : team => try(spec.members, []) if try(spec.gitlab, true) }
+  outside_gitlab = setsubtract(
+    flatten([for team, spec in local.cfg.teams : try(spec.members, []) if !try(spec.gitlab, true)]),
+    flatten(values(local.gitlab_teams)),
+  )
+  users = { for u in try(local.cfg.users, []) : u.username => u if !contains(local.outside_gitlab, u.username) }
 
   # Top-level paths GitLab refuses for groups.
   reserved_top_level = [
@@ -44,8 +51,10 @@ locals {
 
   # Teams: the configured ones, plus one per isolated customer.
   teams = merge(
-    { for team, spec in local.cfg.teams : team => try(spec.members, []) },
-    { for cust, entry in local.customers : cust => try(entry.members, []) if try(entry.isolated, false) },
+    local.gitlab_teams,
+    { for cust, entry in local.customers : cust => [
+      for member in try(entry.members, []) : member if !contains(local.outside_gitlab, member)
+    ] if try(entry.isolated, false) },
   )
   # A member's role inside the team group caps what an invitation of that team can give:
   # GitLab grants the lower of "role in the team" and "role the team was invited with".
@@ -419,7 +428,7 @@ resource "gitlab_repository_file" "ci_policy" {
     image      = local.policy_image
     agent_team = local.agent_team
     # Only the teams from the file: customer teams are not published to every pipeline.
-    teams_json = jsonencode({ for team, spec in local.cfg.teams : team => try(spec.members, []) })
+    teams_json = jsonencode(local.gitlab_teams)
     script     = indent(6, trimspace(file("${local.policy_dir}/policy_check.py")))
 
     publish_script  = indent(6, trimspace(file("${local.policy_dir}/publish_documents.py")))

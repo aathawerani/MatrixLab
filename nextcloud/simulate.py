@@ -103,6 +103,10 @@ class Simulation:
         self.lead = cast.get("lead") or first("leads")
         self.release_manager = cast.get("release_manager") or first("release-managers")
         self.security = cast.get("security") or first("security")
+        # People in a team that has no place in GitLab (project managers): documents are for them too.
+        self.outside_gitlab = [names.get(u, u) for team in doc.get("teams") or []
+                               if (teams.get(team) or {}).get("gitlab") is False
+                               for u in (teams.get(team) or {}).get("members") or []]
         self.written: list[tuple[str, str]] = []
 
     # ------------------------------------------------------------ recording
@@ -184,6 +188,20 @@ class Simulation:
                 self.may("D17", lead, "write", f"{path}/Profile", True, "(leads see every customer)")
                 self.may("D18", sec, "see", f"{path}/Profile", True, "(security reviews every customer)")
                 self.may("D19", sec, "write", f"{path}/Profile", False)
+            if self.outside_gitlab:
+                self.out("\nPeople without a GitLab account (project managers)")
+                closed_members = [names.get(u, u) for u in customers[closed[0]]["members"]] if closed else []
+                unassigned = [u for u in self.outside_gitlab if u not in closed_members]
+                assigned = [u for u in self.outside_gitlab if u in closed_members]
+                anyone = (unassigned or assigned)[0]
+                if "Projects" in self.areas:
+                    self.may("D20", anyone, "write", "Projects", True, "(project work is kept there)")
+                if opened:
+                    self.may("D21", anyone, "see", f"Customers/{opened[0]}/Profile", True)
+                if closed and unassigned:
+                    self.may("D22", unassigned[0], "see", f"Customers/{closed[0]}", False, "(isolated; not assigned)")
+                if closed and assigned:
+                    self.may("D23", assigned[0], "see", f"Customers/{closed[0]}/Profile", True, "(assigned)")
         finally:
             for user, path in self.written:
                 self.sign_in(user).remove(path)

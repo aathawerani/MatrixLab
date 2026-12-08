@@ -116,6 +116,19 @@ sitemap.xml.gz slash-command-logo.png snippets unsubscribes uploads users v2
 """.split())
 
 
+def gitlab_teams(cfg: dict) -> dict:
+    """The teams GitLab knows. A team marked `gitlab: false` (project managers, say) lives
+    only in the other tools."""
+    return {team: spec for team, spec in (cfg.get("teams") or {}).items() if (spec or {}).get("gitlab", True)}
+
+
+def outside_gitlab(cfg: dict) -> set[str]:
+    """People who are only in teams marked `gitlab: false`: they get nothing in GitLab."""
+    inside = {u for spec in gitlab_teams(cfg).values() for u in (spec or {}).get("members") or []}
+    everyone = {u for spec in (cfg.get("teams") or {}).values() for u in (spec or {}).get("members") or []}
+    return everyone - inside
+
+
 def load_config(path: Path) -> dict:
     cfg = yaml.safe_load(path.read_text()) or {}
     errors = []
@@ -137,6 +150,8 @@ def load_config(path: Path) -> dict:
         for team, level in (grants or {}).items():
             if team not in teams:
                 errors.append(f"access.{area}.{team}: no such team")
+            elif team not in gitlab_teams(cfg):
+                errors.append(f"access.{area}.{team}: this team is marked `gitlab: false`, so it cannot have a role in GitLab")
             if level not in ACCESS or level in ("none", "owner"):
                 errors.append(f"access.{area}.{team}: invalid role {level!r}")
     products = cfg["products"] or {}
@@ -148,6 +163,8 @@ def load_config(path: Path) -> dict:
         default_team = cfg.get("customer_default_team")
         if not (entry or {}).get("isolated") and default_team and default_team not in teams:
             errors.append(f"customer_default_team: no such team {default_team!r}")
+        elif not (entry or {}).get("isolated") and default_team and default_team not in gitlab_teams(cfg):
+            errors.append(f"customer_default_team: {default_team!r} is marked `gitlab: false`")
         for prod, releases in ((entry or {}).get("products") or {}).items():
             if prod not in products:
                 errors.append(f"customers.{cust}.products.{prod}: no such product")
@@ -244,7 +261,10 @@ class Platform:
         return self._user_ids[username]
 
     def users(self) -> None:
+        outside = outside_gitlab(self.cfg)
         for user in self.cfg.get("users") or []:
+            if user["username"] in outside:
+                continue
             if self.user_id(user["username"]) is not None:
                 continue
             self.change(f"user {user['username']}: create")
@@ -492,10 +512,11 @@ class Platform:
         self.out("Teams")
         teams_id = self.group(g["teams"], None, project_creation_level="noone")
         team_ids: dict[str, int | None] = {}
-        team_names = dict(cfg["teams"])
+        team_names = dict(gitlab_teams(cfg))
+        outside = outside_gitlab(cfg)
         for cust, entry in (cfg.get("customers") or {}).items():
             if (entry or {}).get("isolated"):
-                team_names.setdefault(cust, {"members": (entry or {}).get("members") or []})
+                team_names.setdefault(cust, {"members": [u for u in (entry or {}).get("members") or [] if u not in outside]})
         for team, spec in team_names.items():
             path = f"{g['teams']}/{team}"
             team_ids[team] = self.group(path, teams_id, parent_planned=teams_id is None, project_creation_level="noone")

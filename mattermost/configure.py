@@ -249,11 +249,14 @@ class Structure:
             prefix = per_customer.get("prefix", "cust-")
             # Who sees a customer in GitLab: the teams invited into the customers group, plus the
             # customer's own team when it is isolated, or the default team when it is not.
+            # Teams that have no role in GitLab (project managers, say) are named under `teams`:
+            # they join every customer's channel except an isolated customer's, as the default team does.
             sees_all = [t for t in (self.cfg.get("access") or {}).get("customers") or {} if t in self.cfg["teams"]]
             default_team = self.cfg.get("customer_default_team")
+            unless_isolated = ([default_team] if default_team else []) + list(per_customer.get("teams") or [])
             isolated = self.isolated()
             for customer in sorted(self.cfg.get("customers") or {}):
-                own = [customer] if customer in isolated else ([default_team] if default_team else [])
+                own = [customer] if customer in isolated else unless_isolated
                 wanted[prefix + customer] = {
                     "display_name": f"Customer {customer}", "private": True, "post": True,
                     "members": sorted(set(sees_all + own)),
