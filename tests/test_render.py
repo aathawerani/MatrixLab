@@ -792,10 +792,12 @@ class HyperVLab(unittest.TestCase):
         self.assertEqual(set(compose["services"]), {"web", "worker", "cron", "seeder", "cache", "db"})
         web = compose["services"]["web"]
         self.assertRegex(web["image"], r"^openproject/openproject@sha256:[0-9a-f]{64}$")
-        self.assertEqual(web["environment"]["OPENPROJECT_HOST__NAME"], "10.250.10.11:8080")
+        self.assertEqual(web["environment"]["OPENPROJECT_HOST__NAME"], "10.250.10.11:8085")
         self.assertIn("@db/openproject", web["environment"]["DATABASE_URL"])
         self.assertEqual(web["environment"]["OPENPROJECT_SEED_ADMIN_USER_PASSWORD_RESET"], "false")
-        self.assertEqual(web["ports"], ["127.0.0.1:8080:8080", "10.250.10.11:8080:8080"])
+        # Not 8080 on the machine: GitLab's own application server listens there.
+        self.assertEqual(web["ports"], ["127.0.0.1:8085:8080", "10.250.10.11:8085:8080"])
+        self.assertIn("127.0.0.1:8085", web["environment"]["OPENPROJECT_ADDITIONAL__HOST__NAMES"])
         for service in ("worker", "cron", "seeder", "cache", "db"):
             self.assertNotIn("ports", compose["services"][service])   # only the web service is published
         self.assertEqual(web["depends_on"]["seeder"], {"condition": "service_completed_successfully"})

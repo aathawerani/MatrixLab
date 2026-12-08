@@ -26,11 +26,13 @@ nodes:
     - openproject
 app_settings:
   openproject:
-    # http://<private_ip>:8080 on the lab network. Its own PostgreSQL; the database password,
-    # the application secret and the first administrator's password are generated on the VM.
+    # http://<private_ip>:8085 on the lab network (8080 on this VM is GitLab's own application
+    # server). Its own PostgreSQL; the database password, the application secret and the first
+    # administrator's password are generated on the VM.
     database: bundled
     listen_private: true
-    host_name: 10.250.10.11:8080
+    port: 8085
+    host_name: 10.250.10.11:8085
     bootstrap:
       generate_secrets: true
   mattermost:

@@ -24,7 +24,7 @@ reach a real environment.
 | Nextcloud with its database, administrator and database passwords, the Team folders app | `scripts/lab/build.sh`: passwords are generated on the VM (`/etc/matrix-platform`, root only) |
 | Groups, the Team folder, areas and permissions inside Nextcloud | `nextcloud/configure.py` (see `nextcloud/README.md`) |
 | Mattermost Team Edition (open source) with its database on `http://10.250.10.11:8065` | `scripts/lab/build.sh`: the database password is generated on the VM; administered with `sudo docker exec mattermost-app-1 mmctl --local` |
-| OpenProject with its database on `http://10.250.10.11:8080` | `scripts/lab/build.sh`: the database password, the application secret and the password of `admin` are generated on the VM (`/etc/matrix-platform/openproject-admin-password`); the first start takes several minutes |
+| OpenProject with its database on `http://10.250.10.11:8085` | `scripts/lab/build.sh`: the database password, the application secret and the password of `admin` are generated on the VM (`/etc/matrix-platform/openproject-admin-password`); the first start takes several minutes |
 | Groups, teams, projects, branch rules inside GitLab | OpenTofu, `gitlab/opentofu/run.sh` (see `gitlab/README.md`) |
 | Trusting the lab CA on the Windows host | By hand (below) |
 

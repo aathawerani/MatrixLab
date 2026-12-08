@@ -80,7 +80,7 @@
 
 - name: Wait for OpenProject to answer
   ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ matrix_binds.openproject.http.port }}/health_checks/default"
+    url: "http://127.0.0.1:{{ matrix_openproject_settings.port | default(matrix_binds.openproject.http.port) }}/health_checks/default"
     status_code: 200
   register: matrix_openproject_health
   retries: 90

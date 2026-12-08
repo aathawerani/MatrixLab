@@ -1,6 +1,9 @@
 {% set db = matrix_openproject_bundled_db %}
 {% set image = matrix_images.openproject ~ "@" ~ matrix_image_digests.openproject %}
 {% set cache = matrix_components.openproject.cache %}
+{# Where the web service is published on the machine. On a machine that also runs GitLab the
+   usual 8080 is taken (GitLab's own application server listens there), so a lab names another. #}
+{% set port = matrix_openproject_settings.port | default(matrix_binds.openproject.http.port) %}
 # Managed by Ansible. OpenProject with a PostgreSQL of its own (bundled database).
 name: openproject
 x-app: &app
@@ -10,7 +13,7 @@ x-app: &app
     DATABASE_URL: "postgres://{{ db.user }}:{{ matrix_openproject_db_password }}@db/{{ db.database }}?pool=20&encoding=unicode&reconnect=true"
     SECRET_KEY_BASE: "{{ matrix_openproject_secret_key_base }}"
     OPENPROJECT_HOST__NAME: "{{ matrix_openproject_settings.host_name }}"
-    OPENPROJECT_ADDITIONAL__HOST__NAMES: '["127.0.0.1:{{ matrix_binds.openproject.http.port }}", "localhost:{{ matrix_binds.openproject.http.port }}"]'
+    OPENPROJECT_ADDITIONAL__HOST__NAMES: '["127.0.0.1:{{ port }}", "localhost:{{ port }}"]'
     OPENPROJECT_HTTPS: "{{ 'true' if matrix_openproject_settings.https | default(false) else 'false' }}"
     OPENPROJECT_HSTS: "false"
     OPENPROJECT_CACHE__MEMCACHE__SERVER: "cache:11211"
@@ -35,7 +38,7 @@ services:
       seeder: {condition: service_completed_successfully}
     ports:
 {% for address in matrix_binds.openproject.http.addresses %}
-      - "{{ address }}:{{ matrix_binds.openproject.http.port }}:8080"
+      - "{{ address }}:{{ port }}:8080"
 {% endfor %}
   worker:
     <<: *app

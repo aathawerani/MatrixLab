@@ -13,7 +13,8 @@ Docker Engine and the Compose plugin must already be installed. The role validat
 `app_settings.openproject.database: bundled` installs OpenProject as a self-contained Compose
 project: the same pinned image, with a PostgreSQL container of its own and memcached, without
 the collaborative-editing server and without the proxy container (the web service is published
-directly on port 8080). It needs `host_name` (what people type, with the port) and
+directly, on port 8080 or on `port` when that is set: on a machine that also runs GitLab, 8080
+belongs to GitLab's own application server). It needs `host_name` (what people type, with the port) and
 `bootstrap.generate_secrets: true`: the database password, the application secret and the
 password of the first administrator (`admin`) are generated into root-only files under
 `/etc/matrix-platform`. The first start creates the database layout and takes several minutes.
