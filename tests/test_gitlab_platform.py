@@ -577,6 +577,16 @@ class OpenTofuConfiguration(unittest.TestCase):
         for body in bodies:
             self.assertIn("prevent_destroy = true", body)
 
+    def test_the_planning_webhook_keeps_its_key_out_of_the_address(self):
+        import re
+        text = self.MAIN.read_text()
+        body = re.search(r'resource "gitlab_project_hook" "planning" \{(.*?)\n\}\n', text, re.S).group(1)
+        self.assertIn('/webhooks/gitlab?key={key}"', body)                # a placeholder, not the token
+        self.assertIn('value = sensitive(local.planning_key)', body)
+        self.assertNotIn("planning_key}", body)                           # never spliced into a string
+        self.assertIn("depends_on = [gitlab_application_settings.this]", body)
+        self.assertIn('if local.planning_key != "" && local.planning_url != ""', text)   # no token, no webhooks
+
     def test_token_is_never_written_into_the_configuration(self):
         for name in ("main.tf", "versions.tf", "run.sh"):
             text = (REPO / "gitlab" / "opentofu" / name).read_text()

@@ -580,6 +580,46 @@ resource "gitlab_project_variable" "chat" {
   raw         = true
 }
 
+# ------------------------------------------------------------------ planning
+#
+# OpenProject shows a merge request on the work package it names (OP#123 in its title or
+# description). For that, every repository reports its merge requests, comments and pipelines
+# to OpenProject, with the access token of the account openproject/configure.py made for this
+# and left in a root-only file (planning.gitlab.token_file). The token travels as a masked part
+# of the address: GitLab never shows it again, not even to the maintainers of the project.
+
+locals {
+  planning      = try(local.cfg.planning, null)
+  planning_file = try(local.planning.gitlab, null) == null ? "/nonexistent/matrix-planning-token" : try(local.planning.gitlab.token_file, "/etc/matrix-platform/openproject-gitlab-token")
+  planning_key  = try(trimspace(file(local.planning_file)), "")
+  planning_url  = try(trimsuffix(local.planning.publish_url, "/"), "")
+  planning_hooks = {
+    for path, p in local.code_projects : path => p if local.planning_key != "" && local.planning_url != ""
+  }
+}
+
+resource "gitlab_project_hook" "planning" {
+  for_each = local.planning_hooks
+
+  project     = each.value.kind == "product" ? gitlab_project.product[each.value.key].id : gitlab_project.fork[each.value.key].id
+  name        = "OpenProject"
+  description = "Shows merge requests on the work packages they name (OP#123). Managed by MatrixLab."
+  url         = "${local.planning_url}/webhooks/gitlab?key={key}"
+  url_variables = [
+    { key = "key", value = sensitive(local.planning_key) },
+  ]
+
+  merge_requests_events   = true
+  note_events             = true
+  push_events             = true
+  issues_events           = true
+  pipeline_events         = true
+  enable_ssl_verification = startswith(local.planning_url, "https://")
+
+  # The address is checked when it is saved: the allow-list must be in place first.
+  depends_on = [gitlab_application_settings.this]
+}
+
 # ------------------------------------------------------------------ protections
 
 resource "gitlab_branch_protection" "product" {

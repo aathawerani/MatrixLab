@@ -49,6 +49,20 @@ A customer project that depends on it links to it with a relation (**Relations**
 package: "requires", "relates to"); work package numbers are the same everywhere, so the link
 crosses projects.
 
+## The link from GitLab
+
+A merge request that names a work package, `OP#123` in its title or description, appears on
+that work package: a comment when it is opened, merged or closed, and its state and pipeline
+on the work package's **GitLab** tab. The same number works in a product's repository and in
+a customer's.
+
+`openproject/configure.py` makes the account GitLab reports with and its access token;
+`gitlab/opentofu` then gives every product and customer repository a webhook to
+`planning.publish_url`. So apply OpenProject first, GitLab second. The token is a masked part
+of the webhook's address: GitLab does not show it again, not even to a project's maintainers.
+Where GitLab and OpenProject are on different machines, the token file has to be carried
+across once, as for the chat's addresses.
+
 ## Rules it follows
 
 - An isolated customer is open to the same people as in GitLab, the documents and chat: the
@@ -74,5 +88,6 @@ crosses projects.
 ## Status
 
 Proven against a stand-in server in `tests/test_openproject_structure.py`. On the lab: in
-progress. Still to come: the link from GitLab merge requests to work packages, and a simulation
-that signs in as the example people.
+progress. `gitlab/simulate.py` proves the link (scenario P15: a merge request that names a real
+work package shows up on it). Still to come: a simulation that signs in to OpenProject as the
+example people.

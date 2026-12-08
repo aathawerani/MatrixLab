@@ -469,6 +469,53 @@ class SimulationScenarios(unittest.TestCase):
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None)
         return sim, sim.run(), lab, "\n".join(lines)
 
+    def test_a_merge_request_that_names_a_work_package_is_looked_for_in_the_planning_tool(self):
+        class Planning:
+            def __init__(self, linked):
+                self.linked, self.asked = linked, []
+
+            def create(self, subject):
+                return 4711
+
+            def shows(self, number, text):
+                self.asked.append((number, text))
+                return self.linked
+
+        for linked in (True, False):
+            cfg = yaml.safe_load(EXAMPLE.read_text())
+            lab, lines, planning = FakeLab(cfg, True), [], Planning(linked)
+            sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
+                               planning=planning)
+            sim.run(only="pipeline")
+            good = next(mr for mr in lab.mrs.values() if mr["merged"])
+            self.assertEqual((good["title"], good["source_branch"]), ("OP#4711 A correct change", "feature/WP-4711-good-1"))
+            self.assertEqual(planning.asked, [(4711, f"merge_requests/{good['iid']}")])
+            self.assertEqual([r[4] for r in sim.results if r[0] == "P15"], [linked])
+
+    def test_the_planning_view_creates_a_work_package_waits_for_gitlabs_note_and_tidies_up(self):
+        calls, notes = [], [[], [{"comment": {"raw": "MR opened: http://gitlab/products/payments/-/merge_requests/7"}}]]
+
+        class Api:
+            def all(self, path):
+                calls.append(("GET", path))
+                return [{"id": 1}] if path.endswith("/types") else notes.pop(0)
+
+            def post(self, path, body):
+                calls.append(("POST", path, body["subject"], body["_links"]["type"]["href"]))
+                return {"id": 55}
+
+            def request(self, method, path):
+                calls.append((method, path))
+
+        view = S.PlanningView(Api(), "payments", sleep=lambda s: None)
+        number = view.create("Simulation")
+        self.assertTrue(view.shows(number, "merge_requests/7"))      # found on the second look
+        view.close()
+        self.assertEqual(calls, [("GET", "/projects/payments/types"),
+                                 ("POST", "/projects/payments/work_packages", "Simulation", "/api/v3/types/1"),
+                                 ("GET", "/work_packages/55/activities"), ("GET", "/work_packages/55/activities"),
+                                 ("DELETE", "/work_packages/55")])
+
     def test_every_scenario_passes_against_a_gitlab_that_enforces_the_policy(self):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)

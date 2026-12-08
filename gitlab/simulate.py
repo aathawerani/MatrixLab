@@ -44,9 +44,11 @@ SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-
 
 class Simulation:
     def __init__(self, admin, cfg: dict, user_api, out=print, run_id: str | None = None,
-                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None, documents=None, chat=None):
+                 sleep=time.sleep, pipeline_timeout: int = 1200, releases=None, documents=None, chat=None,
+                 planning=None):
         self.admin, self.cfg, self.user_api, self.out, self.sleep = admin, cfg, user_api, out, sleep
         self.releases = releases
+        self.planning = planning  # work packages in the planning tool: .create(subject) -> number, .shows(number, text)
         self.documents = documents  # documents(path) -> bool: is this file in the documents system?
         self.chat = chat  # chat(channel, text) -> bool: is there a message with this text in this channel?
         self.run_id = run_id or time.strftime("%m%d%H%M")
@@ -283,8 +285,10 @@ class Simulation:
                     self.job_status(strayed, CHECKS))
 
         # A correct change, taken through approval to merge.
-        good = self.open_mr(dev, f"feature/WP-9005-good-{rid}", "OP#9005 A correct change",
-                            self.block(9005), self.LABELS, {f"sim/P5-{rid}.txt": "x"})
+        # Where planning is linked, this one is about a real work package, to see the link work.
+        item = self.planning.create(f"Simulation {rid}: a correct change") if self.planning else 9005
+        good = self.open_mr(dev, f"feature/WP-{item}-good-{rid}", f"OP#{item} A correct change",
+                            self.block(item), self.LABELS, {f"sim/P5-{rid}.txt": "x"})
         self.status("P5", "correct merge request passes the checks", CHECKS, "success", self.job_status(good, CHECKS))
         self.status("P6", "without any approval", GATE, "failed", self.job_status(good, GATE))
         # 401 would mean the lead may not merge at all, which is a different (wrong) reason.
@@ -311,6 +315,11 @@ class Simulation:
         self.approve(adr, self.architect)
         self.status("P14", f"ADR change after the architect {self.architect} approves", GATE, "success",
                     self.rerun(adr, GATE, dev))
+
+        if self.planning:
+            shown = self.planning.shows(item, f"merge_requests/{good}")
+            self.record("P15", f"the merge request named work package OP#{item}: the planning tool shows it there",
+                        "shown", "shown" if shown else "NOT SHOWN", shown)
 
     def release(self) -> None:
         """One release line from product to a customer's production: release, deliver, fix, patch."""
@@ -648,6 +657,61 @@ def chat_view(cfg: dict):
     return holds
 
 
+class PlanningView:
+    """Work packages in OpenProject, through the tools' own account (openproject/configure.py made it).
+
+    Creates a work package for a merge request to name, and looks whether GitLab's report about
+    that merge request arrived on it. What it created is deleted again by close().
+    """
+
+    def __init__(self, api, project: str, sleep=time.sleep, patience: int = 90):
+        self.api, self.project, self.sleep, self.patience = api, project, sleep, patience
+        self.made: list[int] = []
+
+    def create(self, subject: str) -> int:
+        types = self.api.all(f"/projects/{self.project}/types")
+        made = self.api.post(f"/projects/{self.project}/work_packages", {
+            "subject": subject, "_links": {"type": {"href": f"/api/v3/types/{types[0]['id']}"}}})
+        self.made.append(made["id"])
+        return made["id"]
+
+    def shows(self, number: int, text: str) -> bool:
+        """GitLab reports a moment after the event: look until it is there, or patience runs out."""
+        for _ in range(max(1, self.patience // 5)):
+            notes = self.api.all(f"/work_packages/{number}/activities")
+            if any(text in ((note.get("comment") or {}).get("raw") or "") for note in notes):
+                return True
+            self.sleep(5)
+        return False
+
+    def close(self) -> None:
+        for number in self.made:
+            try:
+                self.api.request("DELETE", f"/work_packages/{number}")
+            except Exception:  # noqa: BLE001  tidying up must not hide the result
+                pass
+
+
+def planning_view(cfg: dict):
+    """A PlanningView, or None if planning is not linked to GitLab on this machine."""
+    plan = cfg.get("planning") or {}
+    if "gitlab" not in plan or not plan.get("publish_url"):
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "matrix_openproject_configure", Path(__file__).resolve().parent.parent / "openproject" / "configure.py")
+    openproject = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(openproject)
+    structure = openproject.Structure(cfg, openproject.Api(plan.get("url", "http://localhost:8085")), None,
+                                      apply=False, out=lambda line: None)
+    if not Path(structure.link["token_file"]).exists():
+        return None
+    if not structure.sign_in():
+        raise ConfigError("cannot sign in to OpenProject: run openproject/configure.py apply first")
+    product = sorted(cfg.get("products") or {})[0]
+    return PlanningView(structure.api, product)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path)
@@ -666,16 +730,20 @@ def main(argv: list[str] | None = None) -> int:
     ca_file = cfg["gitlab"].get("ca_file")
     admin = Api(url, token, ca_file)
     users = Impersonation(admin, url, ca_file)
+    planning = None
     try:
+        planning = planning_view(cfg)
         tool = release_tool.Releases(admin, cfg, release_tool.git_mirror(url, token, ca_file),
                                      out=lambda line: print("      " + line))
         return Simulation(admin, cfg, users, releases=tool, documents=documents_view(cfg),
-                          chat=chat_view(cfg)).run(args.only)
+                          chat=chat_view(cfg), planning=planning).run(args.only)
     except (ConfigError, ApiError) as exc:
         print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
         return 1
     finally:
         users.close()
+        if planning is not None:
+            planning.close()
 
 
 if __name__ == "__main__":
