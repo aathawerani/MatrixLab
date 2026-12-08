@@ -1,0 +1,88 @@
+---
+# OpenProject with a PostgreSQL container of its own, for single-machine labs. No
+# collaborative-editing server and no proxy container: the web service is published directly.
+- name: Generate OpenProject secrets
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    install -d -m 700 "{{ matrix_openproject_secret_dir }}"
+    [ -s "{{ matrix_openproject_secret_dir }}/openproject-db-password" ] || openssl rand -hex 20 > "{{ matrix_openproject_secret_dir }}/openproject-db-password"
+    [ -s "{{ matrix_openproject_secret_dir }}/openproject-secret-key-base" ] || openssl rand -hex 64 > "{{ matrix_openproject_secret_dir }}/openproject-secret-key-base"
+    [ -s "{{ matrix_openproject_secret_dir }}/openproject-admin-password" ] || echo "$(openssl rand -hex 16)Aa1!" > "{{ matrix_openproject_secret_dir }}/openproject-admin-password"
+  args:
+    executable: /bin/bash
+    creates: "{{ matrix_openproject_secret_dir }}/openproject-admin-password"
+  when: (matrix_openproject_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
+- name: Read OpenProject secrets
+  ansible.builtin.slurp:
+    src: "{{ matrix_openproject_secret_dir }}/{{ item }}"
+  loop: [openproject-db-password, openproject-secret-key-base, openproject-admin-password]
+  register: matrix_openproject_secret_files
+  no_log: true
+
+- name: Keep the secrets for the Compose definition
+  ansible.builtin.set_fact:
+    matrix_openproject_db_password: "{{ matrix_openproject_secret_files.results[0].content | b64decode | trim }}"
+    matrix_openproject_secret_key_base: "{{ matrix_openproject_secret_files.results[1].content | b64decode | trim }}"
+    matrix_openproject_admin_password: "{{ matrix_openproject_secret_files.results[2].content | b64decode | trim }}"
+  no_log: true
+
+- name: Validate placement, pinned images and settings
+  ansible.builtin.assert:
+    that:
+      - matrix_images.openproject is defined
+      - matrix_image_digests.openproject is match('^sha256:[0-9a-f]{64}$')
+      - matrix_components.openproject.cache.observed_digest is match('^sha256:[0-9a-f]{64}$')
+      - matrix_openproject_settings.host_name is defined
+      - matrix_openproject_db_password is match('^[0-9a-f]{20,}$')
+      - matrix_openproject_secret_key_base | length >= 64
+    fail_msg: "Set app_settings.openproject.host_name and bootstrap.generate_secrets for the bundled OpenProject."
+  no_log: true
+
+- name: Require Docker Engine and Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+- name: Create OpenProject deployment directory
+  ansible.builtin.file:
+    path: "{{ matrix_openproject_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Render protected OpenProject Compose definition
+  ansible.builtin.template:
+    src: compose.bundled.yaml.j2
+    dest: "{{ matrix_openproject_compose_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Validate OpenProject Compose configuration
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_openproject_root }}", -f, "{{ matrix_openproject_compose_file }}", config, --quiet]
+  changed_when: false
+  no_log: true
+
+# The first start creates the database layout and the default data; that takes several minutes.
+- name: Start OpenProject services
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_openproject_root }}", -f, "{{ matrix_openproject_compose_file }}", up, -d]
+  register: matrix_openproject_up
+  changed_when: >-
+    'Started' in (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
+    or 'Created' in (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
+    or 'Recreated' in (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
+  no_log: true
+
+- name: Wait for OpenProject to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ matrix_binds.openproject.http.port }}/health_checks/default"
+    status_code: 200
+  register: matrix_openproject_health
+  retries: 90
+  delay: 10
+  until: matrix_openproject_health.status == 200

@@ -1,0 +1,77 @@
+{% set db = matrix_openproject_bundled_db %}
+{% set image = matrix_images.openproject ~ "@" ~ matrix_image_digests.openproject %}
+{% set cache = matrix_components.openproject.cache %}
+# Managed by Ansible. OpenProject with a PostgreSQL of its own (bundled database).
+name: openproject
+x-app: &app
+  image: "{{ image }}"
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: "postgres://{{ db.user }}:{{ matrix_openproject_db_password }}@db/{{ db.database }}?pool=20&encoding=unicode&reconnect=true"
+    SECRET_KEY_BASE: "{{ matrix_openproject_secret_key_base }}"
+    OPENPROJECT_HOST__NAME: "{{ matrix_openproject_settings.host_name }}"
+    OPENPROJECT_ADDITIONAL__HOST__NAMES: '["127.0.0.1:{{ matrix_binds.openproject.http.port }}", "localhost:{{ matrix_binds.openproject.http.port }}"]'
+    OPENPROJECT_HTTPS: "{{ 'true' if matrix_openproject_settings.https | default(false) else 'false' }}"
+    OPENPROJECT_HSTS: "false"
+    OPENPROJECT_CACHE__MEMCACHE__SERVER: "cache:11211"
+    OPENPROJECT_RAILS__CACHE__STORE: "memcache"
+    OPENPROJECT_RAILS__RELATIVE__URL__ROOT: ""
+    OPENPROJECT_DEFAULT__LANGUAGE: "en"
+    # The first administrator: its password is generated on the machine, and no change is forced.
+    OPENPROJECT_SEED_ADMIN_USER_PASSWORD: "{{ matrix_openproject_admin_password }}"
+    OPENPROJECT_SEED_ADMIN_USER_PASSWORD_RESET: "false"
+    RAILS_MIN_THREADS: "4"
+    RAILS_MAX_THREADS: "16"
+    IMAP_ENABLED: "false"
+  volumes: ["opdata:/var/openproject/assets"]
+  networks: [backend]
+services:
+  web:
+    <<: *app
+    command: ["./docker/prod/web"]
+    depends_on:
+      db: {condition: service_started}
+      cache: {condition: service_started}
+      seeder: {condition: service_completed_successfully}
+    ports:
+{% for address in matrix_binds.openproject.http.addresses %}
+      - "{{ address }}:{{ matrix_binds.openproject.http.port }}:8080"
+{% endfor %}
+  worker:
+    <<: *app
+    command: ["./docker/prod/worker"]
+    depends_on:
+      db: {condition: service_started}
+      cache: {condition: service_started}
+      seeder: {condition: service_completed_successfully}
+  cron:
+    <<: *app
+    command: ["./docker/prod/cron"]
+    depends_on:
+      db: {condition: service_started}
+      seeder: {condition: service_completed_successfully}
+  seeder:
+    <<: *app
+    restart: "no"
+    command: ["./docker/prod/seeder"]
+    depends_on:
+      db: {condition: service_started}
+  cache:
+    image: "{{ cache.image }}@{{ cache.observed_digest }}"
+    restart: unless-stopped
+    networks: [backend]
+  db:
+    image: "{{ db.image }}"
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_DB: "{{ db.database }}"
+      POSTGRES_USER: "{{ db.user }}"
+      POSTGRES_PASSWORD: "{{ matrix_openproject_db_password }}"
+    volumes: ["dbdata:/var/lib/postgresql/data"]
+    networks: [backend]
+networks:
+  backend: {}
+volumes:
+  opdata: {}
+  dbdata: {}

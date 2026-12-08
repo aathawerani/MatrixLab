@@ -50,6 +50,7 @@ applications:
   openproject:
     kind: compose
     version: 17-slim
+    supports_bundled_database: true
     ports:
       http: 8080
     requires:

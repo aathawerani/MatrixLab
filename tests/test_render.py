@@ -310,9 +310,13 @@ class ConfigurationPreviews(unittest.TestCase):
         for role in ("openproject", "nextcloud"):
             tasks = yaml.safe_load((REPO / f"configuration/roles/{role}/tasks/main.yml").read_text())
             self.assertIn("matrix_allow_changes | default(false) | bool", str(tasks[0]))
-            secret_tasks = [task for task in tasks if task.get("no_log") is True]
+            # A role that installs in more than one way keeps its secret-handling tasks in the
+            # files main.yml includes.
+            folder = REPO / f"configuration/roles/{role}/tasks"
+            every = [task for path in sorted(folder.glob("*.yml")) for task in yaml.safe_load(path.read_text())]
+            secret_tasks = [task for task in every if task.get("no_log") is True]
             self.assertTrue(secret_tasks, role)
-        openproject = (REPO / "configuration/roles/openproject/tasks/main.yml").read_text()
+        openproject = "".join((REPO / "configuration/roles/openproject/tasks" / name).read_text() for name in ("main.yml", "external.yml"))
         self.assertIn("matrix_openproject_proxy_base_image", openproject)
         self.assertIn("matrix_openproject_hocuspocus_env", openproject)
         self.assertTrue((REPO / "configuration/roles/openproject/files/proxy/Dockerfile").is_file())
@@ -755,7 +759,7 @@ class HyperVLab(unittest.TestCase):
 
     def test_single_node_needs_no_firewall_flows_and_no_postgresql(self):
         self.assertEqual(self.res["rules"], [])
-        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud"])
+        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "openproject"])
         self.assertNotIn("postgresql", self.vm["matrix_endpoints"])
         self.assertEqual(self.vm["matrix_database_connections"], {})
 
@@ -776,6 +780,25 @@ class HyperVLab(unittest.TestCase):
         self.assertEqual(app["environment"]["MM_SERVICESETTINGS_SITEURL"], "http://10.250.10.11:8065")
         self.assertEqual(app["ports"], ["127.0.0.1:8065:8065", "10.250.10.11:8065:8065"])
         self.assertNotIn("ports", compose["services"]["db"])  # the database is never published
+
+    def test_openproject_runs_self_contained_with_its_own_database(self):
+        self.assertEqual(self.vm["matrix_settings"]["openproject"]["database"], "bundled")
+        self.assertEqual(self.vm["matrix_binds"]["openproject"]["http"]["addresses"], ["127.0.0.1", "10.250.10.11"])
+        defaults = yaml.safe_load((REPO / "configuration/roles/openproject/defaults/main.yml").read_text())
+        context = {**defaults, **self.vm, "matrix_openproject_settings": self.vm["matrix_settings"]["openproject"],
+                   "matrix_openproject_db_password": "0123456789abcdef0123", "matrix_openproject_secret_key_base": "k" * 128,
+                   "matrix_openproject_admin_password": "0123456789abcdefAa1!"}
+        compose = yaml.safe_load(render_role_template("openproject/templates/compose.bundled.yaml.j2", context))
+        self.assertEqual(set(compose["services"]), {"web", "worker", "cron", "seeder", "cache", "db"})
+        web = compose["services"]["web"]
+        self.assertRegex(web["image"], r"^openproject/openproject@sha256:[0-9a-f]{64}$")
+        self.assertEqual(web["environment"]["OPENPROJECT_HOST__NAME"], "10.250.10.11:8080")
+        self.assertIn("@db/openproject", web["environment"]["DATABASE_URL"])
+        self.assertEqual(web["environment"]["OPENPROJECT_SEED_ADMIN_USER_PASSWORD_RESET"], "false")
+        self.assertEqual(web["ports"], ["127.0.0.1:8080:8080", "10.250.10.11:8080:8080"])
+        for service in ("worker", "cron", "seeder", "cache", "db"):
+            self.assertNotIn("ports", compose["services"][service])   # only the web service is published
+        self.assertEqual(web["depends_on"]["seeder"], {"condition": "service_completed_successfully"})
 
     def test_mattermost_role_refuses_the_commercial_build_in_a_lab(self):
         tasks = (REPO / "configuration/roles/mattermost/tasks/team_compose.yml").read_text()
@@ -878,10 +901,10 @@ class HyperVLab(unittest.TestCase):
 
     def test_bundled_database_only_where_supported(self):
         topo = copy.deepcopy(REFERENCE)
-        topo["app_settings"].setdefault("openproject", {})["database"] = "bundled"
+        topo["app_settings"].setdefault("sonarqube", {})["database"] = "bundled"
         with self.assertRaises(R.TopologyError) as ctx:
             render_topology(topo)
-        self.assertIn("openproject has no bundled database", str(ctx.exception))
+        self.assertIn("sonarqube has no bundled database", str(ctx.exception))
 
     def test_site_playbook_runs_docker_before_applications(self):
         plays = yaml.safe_load((REPO / "configuration/playbooks/site.yml").read_text())

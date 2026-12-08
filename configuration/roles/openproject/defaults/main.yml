@@ -22,3 +22,11 @@ matrix_openproject_proxy_image: matrix/openproject-proxy:managed
 matrix_openproject_proxy_base_image: ""
 matrix_openproject_proxy_app_host: web
 matrix_openproject_manage_seeder: true
+
+# Bundled database (app_settings.openproject.database: bundled): a self-contained Compose
+# project with its own PostgreSQL, for single-machine labs.
+matrix_openproject_bundled_db:
+  image: postgres:17-alpine
+  database: openproject
+  user: openproject_app
+matrix_openproject_secret_dir: /etc/matrix-platform

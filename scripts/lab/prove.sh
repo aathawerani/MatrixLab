@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the lab from a clean Ubuntu VM and prove the GitLab operating policy on it, in one run:
 #
-#   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, Mattermost, secrets
+#   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, Mattermost, OpenProject, secrets
 #   2. apply      nextcloud/configure.py: groups, the Team folder, areas, permissions, templates
 #                 mattermost/configure.py: team, channels, members, webhooks
 #                 gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
