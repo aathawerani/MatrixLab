@@ -799,6 +799,10 @@ class HyperVLab(unittest.TestCase):
         for service in ("worker", "cron", "seeder", "cache", "db"):
             self.assertNotIn("ports", compose["services"][service])   # only the web service is published
         self.assertEqual(web["depends_on"]["seeder"], {"condition": "service_completed_successfully"})
+        # Nothing starts before the database accepts connections: on a first start it is not ready yet.
+        self.assertIn("pg_isready", " ".join(compose["services"]["db"]["healthcheck"]["test"]))
+        for service in ("web", "worker", "cron", "seeder"):
+            self.assertEqual(compose["services"][service]["depends_on"]["db"], {"condition": "service_healthy"})
 
     def test_mattermost_role_refuses_the_commercial_build_in_a_lab(self):
         tasks = (REPO / "configuration/roles/mattermost/tasks/team_compose.yml").read_text()

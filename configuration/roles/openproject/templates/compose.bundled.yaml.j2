@@ -30,7 +30,7 @@ services:
     <<: *app
     command: ["./docker/prod/web"]
     depends_on:
-      db: {condition: service_started}
+      db: {condition: service_healthy}
       cache: {condition: service_started}
       seeder: {condition: service_completed_successfully}
     ports:
@@ -41,21 +41,21 @@ services:
     <<: *app
     command: ["./docker/prod/worker"]
     depends_on:
-      db: {condition: service_started}
+      db: {condition: service_healthy}
       cache: {condition: service_started}
       seeder: {condition: service_completed_successfully}
   cron:
     <<: *app
     command: ["./docker/prod/cron"]
     depends_on:
-      db: {condition: service_started}
+      db: {condition: service_healthy}
       seeder: {condition: service_completed_successfully}
   seeder:
     <<: *app
     restart: "no"
     command: ["./docker/prod/seeder"]
     depends_on:
-      db: {condition: service_started}
+      db: {condition: service_healthy}
   cache:
     image: "{{ cache.image }}@{{ cache.observed_digest }}"
     restart: unless-stopped
@@ -69,6 +69,13 @@ services:
       POSTGRES_USER: "{{ db.user }}"
       POSTGRES_PASSWORD: "{{ matrix_openproject_db_password }}"
     volumes: ["dbdata:/var/lib/postgresql/data"]
+    # The one-time setup container must not start before the database accepts connections
+    # (on a first start PostgreSQL initialises itself and restarts once).
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ db.user }} -d {{ db.database }} -h 127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
     networks: [backend]
 networks:
   backend: {}
