@@ -3,6 +3,7 @@
 
     sudo python3 mattermost/configure.py plan  --config gitlab/platform.example.yml
     sudo python3 mattermost/configure.py apply --config gitlab/platform.example.yml
+    sudo python3 mattermost/configure.py account --config <file>   # only the tools' own account
 
 It reads the same file as the GitLab and Nextcloud tools, so a team, a product or a customer
 has one name everywhere. From the `chat` section and the teams, products and customers it makes:
@@ -17,7 +18,9 @@ has one name everywhere. From the `chat` section and the teams, products and cus
 
 Run it on the machine where Mattermost runs. The first run creates an administrator account
 for the tools through Mattermost's local mode (`chat.run`), and keeps its password in a
-root-only file; after that it works through Mattermost's API. It never deletes a channel, a
+root-only file; after that it works through Mattermost's API. Until that account exists a
+preview cannot look inside the server and lists everything as new; on a server that is already
+in use, run `account` first, so that the preview shows exactly what would change. It never deletes a channel, a
 team or an account, and it never removes anybody from a channel: what is in Mattermost but not
 in the file is reported as a warning.
 """
@@ -447,15 +450,18 @@ class Structure:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["plan", "apply"])
+    parser.add_argument("command", choices=["plan", "apply", "account"])
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args(argv)
-    apply = args.command == "apply"
+    apply = args.command != "plan"
     try:
         cfg = load_config(args.config)
         chat = cfg.get("chat") or {}
         structure = Structure(cfg, Api(chat.get("url", "http://localhost:8065")), Local(chat["run"] if "run" in chat else DEFAULT_RUN), apply)
-        structure.run()
+        if args.command == "account":
+            structure.sign_in()      # creates the tools' account if it is missing, and nothing else
+        else:
+            structure.run()
     except ConfigError as exc:
         print(f"Configuration problem:\n{exc}", file=sys.stderr)
         return 1

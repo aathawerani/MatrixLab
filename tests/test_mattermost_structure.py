@@ -252,6 +252,17 @@ class Preview(unittest.TestCase):
         applied, _ = run(cfg, server)
         self.assertEqual(len(applied.changes), len(preview.changes) + 1)  # + writing the webhook file
 
+    def test_the_account_alone_can_be_made_first_so_that_a_preview_sees_the_server(self):
+        cfg, server = cfg_from(), FakeMattermost()
+        first = M.Structure(cfg, server, server, True, out=lambda line: None)
+        first.sign_in()
+        self.assertEqual(len(first.changes), 1)
+        self.assertEqual([u["username"] for u in server.users.values()], ["matrix-tools"])
+        self.assertEqual((server.teams, server.channels, server.writes), ({}, {}, [("PUT", f"/users/{next(iter(server.users))}/password")]))
+        preview, _ = run(cfg, server, apply=False)
+        self.assertNotIn("account matrix-tools", "\n".join(preview.changes))
+        self.assertIn('choices=["plan", "apply", "account"]', (REPO / "mattermost/configure.py").read_text())
+
     def test_an_interrupted_first_run_is_continued(self):
         cfg, server = cfg_from(), FakeMattermost()
         server.mmctl("user", "create", "--email", "x@y.invalid", "--username", "matrix-tools", "--password", "lost",

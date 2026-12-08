@@ -9,7 +9,11 @@ sudo python3 mattermost/configure.py plan  --config <file>    # show, change not
 sudo python3 mattermost/configure.py apply --config <file>
 ```
 
-Run it on the machine where Mattermost runs.
+Run it on the machine where Mattermost runs. On a server that is already in use, run
+`sudo python3 mattermost/configure.py account --config <file>` once before the first preview:
+it creates only the tools' own administrator account, after which a preview can look inside
+the server and shows exactly what would change. An existing team is used as it is when
+`chat.team.name` names it.
 
 ## What it makes
 
