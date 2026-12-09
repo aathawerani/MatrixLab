@@ -163,6 +163,27 @@ role).
   the `announce-release` job. Nothing is announced yet: there is no product. The connections
   from repositories to channels appear when the first product is added to the platform file.
 
+## Planning structure and the link from GitLab (9 December 2026)
+
+- OpenProject 17.9.6 (Community) on VM03 got its structure from `openproject/configure.py`:
+  a group per team, the empty projects `Products` and `Customers`, the GitLab tab in every new
+  project and visible to every role, and two-factor authentication required for everybody.
+  Self-registration was off already. Backup taken first on VM02
+  (`/var/backups/openproject-before-structure-2026-12-09.dump`).
+- On this VM the tool reaches OpenProject by its public name (`planning.url`): OpenProject
+  sits behind its own proxy and refuses plain requests on the local port.
+- A team `project-managers`, marked `gitlab: false`, exists in the documents, chat and
+  planning and has no place in GitLab. It is empty until real people are named.
+- Accounts: `admin` (built in), `matrix-tools` (the tool's administrator; only its access
+  token is kept, in a root-only file), `gitlab-link` (reads and comments; GitLab reports merge
+  requests with it) and one personal account, placed in its teams by the tool.
+- The access token of `gitlab-link` was carried once, encrypted, to VM01
+  (`/etc/matrix-platform/openproject-gitlab-token`). GitLab has no product or customer
+  repository yet, so no webhook exists yet: each repository gets one in the apply that
+  creates it. The token travels in a request header GitLab does not show again.
+- Left to do by hand: delete OpenProject's two demo projects (they are public), give `admin`
+  a real email address.
+
 ## Pending updates (held, 24 November 2026)
 
 | Package | Installed | Available | Plan |

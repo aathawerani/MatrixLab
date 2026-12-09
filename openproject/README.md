@@ -101,6 +101,7 @@ creates is deleted at the end. It takes about three minutes.
 
 ## Status
 
-Proven against a stand-in server in `tests/test_openproject_structure.py`. On the lab: in
-progress. `gitlab/simulate.py` proves the link (scenario P15: a merge request that names a real
+Proven against a stand-in server in `tests/test_openproject_structure.py`, and on the lab
+(Hyper-V, 9 December 2026): structure applied, a second run changes nothing, the simulation
+passes 21 of 21. Rolled out on GCP the same day. `gitlab/simulate.py` proves the link (scenario P15: a merge request that names a real
 work package shows up on it).
