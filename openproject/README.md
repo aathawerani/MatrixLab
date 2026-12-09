@@ -85,9 +85,22 @@ across once, as for the chat's addresses.
 | `/etc/matrix-platform/openproject-tools-token` | Access token of `matrix-tools`, the administrator account the tool makes for itself on its first run. No password of that account is kept anywhere. |
 | `/etc/matrix-platform/openproject-gitlab-token` | Access token of `gitlab-link`. `gitlab/opentofu` puts it into the webhook of each repository. If the file is lost, the next run makes a new token. |
 
+## Proving it
+
+```bash
+sudo python3 openproject/simulate.py --config gitlab/platform.example.yml     # lab only
+```
+
+Signs in as the example developer, the developer assigned to the isolated customer, a lead, a
+security reviewer and two project managers, and checks 21 things: who sees which product and
+customer; who may add work to a product and who keeps its roadmap; that only a customer's
+Project admins create projects inside it, and nobody creates one anywhere else; that a
+customer's work package links to a roadmap item; that a project created by hand gets the
+customer's people once the tool has run; and that somebody added by hand is reported. What it
+creates is deleted at the end. It takes about three minutes.
+
 ## Status
 
 Proven against a stand-in server in `tests/test_openproject_structure.py`. On the lab: in
 progress. `gitlab/simulate.py` proves the link (scenario P15: a merge request that names a real
-work package shows up on it). Still to come: a simulation that signs in to OpenProject as the
-example people.
+work package shows up on it).

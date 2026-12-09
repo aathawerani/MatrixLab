@@ -407,3 +407,137 @@ class Starter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SIM = load("openproject_simulate", REPO / "openproject" / "simulate.py")
+RANK = {None: 0, "Reader": 1, "Member": 2, "Project admin": 3}
+
+
+class FakePlanning:
+    """OpenProject as the simulation meets it: roles decide, and a project made by hand starts
+    with only its creator. `leaky` makes every project visible to everybody."""
+
+    def __init__(self, cfg: dict, leaky: bool = False, tool_follows: bool = True):
+        self.cfg, self.leaky, self.tool_follows = cfg, leaky, tool_follows
+        self.tool = O.Structure(cfg, None, None, apply=False, out=lambda line: None)
+        self.by_hand: dict[str, dict] = {}       # engagement -> {"parent": customer project, "members": {login: role}, "synced": bool}
+        self.items: dict[int, str] = {}          # work package -> project
+        self.signed_in: list[str] = []
+        self.closed = False
+
+    def role(self, login: str, project: str):
+        if project in self.by_hand:
+            entry = self.by_hand[project]
+            inherited = self.role(login, entry["parent"]) if entry["synced"] else None
+            return max(inherited, entry["members"].get(login), key=RANK.get)
+        if project in self.cfg["products"]:
+            groups, people = self.tool.product_access(), {}
+        elif project.startswith("cust-") and project[5:] in self.cfg["customers"]:
+            groups, people = self.tool.customer_access(project[5:])
+        else:
+            return None
+        found = [role for team, role in groups.items() if login in self.tool.members(team)] + [people.get(login)]
+        return max(found, key=RANK.get)
+
+    def sign_in_all(self, logins):
+        self.signed_in = list(logins)
+
+    def sign_in(self, login: str):
+        assert login in self.signed_in
+        server = self
+
+        class As:
+            def projects(self):
+                everything = [*server.cfg["products"], *("cust-" + c for c in server.cfg["customers"]), *server.by_hand]
+                return {p for p in everything if server.leaky or server.role(login, p)}
+
+            def open(self, identifier):
+                return 200 if server.leaky or server.role(login, identifier) else 404
+
+            def new_work_package(self, project, subject):
+                if RANK[server.role(login, project)] < 2:
+                    return 403, None
+                server.items[len(server.items) + 1] = project
+                return 201, len(server.items)
+
+            def new_project(self, identifier, parent):
+                if not parent or server.role(login, parent) != "Project admin":
+                    return 403 if parent else 422
+                server.by_hand[identifier] = {"parent": parent, "members": {login: "Project admin"}, "synced": False}
+                return 201
+
+            def new_version(self, project, name):
+                return 201 if server.role(login, project) == "Project admin" else 403
+
+            def relate(self, work_package, to):
+                allowed = RANK[server.role(login, server.items[work_package])] >= 2 and server.role(login, server.items[to])
+                return 201 if allowed else 403
+
+            def add_member(self, project, other, role):
+                if server.role(login, project) != "Project admin":
+                    return 403
+                server.by_hand[project]["members"][other] = role
+                return 201
+
+        return As()
+
+    def run_tool(self, apply: bool):
+        warnings = []
+        for name, entry in sorted(self.by_hand.items()):
+            if apply and self.tool_follows:
+                entry["synced"] = True
+            for login in sorted(entry["members"]):
+                if not self.role(login, entry["parent"]):
+                    warnings.append(f"project {entry['parent']} / {name}: {login} is a member but the file gives them no place here")
+        return warnings
+
+    def close(self):
+        self.closed = True
+
+
+class PlanningSimulation(unittest.TestCase):
+    def run_simulation(self, **kind):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        server, lines = FakePlanning(cfg, **kind), []
+        sim = SIM.Simulation(cfg, server, out=lines.append, run_id="1")
+        return sim, sim.run(), server, "\n".join(lines)
+
+    def test_every_scenario_passes_against_an_openproject_that_follows_the_structure(self):
+        sim, code, server, text = self.run_simulation()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([r[0] for r in sim.results], [f"W{n}" for n in range(1, 22)])
+        self.assertEqual((sim.developer, sim.assigned, sim.manager, sim.assigned_manager, sim.lead, sim.reader),
+                         ("dana", "devi", "pete", "pam", "lee", "sam"))
+        self.assertEqual(sim.may_see("pete"), {"payments", "wallet", "cust-bank-a"})
+        self.assertEqual(sim.may_see("pam"), {"payments", "wallet", "cust-bank-a", "cust-bank-b"})
+        self.assertEqual(sorted(server.by_hand), ["sim-1-migration", "sim-1-upgrade"])   # only the two allowed ones
+        self.assertIn("21 of 21", text)
+
+    def test_a_server_that_shows_everything_or_a_tool_that_does_not_follow_fails_it(self):
+        sim, code, _, _ = self.run_simulation(leaky=True)
+        self.assertEqual(code, 1)
+        self.assertLessEqual({"W1", "W2", "W4", "W17", "W20"}, {r[0] for r in sim.results if not r[4]})
+        sim, code, _, _ = self.run_simulation(tool_follows=False)
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"W18", "W19"})
+
+    def test_it_refuses_a_file_that_is_not_a_lab(self):
+        self.assertEqual(SIM.main(["--config", str(STARTER)]), 1)
+
+    def test_tidying_up_deletes_what_it_made_newest_first_and_takes_the_tokens_back(self):
+        calls = []
+
+        class Api:
+            def request(self, method, path, body=None):
+                calls.append((method, path))
+
+        class Inside:
+            def server_side(self, request):
+                calls.append(("inside", request))
+                return {}
+
+        server = SIM.Server.__new__(SIM.Server)
+        server.api, server.local = Api(), Inside()
+        server.made, server.token_ids = [("work_packages", 4), ("projects", 9), ("work_packages", 5)], [11, 12]
+        server.close()
+        self.assertEqual(calls, [("DELETE", "/work_packages/5"), ("DELETE", "/projects/9"), ("DELETE", "/work_packages/4"),
+                                 ("inside", {"revoke": [11, 12]})])

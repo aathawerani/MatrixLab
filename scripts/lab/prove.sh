@@ -63,6 +63,7 @@ simulation=0
 sudo python3 gitlab/simulate.py --config "$config" || simulation=$?
 sudo python3 nextcloud/simulate.py --config "$config" || simulation=$?
 sudo python3 mattermost/simulate.py --config "$config" || simulation=$?
+sudo python3 openproject/simulate.py --config "$config" || simulation=$?
 
 stage "5/5 Still consistent after the simulation"
 sudo bash gitlab/opentofu/run.sh plan "$config" | grep -E 'will be|must be|Plan:|No changes|Error' || true
