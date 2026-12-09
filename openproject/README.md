@@ -58,8 +58,8 @@ a customer's.
 
 `openproject/configure.py` makes the account GitLab reports with and its access token;
 `gitlab/opentofu` then gives every product and customer repository a webhook to
-`planning.publish_url`. So apply OpenProject first, GitLab second. The token is a masked part
-of the webhook's address: GitLab does not show it again, not even to a project's maintainers.
+`planning.publish_url`. So apply OpenProject first, GitLab second. The token travels in a
+request header, which GitLab does not show again once saved, not even to a project's maintainers.
 Where GitLab and OpenProject are on different machines, the token file has to be carried
 across once, as for the chat's addresses.
 

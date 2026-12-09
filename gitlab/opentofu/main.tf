@@ -585,8 +585,8 @@ resource "gitlab_project_variable" "chat" {
 # OpenProject shows a merge request on the work package it names (OP#123 in its title or
 # description). For that, every repository reports its merge requests, comments and pipelines
 # to OpenProject, with the access token of the account openproject/configure.py made for this
-# and left in a root-only file (planning.gitlab.token_file). The token travels as a masked part
-# of the address: GitLab never shows it again, not even to the maintainers of the project.
+# and left in a root-only file (planning.gitlab.token_file). The token travels in a request
+# header: GitLab never shows it again, not even to the maintainers of the project.
 
 locals {
   planning      = try(local.cfg.planning, null)
@@ -604,11 +604,12 @@ resource "gitlab_project_hook" "planning" {
   project     = each.value.kind == "product" ? gitlab_project.product[each.value.key].id : gitlab_project.fork[each.value.key].id
   name        = "OpenProject"
   description = "Shows merge requests on the work packages they name (OP#123). Managed by MatrixLab."
-  # The provider wants the whole address here and, under url_variables, the part of it to
-  # hide: it sends GitLab ".../webhooks/gitlab?key={token}" and the token separately.
-  url = sensitive("${local.planning_url}/webhooks/gitlab?key=${local.planning_key}")
-  url_variables = [
-    { key = "token", value = sensitive(local.planning_key) },
+  # The token travels in a header, which GitLab never shows again once saved. (As a masked
+  # part of the address it would be simpler, but provider 19.6 does not send the masking and
+  # the token then sits readable in the webhook's settings.)
+  url = "${local.planning_url}/webhooks/gitlab"
+  custom_headers = [
+    { key = "X-OpenProject-API-Key", value = sensitive(local.planning_key) },
   ]
 
   merge_requests_events   = true
