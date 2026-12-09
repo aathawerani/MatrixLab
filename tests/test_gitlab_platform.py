@@ -581,9 +581,9 @@ class OpenTofuConfiguration(unittest.TestCase):
         import re
         text = self.MAIN.read_text()
         body = re.search(r'resource "gitlab_project_hook" "planning" \{(.*?)\n\}\n', text, re.S).group(1)
-        self.assertIn('/webhooks/gitlab?key={key}"', body)                # a placeholder, not the token
-        self.assertIn('value = sensitive(local.planning_key)', body)
-        self.assertNotIn("planning_key}", body)                           # never spliced into a string
+        # The address holds the token, so all of it is sensitive; the token is named as the part to mask.
+        self.assertIn('url = sensitive("${local.planning_url}/webhooks/gitlab?key=${local.planning_key}")', body)
+        self.assertIn('{ key = "token", value = sensitive(local.planning_key) }', body)
         self.assertIn("depends_on = [gitlab_application_settings.this]", body)
         self.assertIn('if local.planning_key != "" && local.planning_url != ""', text)   # no token, no webhooks
 

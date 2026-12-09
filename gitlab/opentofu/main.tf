@@ -604,9 +604,11 @@ resource "gitlab_project_hook" "planning" {
   project     = each.value.kind == "product" ? gitlab_project.product[each.value.key].id : gitlab_project.fork[each.value.key].id
   name        = "OpenProject"
   description = "Shows merge requests on the work packages they name (OP#123). Managed by MatrixLab."
-  url         = "${local.planning_url}/webhooks/gitlab?key={key}"
+  # The provider wants the whole address here and, under url_variables, the part of it to
+  # hide: it sends GitLab ".../webhooks/gitlab?key={token}" and the token separately.
+  url = sensitive("${local.planning_url}/webhooks/gitlab?key=${local.planning_key}")
   url_variables = [
-    { key = "key", value = sensitive(local.planning_key) },
+    { key = "token", value = sensitive(local.planning_key) },
   ]
 
   merge_requests_events   = true
