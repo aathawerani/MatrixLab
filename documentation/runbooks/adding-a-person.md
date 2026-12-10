@@ -56,7 +56,9 @@ For somebody who already has the accounts (a forgotten password while no email i
 cd ~/matrixlab && sudo python3 scripts/onboard.py password jdoe
 ```
 
-Run it on both machines. If one tool refuses, the script says so and prints the command to
+Run it on both machines. With `--password-stdin` it reads the password from standard input
+instead of asking, so a wrapper of your own can send one password to both machines over
+SSH. If one tool refuses, the script says so and prints the command to
 do that one by hand; the other tools are still done.
 
 ## What it never does

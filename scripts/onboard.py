@@ -4,6 +4,7 @@
     sudo python3 scripts/onboard.py add jdoe "Jane Doe" jane@example.com developers
     sudo python3 scripts/onboard.py add jdoe "Jane Doe" jane@example.com developers,leads
     sudo python3 scripts/onboard.py password jdoe
+    sudo python3 scripts/onboard.py tools                 # only says which tools are on this machine
 
 Run `add` on the machine with Nextcloud, Mattermost and OpenProject FIRST, then the very same
 command on the GitLab machine: GitLab picks up what the other tools create, so it goes last.
@@ -21,6 +22,9 @@ What `add` does, in this order, stopping at the first problem:
   3. Asks for a first password at a hidden prompt and sets it on every tool on this machine
      (`password` does only this step). Use the same password on both machines and hand it to
      the person outside any chat; make one with `openssl rand -base64 15`.
+
+`password --password-stdin` reads the password from standard input instead of asking, for a
+wrapper that sends the same password to both machines over SSH.
 
 The password is never shown, never put on a command line and never written to a file.
 GitLab and OpenProject make the person choose a new password at the first sign-in; Nextcloud
@@ -366,8 +370,15 @@ BY_HAND = {
 FORCED = {"gitlab", "openproject"}
 
 
-def set_passwords(cfg: dict, tools: list[str], username: str, out=print) -> bool:
-    password = ask_password(username)
+def read_password() -> str:
+    password = sys.stdin.read().rstrip("\r\n")
+    if len(password) < 12:
+        raise Stop("the password on standard input is shorter than 12 characters; nothing was changed")
+    return password
+
+
+def set_passwords(cfg: dict, tools: list[str], username: str, out=print, from_stdin: bool = False) -> bool:
+    password = read_password() if from_stdin else ask_password(username)
     failed = []
     for tool in tools:
         out(f"  {tool}: setting the password (up to a minute) ...")
@@ -395,12 +406,15 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("email")
     add.add_argument("teams", help="one team, or several separated by commas")
     add.add_argument("--no-password", action="store_true", help="do not ask for a first password at the end")
-    commands.add_parser("password", help="only set a first password on every tool on this machine").add_argument("username")
+    password = commands.add_parser("password", help="only set a first password on every tool on this machine")
+    password.add_argument("username")
+    password.add_argument("--password-stdin", action="store_true", help="read the password from standard input, do not ask")
+    commands.add_parser("tools", help="only say which of the four tools are on this machine")
     args = parser.parse_args(argv)
     try:
         if os.geteuid() != 0:
             raise Stop("run it with sudo: the platform file and the tools' secrets are readable by root only")
-        if not USERNAME.match(args.username):
+        if args.command != "tools" and not USERNAME.match(args.username):
             raise Stop(f"username {args.username!r}: lowercase letters, digits, . _ - only, starting with a letter")
         text = args.config.read_text()
         cfg = yaml.safe_load(text) or {}
@@ -408,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
         if not tools:
             raise Stop("none of the four tools was found on this machine")
         print(f"On this machine: {', '.join(tools)}")
+        if args.command == "tools":
+            return 0
         if args.command == "add":
             name = " ".join(args.name.split())
             teams = [t.strip() for t in args.teams.split(",") if t.strip()]
@@ -439,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
                 {m for team in (cfg.get("teams") or {}).values() for m in (team or {}).get("members") or []}:
             raise Stop(f"{args.username} is not in the platform file")
         print(f"\n== first password for {args.username}")
-        if not set_passwords(cfg, tools, args.username):
+        if not set_passwords(cfg, tools, args.username, from_stdin=getattr(args, "password_stdin", False)):
             return 1
         if "gitlab" not in tools:
             print("\nNext: the same command on the GitLab machine, with the same password.")

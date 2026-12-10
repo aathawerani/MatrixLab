@@ -151,6 +151,16 @@ class ReviewGitlabPlan(unittest.TestCase):
         self.assertEqual(len(stops), 1)
 
 
+class ReadPassword(unittest.TestCase):
+    def test_it_comes_from_standard_input_without_the_line_end(self):
+        import io
+        from unittest import mock
+        with mock.patch("sys.stdin", io.StringIO("a-long-enough-one\n")):
+            self.assertEqual(O.read_password(), "a-long-enough-one")
+        with mock.patch("sys.stdin", io.StringIO("short\n")), self.assertRaises(O.Stop):
+            O.read_password()
+
+
 class AboutOthers(unittest.TestCase):
     def test_changes_that_do_not_name_the_person_are_singled_out(self):
         lines = ["Accounts", "  would    account jdoe: create (random password)", "  would    group developers: add jdoe",
