@@ -10,7 +10,7 @@ reach a real environment.
 | | |
 |---|---|
 | Topology | `environments/hyperv/lab/topology.yml` |
-| What runs | GitLab CE with its bundled database, GitLab Runner, Nextcloud with its own database, Mattermost Team Edition with its own database, OpenProject with its own database, and Docker, on one VM |
+| What runs | GitLab CE with its bundled database, GitLab Runner, Nextcloud with its own database, Mattermost Team Edition with its own database, OpenProject with its own database, Zammad with its own database and search engine, and Docker, on one VM |
 | How it is built | `bash scripts/lab/build.sh`, run on the VM itself |
 | Differences from the cloud reference | one VM instead of three; bundled database instead of a separate PostgreSQL VM; its own private CA; Ansible connects locally instead of over SSH |
 
@@ -25,6 +25,7 @@ reach a real environment.
 | Groups, the Team folder, areas and permissions inside Nextcloud | `nextcloud/configure.py` (see `nextcloud/README.md`) |
 | Mattermost Team Edition (open source) with its database on `http://10.250.10.11:8065` | `scripts/lab/build.sh`: the database password is generated on the VM; administered with `sudo docker exec mattermost-app-1 mmctl --local` |
 | OpenProject with its database on `http://10.250.10.11:8085` | `scripts/lab/build.sh`: the database password, the application secret and the password of `admin` are generated on the VM (`/etc/matrix-platform/openproject-admin-password`); the first start takes several minutes |
+| Zammad (support desk) on `http://10.250.10.11:8087` | `scripts/lab/build.sh`: its own PostgreSQL, Redis, memcached and a small Elasticsearch (512 MB heap); the database password is generated on the VM; the first start downloads about 2 GB and takes ten minutes or more. The build refuses a first start with less than 3 GB of memory free (`app_settings.zammad.search: false` needs about 1 GB less) |
 | Groups, teams, projects, branch rules inside GitLab | OpenTofu, `gitlab/opentofu/run.sh` (see `gitlab/README.md`) |
 | Trusting the lab CA on the Windows host | By hand (below) |
 

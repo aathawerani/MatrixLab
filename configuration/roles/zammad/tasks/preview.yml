@@ -1,0 +1,19 @@
+---
+- name: Create Zammad preview directory
+  ansible.builtin.file:
+    path: "{{ matrix_preview_root }}{{ matrix_zammad_root }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+
+- name: Write secret-free Zammad deployment manifest
+  ansible.builtin.copy:
+    content: |
+      # Zammad as this environment would run it. No secrets.
+      version: "{{ matrix_versions.zammad }}"
+      image: "{{ matrix_images.zammad }}:{{ matrix_versions.zammad }}"
+      search: {{ ((matrix_settings | default({})).get('zammad') or {}).get('search', true) | to_json }}
+      published: {{ matrix_binds.zammad.http.addresses | to_json }}
+    dest: "{{ matrix_preview_root }}{{ matrix_zammad_root }}/deployment-manifest.yml"
+    mode: "0644"
+  delegate_to: localhost

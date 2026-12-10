@@ -23,5 +23,6 @@
 - {name: OpenProject,   hosts: openproject,   become: true, roles: [openproject]}
 - {name: Nextcloud,     hosts: nextcloud,     become: true, roles: [nextcloud]}
 - {name: Mattermost,    hosts: mattermost,    become: true, roles: [mattermost]}
+- {name: Zammad,        hosts: zammad,        become: true, roles: [zammad]}
 - {name: SonarQube,     hosts: sonarqube,     become: true, roles: [sonarqube]}
 - {name: Caddy,         hosts: caddy,         become: true, roles: [caddy]}

@@ -1,0 +1,113 @@
+---
+- name: Require explicit approval before changing Zammad
+  ansible.builtin.assert:
+    that: [matrix_allow_changes | default(false) | bool]
+    fail_msg: "Zammad changes require -e matrix_allow_changes=true."
+
+- name: Read this environment's Zammad settings
+  ansible.builtin.set_fact:
+    matrix_zammad_settings: "{{ (matrix_settings | default({})).get('zammad') or {} }}"
+
+- name: Only the self-contained deployment is described so far
+  ansible.builtin.assert:
+    that:
+      - matrix_zammad_settings.database | default('') == 'bundled'
+      - matrix_zammad_settings.fqdn is defined
+      - matrix_versions.zammad is match('^[0-9]+[.][0-9]+[.][0-9]+-[0-9]+$')
+    fail_msg: "Set app_settings.zammad.database: bundled and app_settings.zammad.fqdn; the catalog must pin an exact Zammad version."
+
+- name: Generate the database password
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    install -d -m 700 "{{ matrix_zammad_secret_dir }}"
+    [ -s "{{ matrix_zammad_secret_dir }}/zammad-db-password" ] || openssl rand -hex 20 > "{{ matrix_zammad_secret_dir }}/zammad-db-password"
+  args:
+    executable: /bin/bash
+    creates: "{{ matrix_zammad_secret_dir }}/zammad-db-password"
+  when: (matrix_zammad_settings.bootstrap | default({})).generate_secrets | default(false) | bool
+
+- name: Read the database password
+  ansible.builtin.slurp:
+    src: "{{ matrix_zammad_secret_dir }}/zammad-db-password"
+  register: matrix_zammad_db_secret
+  no_log: true
+
+- name: Keep the database password for the Compose definition
+  ansible.builtin.set_fact:
+    matrix_zammad_db_password: "{{ matrix_zammad_db_secret.content | b64decode | trim }}"
+  no_log: true
+
+- name: Require Docker Engine and Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+- name: See whether Zammad is already running here
+  ansible.builtin.command: docker ps -q --filter name=^{{ matrix_zammad_container }}$
+  register: matrix_zammad_running
+  changed_when: false
+
+- name: Read the memory that is free
+  ansible.builtin.command: awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo
+  register: matrix_zammad_memory
+  changed_when: false
+
+# Starting it on a machine that is already full ends with the kernel killing something else.
+- name: Refuse a first start without enough free memory
+  ansible.builtin.assert:
+    that:
+      - (matrix_zammad_memory.stdout | int) >= (matrix_zammad_memory_needed_mb.with_search if matrix_zammad_settings.search | default(true) else matrix_zammad_memory_needed_mb.without_search)
+    fail_msg: >-
+      Only {{ matrix_zammad_memory.stdout }} MB of memory is free. Zammad needs about
+      {{ matrix_zammad_memory_needed_mb.with_search }} MB with search and
+      {{ matrix_zammad_memory_needed_mb.without_search }} MB without (app_settings.zammad.search: false).
+      Give the machine more memory or leave search out.
+  when: matrix_zammad_running.stdout | length == 0
+
+- name: Create Zammad deployment directory
+  ansible.builtin.file:
+    path: "{{ matrix_zammad_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Render protected Zammad Compose definition
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ matrix_zammad_compose_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Validate Zammad Compose configuration
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_zammad_root }}", -f, "{{ matrix_zammad_compose_file }}", config, --quiet]
+  changed_when: false
+  no_log: true
+
+# The first start downloads about 2 GB of images, creates the database layout and builds the
+# search index; that takes ten minutes or more.
+- name: Start Zammad services
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_zammad_root }}", -f, "{{ matrix_zammad_compose_file }}", up, -d]
+  register: matrix_zammad_up
+  changed_when: >-
+    'Started' in (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
+    or 'Created' in (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
+    or 'Recreated' in (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
+  no_log: true
+
+- name: Wait for Zammad to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ matrix_zammad_settings.port | default(matrix_binds.zammad.http.port) }}/"
+    status_code: 200
+  register: matrix_zammad_health
+  retries: 120
+  delay: 10
+  until: matrix_zammad_health.status == 200
+
+- name: Report
+  ansible.builtin.debug:
+    msg: "Zammad {{ matrix_versions.zammad }} is running{{ '' if matrix_zammad_settings.search | default(true) else ' (without Elasticsearch)' }}."

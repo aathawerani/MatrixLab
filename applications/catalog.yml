@@ -214,6 +214,28 @@ applications:
       - trusted domains
       - PostgreSQL connection and secret-file settings
       - Redis host and port
+  zammad:
+    # Support desk. Described for single-machine labs only so far: a self-contained Compose
+    # project with its own PostgreSQL, Redis, memcached and (optionally) Elasticsearch,
+    # following Zammad's own Compose files. The versions are the ones those files pin.
+    # Images are pinned by exact tag; digests are recorded once observed on a lab.
+    kind: compose
+    version: 7.3.1-0033
+    supports_bundled_database: true
+    # Where it is published on the machine. (Inside its container Zammad listens on 8080,
+    # which OpenProject and GitLab's own application server already use on a host.)
+    ports:
+      http: 8087
+    exposure: public_candidate
+    image: ghcr.io/zammad/zammad
+    components:
+      postgresql: {kind: compose, image: postgres, version: 17.12-alpine}
+      redis: {kind: compose, image: redis, version: 8.12.1-alpine}
+      memcached: {kind: compose, image: memcached, version: 1.6.46-alpine}
+      elasticsearch: {kind: compose, image: elasticsearch, version: 9.5.7}
+    # Elasticsearch refuses to start with the kernel's default.
+    host_sysctls:
+      vm.max_map_count: 262144
   mattermost:
     kind: package
     version: 12.0.2

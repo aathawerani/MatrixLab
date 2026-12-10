@@ -1,0 +1,12 @@
+---
+matrix_zammad_root: /srv/alitech/services/zammad
+matrix_zammad_compose_file: "{{ matrix_zammad_root }}/compose.yaml"
+matrix_zammad_secret_dir: /etc/matrix-platform
+matrix_zammad_db:
+  database: zammad_production
+  user: zammad
+# The first start needs this much free memory (MB): four Ruby services, PostgreSQL and,
+# with search, Elasticsearch.
+matrix_zammad_memory_needed_mb: {with_search: 3000, without_search: 2000}
+# Where commands inside Zammad are run (zammad/configure.py uses the same container).
+matrix_zammad_container: zammad-zammad-railsserver-1

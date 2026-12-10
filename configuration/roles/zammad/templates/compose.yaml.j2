@@ -1,0 +1,152 @@
+{% set db = matrix_zammad_db %}
+{% set parts = matrix_components.zammad %}
+{% set search = matrix_zammad_settings.search | default(true) %}
+{# Where Zammad is published on the machine. 8080, its usual port, is GitLab's own
+   application server on a machine that also runs GitLab, so a lab names another. #}
+{% set port = matrix_zammad_settings.port | default(matrix_binds.zammad.http.port) %}
+# Managed by Ansible. Zammad with its own PostgreSQL, Redis, memcached{{ ' and Elasticsearch' if search else '' }}.
+# Follows Zammad's own Compose files (github.com/zammad/zammad-docker-compose), without the
+# backup service: a lab is rebuilt, not restored.
+name: zammad
+x-zammad: &zammad
+  image: "{{ matrix_images.zammad }}:{{ matrix_versions.zammad }}"
+  init: true
+  restart: unless-stopped
+  environment: &env
+    TZ: UTC
+    MEMCACHE_SERVERS: "zammad-memcached:11211"
+    REDIS_URL: "redis://zammad-redis:6379"
+    POSTGRESQL_HOST: zammad-postgresql
+    POSTGRESQL_PORT: "5432"
+    POSTGRESQL_DB: "{{ db.database }}"
+    POSTGRESQL_USER: "{{ db.user }}"
+    POSTGRESQL_PASS: "{{ matrix_zammad_db_password }}"
+    POSTGRESQL_OPTIONS: "?pool=50"
+    POSTGRESQL_DB_CREATE: "false"
+    ELASTICSEARCH_ENABLED: "{{ 'true' if search else 'false' }}"
+{% if search %}
+    ELASTICSEARCH_SCHEMA: http
+    ELASTICSEARCH_HOST: zammad-elasticsearch
+    ELASTICSEARCH_PORT: "9200"
+{% endif %}
+    NGINX_PORT: "8080"
+    ZAMMAD_FQDN: "{{ matrix_zammad_settings.fqdn }}"
+    ZAMMAD_HTTP_TYPE: "{{ 'https' if matrix_zammad_settings.https | default(false) else 'http' }}"
+  volumes:
+    - "zammad-backup:/var/tmp/zammad:ro"   # the services look here for a restore in progress
+    - "zammad-storage:/opt/zammad/storage"
+  depends_on:
+    zammad-memcached: {condition: service_healthy}
+    zammad-postgresql: {condition: service_healthy}
+    zammad-redis: {condition: service_healthy}
+  networks: [backend]
+services:
+  zammad-init:
+    <<: *zammad
+    command: ["zammad-init"]
+    restart: on-failure
+    user: "0:0"
+  zammad-railsserver:
+    <<: *zammad
+    command: ["zammad-railsserver"]
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:3000"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+  zammad-scheduler:
+    <<: *zammad
+    command: ["zammad-scheduler"]
+  zammad-websocket:
+    <<: *zammad
+    command: ["zammad-websocket"]
+  zammad-nginx:
+    <<: *zammad
+    command: ["zammad-nginx"]
+    init: false
+    depends_on:
+      zammad-railsserver: {condition: service_healthy}
+    ports:
+{% for address in matrix_binds.zammad.http.addresses %}
+      - "{{ address }}:{{ port }}:8080"
+{% endfor %}
+  zammad-postgresql:
+    image: "{{ parts.postgresql.image }}:{{ parts.postgresql.version }}"
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      # The server's own administrator. Zammad connects with a role of its own, created below,
+      # that owns nothing but its database.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "{{ matrix_zammad_db_password }}"
+      ZAMMAD_DB: "{{ db.database }}"
+      ZAMMAD_DB_USER: "{{ db.user }}"
+      ZAMMAD_DB_PASS: "{{ matrix_zammad_db_password }}"
+    volumes: ["postgresql-data:/var/lib/postgresql/data"]
+    configs:
+      - source: postgresql-initdb
+        target: /docker-entrypoint-initdb.d/10-create-zammad-role.sh
+        mode: 0555
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - PGPASSWORD="$${ZAMMAD_DB_PASS}" psql --no-password --quiet --output /dev/null --host 127.0.0.1 --username "$${ZAMMAD_DB_USER}" --dbname "$${ZAMMAD_DB}" --command "SELECT 1"
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    networks: [backend]
+  zammad-redis:
+    image: "{{ parts.redis.image }}:{{ parts.redis.version }}"
+    restart: unless-stopped
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    networks: [backend]
+  zammad-memcached:
+    image: "{{ parts.memcached.image }}:{{ parts.memcached.version }}"
+    restart: unless-stopped
+    command: ["memcached", "-m", "256M"]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "11211"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    networks: [backend]
+{% if search %}
+  # Reachable only by Zammad's own containers: no port is published, so it runs without a password.
+  zammad-elasticsearch:
+    image: "{{ parts.elasticsearch.image }}:{{ parts.elasticsearch.version }}"
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms{{ matrix_zammad_settings.search_heap | default('1g') }} -Xmx{{ matrix_zammad_settings.search_heap | default('1g') }}"
+    volumes: ["elasticsearch-data:/usr/share/elasticsearch/data"]
+    networks: [backend]
+{% endif %}
+configs:
+  postgresql-initdb:
+    content: |
+      set -o errexit
+      psql --variable ON_ERROR_STOP=1 --username "$${POSTGRES_USER}" --dbname "$${POSTGRES_DB}" \
+           --variable role="$${ZAMMAD_DB_USER}" --variable pass="$${ZAMMAD_DB_PASS}" --variable db="$${ZAMMAD_DB}" <<'EOSQL'
+      CREATE ROLE :"role" LOGIN PASSWORD :'pass';
+      CREATE DATABASE :"db" OWNER :"role";
+      EOSQL
+networks:
+  backend: {}
+volumes:
+  zammad-storage: {}
+  zammad-backup: {}
+  postgresql-data: {}
+  redis-data: {}
+{% if search %}
+  elasticsearch-data: {}
+{% endif %}

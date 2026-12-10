@@ -399,8 +399,8 @@ class Rejections(unittest.TestCase):
 
     def test_unknown_app(self):
         t = copy.deepcopy(REFERENCE)
-        t["nodes"]["vm01"]["applications"].append("zammad")
-        self.assertRejected(t, "unknown application 'zammad'")
+        t["nodes"]["vm01"]["applications"].append("jira")
+        self.assertRejected(t, "unknown application 'jira'")
 
     def test_missing_dependency(self):
         t = copy.deepcopy(REFERENCE)
@@ -759,7 +759,7 @@ class HyperVLab(unittest.TestCase):
 
     def test_single_node_needs_no_firewall_flows_and_no_postgresql(self):
         self.assertEqual(self.res["rules"], [])
-        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "openproject"])
+        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "openproject", "zammad"])
         self.assertNotIn("postgresql", self.vm["matrix_endpoints"])
         self.assertEqual(self.vm["matrix_database_connections"], {})
 
@@ -780,6 +780,43 @@ class HyperVLab(unittest.TestCase):
         self.assertEqual(app["environment"]["MM_SERVICESETTINGS_SITEURL"], "http://10.250.10.11:8065")
         self.assertEqual(app["ports"], ["127.0.0.1:8065:8065", "10.250.10.11:8065:8065"])
         self.assertNotIn("ports", compose["services"]["db"])  # the database is never published
+
+    def zammad_compose(self, **settings):
+        defaults = yaml.safe_load((REPO / "configuration/roles/zammad/defaults/main.yml").read_text())
+        context = {**defaults, **self.vm, "matrix_zammad_db_password": "0123456789abcdef0123",
+                   "matrix_zammad_settings": {**self.vm["matrix_settings"]["zammad"], **settings}}
+        return yaml.safe_load(render_role_template("zammad/templates/compose.yaml.j2", context))
+
+    def test_zammad_runs_self_contained_with_a_small_search_engine(self):
+        self.assertEqual(self.vm["matrix_settings"]["zammad"]["database"], "bundled")
+        self.assertEqual(self.vm["matrix_sysctls"]["vm.max_map_count"], 262144)     # Elasticsearch needs it
+        compose = self.zammad_compose()
+        self.assertEqual(set(compose["services"]), {
+            "zammad-init", "zammad-railsserver", "zammad-scheduler", "zammad-websocket", "zammad-nginx",
+            "zammad-postgresql", "zammad-redis", "zammad-memcached", "zammad-elasticsearch"})
+        rails = compose["services"]["zammad-railsserver"]
+        self.assertRegex(rails["image"], r"^ghcr\.io/zammad/zammad:\d+\.\d+\.\d+-\d+$")   # an exact version
+        self.assertEqual(rails["environment"]["ZAMMAD_FQDN"], "10.250.10.11:8087")
+        self.assertEqual(rails["environment"]["ELASTICSEARCH_ENABLED"], "true")
+        self.assertEqual(compose["services"]["zammad-elasticsearch"]["environment"]["ES_JAVA_OPTS"], "-Xms512m -Xmx512m")
+        # Only the web front is published, and not on 8080 (GitLab and OpenProject are there).
+        self.assertEqual(compose["services"]["zammad-nginx"]["ports"], ["127.0.0.1:8087:8080", "10.250.10.11:8087:8080"])
+        for name, service in compose["services"].items():
+            if name != "zammad-nginx":
+                self.assertNotIn("ports", service, name)
+        # Zammad connects with a role of its own, not as the database server's administrator.
+        database = compose["services"]["zammad-postgresql"]["environment"]
+        self.assertEqual((database["POSTGRES_USER"], database["ZAMMAD_DB_USER"]), ("postgres", "zammad"))
+        self.assertEqual(rails["environment"]["POSTGRESQL_USER"], "zammad")
+        self.assertIn("CREATE ROLE", compose["configs"]["postgresql-initdb"]["content"])
+
+    def test_zammad_can_leave_the_search_engine_out(self):
+        compose = self.zammad_compose(search=False)
+        self.assertNotIn("zammad-elasticsearch", compose["services"])
+        self.assertNotIn("elasticsearch-data", compose["volumes"])
+        env = compose["services"]["zammad-init"]["environment"]
+        self.assertEqual(env["ELASTICSEARCH_ENABLED"], "false")
+        self.assertNotIn("ELASTICSEARCH_HOST", env)
 
     def test_openproject_runs_self_contained_with_its_own_database(self):
         self.assertEqual(self.vm["matrix_settings"]["openproject"]["database"], "bundled")

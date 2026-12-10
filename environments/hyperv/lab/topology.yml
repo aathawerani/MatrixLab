@@ -24,7 +24,19 @@ nodes:
     - nextcloud
     - mattermost
     - openproject
+    - zammad
 app_settings:
+  zammad:
+    # http://<private_ip>:8087 on the lab network. Its own PostgreSQL, Redis, memcached and a
+    # small Elasticsearch; the database password is generated on the VM. search: false leaves
+    # Elasticsearch out (about 1 GB less memory; slower search, no reports).
+    database: bundled
+    listen_private: true
+    fqdn: 10.250.10.11:8087
+    search: true
+    search_heap: 512m
+    bootstrap:
+      generate_secrets: true
   openproject:
     # http://<private_ip>:8085 on the lab network (8080 on this VM is GitLab's own application
     # server). Its own PostgreSQL; the database password, the application secret and the first
