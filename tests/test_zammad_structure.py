@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import importlib.util
 import stat
 import sys
@@ -25,6 +26,7 @@ def load(name: str, path: Path):
 
 
 Z = load("zammad_configure", REPO / "zammad" / "configure.py")
+CHAT_CHANNELS = ("cust-bank-a", "cust-bank-b", "support", "escalations", "releases")
 
 
 class FakeZammad:
@@ -42,6 +44,7 @@ class FakeZammad:
                          "two_factor_authentication_method_authenticator_app": False,
                          "two_factor_authentication_enforce_role_ids": [2]}
         self.slas: dict[int, dict] = {}
+        self.webhooks: dict[int, dict] = {}
         self.writes: list[tuple[str, str]] = []
         self.visits: list[dict] = []
         self.next = 10
@@ -84,7 +87,7 @@ class FakeZammad:
 
     def table(self, path: str) -> dict:
         return {"/users": self.users, "/groups": self.groups, "/organizations": self.organizations,
-                "/triggers": self.triggers, "/slas": self.slas}[path]
+                "/triggers": self.triggers, "/slas": self.slas, "/webhooks": self.webhooks}[path]
 
     def all(self, path: str) -> list[dict]:
         self.check()
@@ -130,6 +133,10 @@ class FakeZammad:
 def example(tmp: str, source: Path = EXAMPLE) -> dict:
     cfg = yaml.safe_load(source.read_text())
     cfg["tickets"]["tools_account"] = {"token_file": str(Path(tmp) / "zammad-tools-token")}
+    # What mattermost/configure.py leaves behind: a posting address per channel.
+    hooks = Path(tmp) / "mattermost-webhooks.json"
+    hooks.write_text(json.dumps({c: f"http://chat.test/hooks/secret-{c}" for c in CHAT_CHANNELS}))
+    cfg["chat"]["webhook_file"] = str(hooks)
     return cfg
 
 
@@ -191,6 +198,43 @@ class ExampleCompany(Base):
         self.assertEqual(high["condition"], {"ticket.priority_id": {"operator": "is", "value": ["3"]}})
         self.assertEqual((standard["first_response_time"], standard["solution_time"], standard["condition"]), (240, 1440, {}))
         self.assertLess("High priority", "Standard")          # Zammad tries them in this order
+
+    def notice(self, kind: str, whose: str) -> tuple[dict, list[str]]:
+        """A notice rule, and the chat channels it posts to."""
+        rule = self.server.named(self.server.triggers, Z.NOTICE.format(kind=kind, whose=whose))
+        hooks = {str(h["id"]): h for h in self.server.webhooks.values()}
+        return rule, [hooks[i]["endpoint"].rsplit("secret-", 1)[1] for i in rule["perform"]["notification.webhook"]["webhook_id"]]
+
+    def test_a_new_ticket_is_named_in_the_customers_own_chat_channel_and_nowhere_else(self):
+        for customer in ("bank-a", "bank-b"):
+            rule, channels = self.notice("new", customer)
+            self.assertEqual(channels, ["cust-" + customer])
+            organization = self.server.named(self.server.organizations, customer)
+            self.assertEqual(rule["condition"]["ticket.organization_id"]["value"], [str(organization["id"])])
+            self.assertEqual(rule["condition"]["ticket.action"], {"operator": "is", "value": "create"})
+            self.assertEqual(rule["activator"], "action")
+        rule, channels = self.notice("new", "an unknown sender")
+        self.assertEqual(channels, ["support"])
+        self.assertEqual(rule["condition"]["ticket.organization_id"]["pre_condition"], "not_set")
+
+    def test_a_late_ticket_is_named_in_the_customers_channel_and_to_the_leads(self):
+        for whose, channel in (("bank-a", "cust-bank-a"), ("bank-b", "cust-bank-b"), ("an unknown sender", "support")):
+            rule, channels = self.notice("late", whose)
+            self.assertEqual(channels, [channel, "escalations"])
+            self.assertEqual(rule["condition"]["ticket.escalation_at"], {"operator": "has reached"})
+            self.assertEqual(rule["activator"], "time")
+
+    def test_chat_is_told_one_line_without_the_customers_words_and_the_address_is_never_shown(self):
+        self.assertEqual(len(self.server.webhooks), 7)      # new and late per channel; escalations only hears late
+        for hook in self.server.webhooks.values():
+            payload = json.loads(hook["custom_payload"])
+            self.assertEqual(payload["username"], "Zammad")
+            self.assertIn("#{ticket.title}", payload["text"])
+            self.assertIn("/#ticket/zoom/#{ticket.id}", payload["text"])
+            self.assertNotIn("article", payload["text"])            # no message text leaves the desk
+            self.assertNotIn("body", payload["text"])
+            self.assertTrue(hook["customized_payload"])
+        self.assertFalse(any("secret-" in line or "chat.test" in line for line in self.first_lines))
 
     def test_support_and_leads_are_agents_and_see_the_customers_they_see_everywhere_else(self):
         self.assertEqual(self.server.queues("sid"), ["Support", "cust-bank-a"])                    # not assigned to bank-b
@@ -265,6 +309,28 @@ class Drift(Base):
         with self.assertRaises(Z.SupportError) as ctx:
             run(self.cfg, self.server, apply=True)
         self.assertIn("no priority named urgent", str(ctx.exception))
+
+    def test_a_channel_without_a_posting_address_is_named_once_and_its_notices_wait(self):
+        hooks = Path(self.cfg["chat"]["webhook_file"])
+        hooks.write_text(json.dumps({c: f"http://chat.test/hooks/secret-{c}" for c in CHAT_CHANNELS if c != "escalations"}))
+        server = FakeZammad()
+        done, _ = run(self.cfg, server, apply=True)
+        self.assertEqual(done.warnings, ["chat channel escalations has no posting address yet: give it `post: true` "
+                                         "under `chat` and run mattermost/configure.py apply first"])
+        names = {t["name"] for t in server.triggers.values()}
+        self.assertIn(Z.NOTICE.format(kind="new", whose="bank-a"), names)          # these do not need it
+        self.assertNotIn(Z.NOTICE.format(kind="late", whose="bank-a"), names)      # these wait for it
+
+    def test_a_posting_address_that_changed_is_taken_over(self):
+        hooks = Path(self.cfg["chat"]["webhook_file"])
+        addresses = json.loads(hooks.read_text())
+        addresses["support"] = "http://chat.test/hooks/secret-support-new"
+        hooks.write_text(json.dumps(addresses))
+        again, lines = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, ["notice to chat channel support (new tickets): set back to what the file says",
+                                         "notice to chat channel support (late tickets): set back to what the file says"])
+        self.assertFalse(any("secret-" in line for line in lines))
+        self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
 
     def test_access_the_file_does_not_give_is_reported_and_never_taken_away(self):
         bank_b = str(self.server.named(self.server.groups, "cust-bank-b")["id"])
@@ -385,8 +451,9 @@ class FakeDesk:
     """Zammad as the simulation meets it. `rules=False`: tickets stay in intake.
     `open_house=True`: every agent reads every queue."""
 
-    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False):
-        self.cfg, self.rules, self.open_house = cfg, rules, open_house
+    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False, chat: str = "right"):
+        self.cfg, self.rules, self.open_house, self.chat = cfg, rules, open_house, chat
+        self.told: list[tuple[str, str]] = []            # (chat channel, ticket title)
         self.tool = Z.Structure(cfg, None, None, apply=False, out=lambda line: None)
         self.intake = self.tool.intake
         self.contacts: dict[str, str | None] = {}
@@ -429,6 +496,8 @@ class FakeDesk:
                 number = len(desk.tickets) + 1
                 desk.tickets[number] = {"by": login, "articles": [],
                                         "queue": desk.tool.queue(customer) if customer and desk.rules else desk.intake}
+                channel = "support" if desk.chat == "everything to support" or not customer else "cust-" + customer
+                desk.told.append((channel, title))
                 return 201, number
 
             def see(self, ticket):
@@ -458,6 +527,11 @@ class FakeDesk:
 
         return As()
 
+    def chat_holds(self, channel, text):
+        if self.chat == "off":
+            return None
+        return any(c == channel and text in title for c, title in self.told)
+
     def grant(self, login, queue, access):
         self.extra.setdefault(login, set())
         (self.extra[login].add if access else self.extra[login].discard)(queue)
@@ -477,12 +551,18 @@ class DeskSimulation(unittest.TestCase):
     def test_every_scenario_passes_against_a_desk_that_follows_the_structure(self):
         sim, code, desk, text = self.run_simulation()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 25)])
+        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 29)])
         self.assertEqual((sim.agent, sim.assigned, sim.lead, sim.developer), ("sid", "sue", "lee", "dana"))
         self.assertEqual(sim.contacts, {"sim-ann@bank-a.example": "bank-a", "sim-amy@bank-a.example": "bank-a",
                                         "sim-ben@bank-b.example": "bank-b", "sim-walk-in@nowhere.example": None})
         self.assertEqual(desk.extra["sid"], set())            # what it gave by hand, it took back
-        self.assertIn("24 of 24", text)
+        self.assertIn("28 of 28", text)
+
+    def test_notices_in_the_wrong_channel_fail_it_and_without_chat_they_are_left_out(self):
+        sim, code, _, _ = self.run_simulation(chat="everything to support")
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T25", "T26", "T27"})    # T27: bank-b's ticket leaked
+        sim, code, _, text = self.run_simulation(chat="off")
+        self.assertEqual((code, len(sim.results)), (0, 24))
 
     def test_a_desk_without_the_rules_or_open_to_every_agent_fails_it(self):
         sim, code, _, _ = self.run_simulation(rules=False)

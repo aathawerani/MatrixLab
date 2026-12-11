@@ -16,6 +16,9 @@ it makes:
   - one queue (Zammad calls it a group) per customer and one intake queue, and a rule per
     customer that puts a ticket from that customer's people straight into its queue;
   - the response promises (SLAs) under `tickets.sla`;
+  - if `tickets.chat` is there, a short notice in Mattermost for every new ticket and every
+    ticket that runs late: in the customer's own channel, so an isolated customer's tickets are
+    named only to the people who may see them;
   - the people of the teams under `tickets.teams` as agents, each with the queues of the
     customers they see everywhere else: an isolated customer's queue is open only to the
     teams that see every customer and to the people listed under that customer.
@@ -48,6 +51,18 @@ DEFAULT_TOOLS = {"login": "matrix-tools", "email": "matrix-tools@localhost.inval
 DEFAULT_ADMIN = {"login": "admin", "email": "admin@localhost.invalid"}
 MARK = "MATRIX-RESULT "
 RULE = "MatrixLab: tickets of {customer} go to its queue"
+NOTICE = "MatrixLab: {kind} ticket of {whose} is told in chat"
+HOOK = "MatrixLab: {kind} ticket to {channel}"
+UNKNOWN = "an unknown sender"
+LINK = "[Ticket##{ticket.number}](#{config.http_type}://#{config.fqdn}/#ticket/zoom/#{ticket.id})"
+# What chat is told. One line and no message text: a customer's words stay in the support desk.
+MESSAGES = {
+    "new": f"**New ticket** {LINK}: #{{ticket.title}}\n"
+           "From #{ticket.customer.fullname} · priority #{ticket.priority.name}",
+    "late": f":warning: **Late ticket** {LINK}: #{{ticket.title}}\n"
+            "The promised time has passed · queue #{ticket.group.name} · owner #{ticket.owner.fullname} · "
+            "priority #{ticket.priority.name}",
+}
 
 # Runs inside Zammad. It receives what to do as JSON and answers with one line of JSON.
 # Accounts with a token and settings are done here: before the first administrator exists
@@ -371,33 +386,102 @@ class Structure:
                               {"shared": bool(self.desk.get("customers_share_tickets", True)),
                                "note": "Managed by MatrixLab."})
 
+    def of_customer(self, customer: str | None) -> dict | None:
+        """The part of a rule that says whose ticket it is; None while that customer is only planned."""
+        if customer is None:
+            return {"operator": "is", "pre_condition": "not_set", "value": []}
+        organization = (self.organizations.get(customer) or {}).get("id")
+        return {"operator": "is", "pre_condition": "specific", "value": [str(organization)]} if organization else None
+
+    def ensure_rule(self, label: str, name: str, condition: dict | None, perform: dict | None, activator: str = "action") -> None:
+        if "rules" not in self.__dict__:
+            self.rules = {t["name"]: t for t in self.api.all("/triggers")} if self.signed_in else {}
+        found = self.rules.get(name)
+        if condition is None or perform is None or any(v is None for v in condition.values()):
+            if found is None:
+                self.change(f"{label}: create")       # what it refers to is itself only planned
+            return
+        body = {"name": name, "active": True, "activator": activator, "execution_condition_mode": "selective",
+                "condition": condition, "perform": perform, "note": "Managed by MatrixLab."}
+        if found is None:
+            self.change(f"{label}: create")
+            if self.apply:
+                self.rules[name] = self.api.post("/triggers", body)
+        elif not (same(found.get("condition"), condition) and same(found.get("perform"), perform)
+                  and found.get("active") and found.get("activator", activator) == activator):
+            self.change(f"{label}: set back to what the file says")
+            if self.apply:
+                self.rules[name] = self.api.put(f"/triggers/{found['id']}", body)
+
     def ensure_rules(self) -> None:
         self.out("Rules that put a customer's tickets into its queue")
-        existing = {t["name"]: t for t in self.api.all("/triggers")} if self.signed_in else {}
         for customer in self.customers():
-            name = RULE.format(customer=customer)
-            organization, queue = self.organizations.get(customer) or {}, self.groups.get(self.queue(customer)) or {}
-            found = existing.get(name)
-            if not (organization.get("id") and queue.get("id")):
-                self.change(f"rule for {customer}: create")
+            queue = (self.groups.get(self.queue(customer)) or {}).get("id")
+            self.ensure_rule(f"rule for {customer}", RULE.format(customer=customer),
+                             {"ticket.action": {"operator": "is", "value": "create"},
+                              "ticket.organization_id": self.of_customer(customer)},
+                             {"ticket.group_id": {"value": str(queue)}} if queue else None)
+
+    # ------------------------------------------------------------ notices in chat
+
+    def chat_addresses(self) -> dict[str, str]:
+        """Channel -> posting address, as mattermost/configure.py left them (root only)."""
+        chat = self.cfg.get("chat") or {}
+        path = Path(chat.get("webhook_file", "/etc/matrix-platform/mattermost-webhooks.json"))
+        try:
+            return json.loads(read_secret(path) or "{}")
+        except ValueError:
+            raise SupportError(f"{path} is not what mattermost/configure.py writes") from None
+
+    def ensure_hook(self, kind: str, channel: str, addresses: dict[str, str]) -> str | None:
+        """Zammad's way to post one kind of notice into one channel; returns its number as text."""
+        if "hooks" not in self.__dict__:
+            self.hooks = {h["name"]: h for h in self.api.all("/webhooks")} if self.signed_in else {}
+        name = HOOK.format(kind=kind, channel=channel)
+        address = addresses.get(channel)
+        if address is None:
+            if channel not in self.silent:
+                self.silent.add(channel)
+                self.warn(f"chat channel {channel} has no posting address yet: give it `post: true` under `chat` "
+                          "and run mattermost/configure.py apply first")
+            return None
+        payload = json.dumps({"username": "Zammad", "text": MESSAGES[kind]})
+        body = {"name": name, "endpoint": address, "http_method": "post", "ssl_verify": address.startswith("https://"),
+                "active": True, "customized_payload": True, "custom_payload": payload, "note": "Managed by MatrixLab."}
+        found = self.hooks.get(name)
+        if found is None:
+            self.change(f"notice to chat channel {channel} ({kind} tickets): create")       # never the address
+            if not self.apply:
+                return None
+            found = self.hooks[name] = self.api.post("/webhooks", body)
+        elif (found.get("endpoint") != address or not found.get("active")
+              or not same(json.loads(found.get("custom_payload") or "{}"), json.loads(payload))):
+            self.change(f"notice to chat channel {channel} ({kind} tickets): set back to what the file says")
+            if self.apply:
+                found = self.hooks[name] = self.api.put(f"/webhooks/{found['id']}", body)
+        return str(found["id"])
+
+    def ensure_notices(self) -> None:
+        notices = self.desk.get("chat")
+        if not notices:
+            return
+        self.out("Notices in chat")
+        self.silent: set[str] = set()
+        addresses = self.chat_addresses()
+        prefix = ((self.cfg.get("chat") or {}).get("customer_channels") or {}).get("prefix", "cust-")
+        everything_late = notices.get("late_tickets")            # a channel that hears of every late ticket
+        for customer in [*self.customers(), None]:
+            channel = prefix + customer if customer else notices.get("unknown_sender")
+            if not channel:
                 continue
-            body = {
-                "name": name, "active": True, "activator": "action", "execution_condition_mode": "selective",
-                "condition": {"ticket.action": {"operator": "is", "value": "create"},
-                              "ticket.organization_id": {"operator": "is", "pre_condition": "specific",
-                                                         "value": [str(organization["id"])]}},
-                "perform": {"ticket.group_id": {"value": str(queue["id"])}},
-                "note": "Managed by MatrixLab.",
-            }
-            if found is None:
-                self.change(f"rule for {customer}: create")
-                if self.apply:
-                    self.api.post("/triggers", body)
-            elif not (same(found.get("condition"), body["condition"]) and same(found.get("perform"), body["perform"])
-                      and found.get("active")):
-                self.change(f"rule for {customer}: set back to what the file says")
-                if self.apply:
-                    self.api.put(f"/triggers/{found['id']}", body)
+            whose = customer or UNKNOWN
+            for kind, activator, event in (("new", "action", {"ticket.action": {"operator": "is", "value": "create"}}),
+                                           ("late", "time", {"ticket.escalation_at": {"operator": "has reached"}})):
+                channels = [channel, everything_late] if kind == "late" and everything_late else [channel]
+                hooks = [self.ensure_hook(kind, c, addresses) for c in channels]
+                self.ensure_rule(f"notice of a {kind} ticket of {whose}", NOTICE.format(kind=kind, whose=whose),
+                                 {**event, "ticket.organization_id": self.of_customer(customer)},
+                                 {"notification.webhook": {"webhook_id": hooks}} if all(hooks) else None, activator)
 
     def ensure_promises(self) -> None:
         """The response promises (Zammad: SLAs). Times in the file are working hours."""
@@ -511,6 +595,7 @@ class Structure:
         self.ensure_organizations()
         self.ensure_rules()
         self.ensure_promises()
+        self.ensure_notices()
         self.ensure_agents()
         self.ensure_settings()
 

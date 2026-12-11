@@ -147,6 +147,18 @@ class Server:
             del groups[str(self.queue_id(queue))]
         self.api.put(f"/users/{user['id']}", {"group_ids": groups})
 
+    def chat_holds(self, channel: str, text: str) -> bool | None:
+        """Whether a chat channel holds a message with this text; None if chat notices are not set up."""
+        if "chat" not in self.__dict__:
+            self.chat = None
+            if (self.cfg["tickets"].get("chat") and self.cfg.get("chat")):
+                spec = importlib.util.spec_from_file_location(
+                    "matrix_gitlab_simulate", Path(__file__).resolve().parent.parent / "gitlab" / "simulate.py")
+                gitlab_simulate = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(gitlab_simulate)
+                self.chat = gitlab_simulate.chat_view(self.cfg)
+        return self.chat(channel, text) if self.chat else None
+
     def run_tool(self) -> list[str]:
         """The structure tool's preview of agents and queues; returns its warnings."""
         tool = structure.Structure(self.cfg, structure.Api(self.url), self.local, apply=False, out=lambda line: None)
@@ -222,6 +234,16 @@ class Simulation:
             self.sleep(5)
         self.record(sid, text, queue, str(seen), seen == queue)
 
+    def told(self, sid: str, text: str, channel: str, title: str) -> None:
+        """Zammad posts a moment after the ticket is made: look until it is there, for a while."""
+        seen = False
+        for _ in range(12):
+            seen = bool(self.server.chat_holds(channel, title))
+            if seen:
+                break
+            self.sleep(5)
+        self.record(sid, text, f"in {channel}", f"in {channel}" if seen else "NOT there", seen)
+
     def run(self) -> int:
         s, rid = self.server, self.run_id
         self.out(f"Simulation run {rid} as {self.agent} (support), {self.assigned} (support, assigned to {self.secret}), "
@@ -292,6 +314,20 @@ class Simulation:
         wanted = f"agent {self.agent} works in queue {self.secret_queue} but the file gives them no place there"
         self.record("T24", f"{self.agent} is given the queue of {self.secret} by hand: the structure tool must report it",
                     "reported", "reported" if wanted in warnings else "NOT reported", wanted in warnings)
+
+        prefix = ((self.cfg.get("chat") or {}).get("customer_channels") or {}).get("prefix", "cust-")
+        notices = self.cfg["tickets"].get("chat") or {}
+        open_title, secret_title, unknown_title = (f"sim-{rid} payment report is empty", f"sim-{rid} settlement file rejected",
+                                                   f"sim-{rid} who do I talk to")
+        if s.chat_holds(prefix + self.open_customer, open_title) is not None:
+            self.out("\nChat is told about new tickets")
+            self.told("T25", f"the ticket of {self.open_customer} is named in its chat channel", prefix + self.open_customer, open_title)
+            self.told("T26", f"the ticket of {self.secret} is named in its chat channel", prefix + self.secret, secret_title)
+            elsewhere = [c for c in (prefix + self.open_customer, notices.get("unknown_sender")) if c and s.chat_holds(c, secret_title)]
+            self.record("T27", f"the ticket of {self.secret} is named in no other channel", "nowhere else",
+                        ", ".join(elsewhere) or "nowhere else", not elsewhere)
+            if notices.get("unknown_sender"):
+                self.told("T28", "the ticket of the unknown sender is named where the file says", notices["unknown_sender"], unknown_title)
 
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")

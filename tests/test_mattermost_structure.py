@@ -207,7 +207,7 @@ class ExampleCompany(unittest.TestCase):
 
     def test_channels_follow_the_file_the_products_and_the_customers(self):
         kinds = {c["name"]: c["type"] for c in self.server.channels.values()}
-        self.assertEqual(kinds, {"announcements": "O", "releases": "O", "support": "O", "platform": "P",
+        self.assertEqual(kinds, {"announcements": "O", "releases": "O", "support": "O", "platform": "P", "escalations": "P",
                                  "payments-dev": "O", "wallet-dev": "O", "cust-bank-a": "P", "cust-bank-b": "P"})
 
     def test_a_customer_channel_holds_exactly_the_people_who_see_that_customer_in_gitlab(self):
@@ -229,7 +229,9 @@ class ExampleCompany(unittest.TestCase):
 
     def test_pipelines_get_a_locked_webhook_per_channel_they_post_to_and_the_addresses_are_kept_private(self):
         posting = {self.server.channels[h["channel_id"]]["name"] for h in self.server.hooks.values()}
-        self.assertEqual(posting, {"releases", "payments-dev", "wallet-dev", "cust-bank-a", "cust-bank-b"})
+        # support and escalations are posted to by the support desk, the others by release pipelines.
+        self.assertEqual(posting, {"releases", "payments-dev", "wallet-dev", "cust-bank-a", "cust-bank-b",
+                                   "support", "escalations"})
         self.assertTrue(all(h["channel_locked"] for h in self.server.hooks.values()))
         webhook_file = Path(self.cfg["chat"]["webhook_file"])
         self.assertEqual(stat.S_IMODE(webhook_file.stat().st_mode), 0o600)
@@ -317,7 +319,7 @@ class Drift(unittest.TestCase):
         for c in self.server.channels.values():
             if c["name"] == "platform":
                 c["type"] = "O"
-            if c["name"] == "support":
+            if c["name"] == "announcements":
                 c["delete_at"] = 1
         again, _ = run(self.cfg, self.server)
         self.assertEqual(again.changes, [])
@@ -382,9 +384,10 @@ class Starter(unittest.TestCase):
         cfg, server = cfg_from(STARTER), FakeMattermost()
         structure, _ = run(cfg, server)
         self.assertEqual({u["username"] for u in server.users.values()}, {"matrix-tools"})
-        self.assertEqual({c["name"] for c in server.channels.values()}, {"announcements", "releases", "support", "platform"})
+        self.assertEqual({c["name"] for c in server.channels.values()}, {"announcements", "releases", "support", "platform", "escalations"})
         self.assertEqual(structure.warnings, [])
-        self.assertEqual({server.channels[h["channel_id"]]["name"] for h in server.hooks.values()}, {"releases"})
+        self.assertEqual({server.channels[h["channel_id"]]["name"] for h in server.hooks.values()},
+                             {"releases", "support", "escalations"})
         self.assertEqual(server.config["PasswordSettings"]["MinimumLength"], 12)
         self.assertIs(cfg["chat"]["require_two_factor"], True)
 
@@ -505,7 +508,7 @@ class ChatSimulation(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual([r[0] for r in sim.results], [f"C{n}" for n in range(1, 17)])
         self.assertEqual((sim.outsider, sim.insider, sim.secret, sim.team_only, sim.lead),
-                         ("dana", "devi", "cust-bank-b", "platform", "lee"))
+                         ("dana", "devi", "cust-bank-b", "escalations", "lee"))
         self.assertEqual(sim.manager, "pete")       # a project manager who is not on the isolated customer
         self.assertIn("16 of 16 scenarios went as the structure says.", text)
         # Nothing reached the isolated customer's channel except its own member's message.

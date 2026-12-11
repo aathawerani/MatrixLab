@@ -20,6 +20,7 @@ Run it on the machine where Zammad runs.
 | `customers` | A queue per customer (`cust-bank-a`; Zammad calls a queue a group), and a queue `Support` for tickets whose customer is not known yet |
 | `customers` | A rule per customer: a new ticket from somebody in that organisation goes straight into the customer's queue |
 | `tickets.sla` | Response promises (SLAs): how soon a ticket gets its first answer and its solution, in working hours, by priority |
+| `tickets.chat` | A notice in Mattermost for every new ticket and every ticket that runs late |
 | `tickets.teams` | Their people are agents, each working in the queues of the customers they see everywhere else |
 | `tickets.require_two_factor` | Administrators and agents cannot sign in without two-factor authentication |
 
@@ -37,6 +38,25 @@ what a ticket leads to, in OpenProject and GitLab, not in Zammad.
 A customer who opens a ticket cannot choose a queue: it starts in `Support` and the
 customer's rule moves it at once. A ticket from somebody Zammad does not know stays in
 `Support`, which every agent sees, until an agent assigns it to a customer.
+
+## Notices in chat
+
+With `tickets.chat` in the file, Zammad tells Mattermost about two things:
+
+| Event | Where it is named |
+|---|---|
+| A new ticket of a customer | That customer's channel (`cust-bank-a`) |
+| A new ticket of somebody the desk does not know | `tickets.chat.unknown_sender` (`support`) |
+| A ticket that has run past its promised time | The same channel, and `tickets.chat.late_tickets` (`escalations`, the leads) |
+
+A notice is one line: the ticket's number and title, who opened it, its priority, a link. The
+customer's own words stay in the support desk. Because a customer's tickets are named only in
+that customer's channel, an isolated customer's tickets are named only to the people who may
+see them. Replies are not announced; a late ticket is announced at most once a day.
+
+The posting addresses are the ones `mattermost/configure.py` keeps in its root-only file, so
+apply Mattermost first: a channel needs `post: true` under `chat` to have one. Zammad stores
+the address with the notice; only Zammad's administrators can read it there.
 
 ## What is not in the file
 
@@ -104,12 +124,14 @@ sudo python3 zammad/simulate.py --config gitlab/platform.example.yml     # lab o
 ```
 
 Signs in as two support agents (one assigned to the isolated customer, one not), a lead, and
-as made-up people of each customer and of none, and checks 24 things: a customer's ticket
+as made-up people of each customer and of none, and checks 28 things: a customer's ticket
 goes to that customer's queue by itself, and a customer cannot send one to another queue;
 agents read and answer only the queues the file gives them; a customer's people see their
 own organisation's tickets and nobody else's; an internal note stays internal; a ticket from
-somebody unknown waits in intake until an agent moves it; a developer has no account; and a
-queue given by hand is reported. The made-up people are switched off again and the tickets
+somebody unknown waits in intake until an agent moves it; a developer has no account; a
+queue given by hand is reported; and each new ticket is named in its own customer's chat
+channel and in no other. (That a late ticket is announced is not part of it: Zammad looks for
+late tickets on its own schedule.) The made-up people are switched off again and the tickets
 deleted at the end.
 
 ## Status
