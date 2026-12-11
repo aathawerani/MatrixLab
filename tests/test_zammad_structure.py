@@ -313,3 +313,141 @@ class Starter(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SIM = load("zammad_simulate", REPO / "zammad" / "simulate.py")
+
+
+class FakeDesk:
+    """Zammad as the simulation meets it. `rules=False`: tickets stay in intake.
+    `open_house=True`: every agent reads every queue."""
+
+    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False):
+        self.cfg, self.rules, self.open_house = cfg, rules, open_house
+        self.tool = Z.Structure(cfg, None, None, apply=False, out=lambda line: None)
+        self.intake = self.tool.intake
+        self.contacts: dict[str, str | None] = {}
+        self.tickets: dict[int, dict] = {}
+        self.extra: dict[str, set[str]] = {}
+        self.signed_in: list[str] = []
+        self.closed = False
+
+    def prepare_contacts(self, contacts):
+        self.contacts = dict(contacts)
+
+    def sign_in_all(self, logins):
+        self.signed_in = list(logins)
+
+    def has_account(self, login):
+        return login in self.tool.agents() or login in self.contacts
+
+    def queues(self, login) -> set[str]:
+        if login in self.contacts:
+            return set()
+        if self.open_house:
+            return {self.intake, *(self.tool.queue(c) for c in self.cfg["customers"])}
+        return set(self.tool.queues_of(login)) | self.extra.get(login, set())
+
+    def may_see(self, login, ticket) -> bool:
+        if login in self.contacts:
+            mine = self.contacts[login]
+            return ticket["by"] == login or (mine is not None and self.contacts.get(ticket["by"]) == mine)
+        return ticket["queue"] in self.queues(login)
+
+    def sign_in(self, login):
+        assert login in self.signed_in, login
+        desk = self
+
+        class As:
+            def open_ticket(self, title, queue=None):
+                if queue not in (None, desk.intake):
+                    return 422, None
+                customer = desk.contacts[login]
+                number = len(desk.tickets) + 1
+                desk.tickets[number] = {"by": login, "articles": [],
+                                        "queue": desk.tool.queue(customer) if customer and desk.rules else desk.intake}
+                return 201, number
+
+            def see(self, ticket):
+                return 200 if desk.may_see(login, desk.tickets[ticket]) else 403
+
+            def queue_of(self, ticket):
+                return desk.tickets[ticket]["queue"] if desk.may_see(login, desk.tickets[ticket]) else None
+
+            def queues_listed(self):
+                return {t["queue"] for t in desk.tickets.values() if desk.may_see(login, t)}
+
+            def say(self, ticket, text, internal):
+                if not desk.may_see(login, desk.tickets[ticket]):
+                    return 403
+                desk.tickets[ticket]["articles"].append((text, internal))
+                return 201
+
+            def reads(self, ticket):
+                agent = login not in desk.contacts
+                return [text for text, internal in desk.tickets[ticket]["articles"] if agent or not internal]
+
+            def move(self, ticket, queue):
+                if not ({desk.tickets[ticket]["queue"], queue} <= desk.queues(login)):
+                    return 403
+                desk.tickets[ticket]["queue"] = queue
+                return 200
+
+        return As()
+
+    def grant(self, login, queue, access):
+        self.extra.setdefault(login, set())
+        (self.extra[login].add if access else self.extra[login].discard)(queue)
+
+    def run_tool(self):
+        return [f"agent {login} works in queue {queue} but the file gives them no place there"
+                for login, queues in sorted(self.extra.items()) for queue in sorted(queues)]
+
+
+class DeskSimulation(unittest.TestCase):
+    def run_simulation(self, **kind):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        desk, lines = FakeDesk(cfg, **kind), []
+        sim = SIM.Simulation(cfg, desk, out=lines.append, run_id="1", sleep=lambda seconds: None)
+        return sim, sim.run(), desk, "\n".join(lines)
+
+    def test_every_scenario_passes_against_a_desk_that_follows_the_structure(self):
+        sim, code, desk, text = self.run_simulation()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 25)])
+        self.assertEqual((sim.agent, sim.assigned, sim.lead, sim.developer), ("sid", "sue", "lee", "dana"))
+        self.assertEqual(sim.contacts, {"sim-ann@bank-a.example": "bank-a", "sim-amy@bank-a.example": "bank-a",
+                                        "sim-ben@bank-b.example": "bank-b", "sim-walk-in@nowhere.example": None})
+        self.assertEqual(desk.extra["sid"], set())            # what it gave by hand, it took back
+        self.assertIn("24 of 24", text)
+
+    def test_a_desk_without_the_rules_or_open_to_every_agent_fails_it(self):
+        sim, code, _, _ = self.run_simulation(rules=False)
+        self.assertEqual(code, 1)
+        self.assertLessEqual({"T2", "T4", "T7"}, {r[0] for r in sim.results if not r[4]})
+        sim, code, _, _ = self.run_simulation(open_house=True)
+        self.assertLessEqual({"T7", "T10", "T17", "T22"}, {r[0] for r in sim.results if not r[4]})
+
+    def test_it_refuses_a_file_that_is_not_a_lab(self):
+        self.assertEqual(SIM.main(["--config", str(STARTER)]), 1)
+
+    def test_tidying_up_deletes_tickets_switches_the_made_up_people_off_and_takes_the_tokens_back(self):
+        calls = []
+
+        class Api:
+            def request(self, method, path, body=None):
+                calls.append((method, path, body))
+                if path == "/tickets/8":
+                    raise SIM.structure.ApiError(403, method, path, "{}")
+
+        class Inside:
+            def server_side(self, request):
+                calls.append(("inside", request))
+                return {}
+
+        server = SIM.Server.__new__(SIM.Server)
+        server.api, server.local = Api(), Inside()
+        server.tickets, server.contacts, server.token_ids = [7, 8], [40], [11, 12]
+        self.assertEqual(server.close(), 1)                   # one ticket could not be deleted, and it says so
+        self.assertEqual(calls, [("DELETE", "/tickets/7", None), ("DELETE", "/tickets/8", None),
+                                 ("PUT", "/users/40", {"active": False}), ("inside", {"revoke": [11, 12]})])

@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Prove the support desk by using Zammad as the example people. LAB ONLY.
+
+    sudo python3 zammad/simulate.py --config gitlab/platform.example.yml
+
+Signs in as two support agents (one assigned to the isolated customer, one not), a lead, and
+as made-up people of two customers and of no customer, and tries what each should and should
+not be able to do: open a ticket, see it land in the customer's queue, read and answer it,
+keep an internal note internal, and stay out of another customer's tickets. Prints PASS or
+FAIL per scenario; exits 1 on any failure.
+
+It works through Zammad's own API. To act as a person it creates an access token for them
+from inside the server (passwords are left alone) and removes it at the end. The customers'
+people it needs ("sim-...") are created once and switched off again at the end; the tickets
+it opens are deleted.
+
+Refuses to run unless the file says `simulation: {enabled: true}`.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import sys
+import time
+import urllib.error
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gitlab"))
+from configure import ConfigError, load_config  # noqa: E402  (gitlab/configure.py: the shared loader)
+
+_spec = importlib.util.spec_from_file_location("matrix_zammad_configure", Path(__file__).resolve().parent / "configure.py")
+structure = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(structure)
+
+REFUSED = {401, 403, 404, 422}
+DONE = {200, 201}
+
+
+def call(api, method: str, path: str, body=None):
+    """(status, answer) instead of an exception: a refusal is a result here, not an error."""
+    try:
+        return 200, api.request(method, path, body)
+    except structure.ApiError as exc:
+        return exc.status, None
+
+
+class View:
+    """What one signed-in person can do."""
+
+    def __init__(self, api, server, user_id: int):
+        self.api, self.server, self.user_id = api, server, user_id
+
+    def open_ticket(self, title: str, queue: str | None = None) -> tuple[int, int | None]:
+        """Open a ticket as oneself. Without a queue it starts where the desk puts new tickets."""
+        status, made = call(self.api, "POST", "/tickets", {
+            "title": title, "group_id": self.server.queue_id(queue or self.server.intake), "customer_id": self.user_id,
+            "article": {"subject": title, "body": f"{title}: please help.", "type": "note", "internal": False}})
+        if made:
+            self.server.tickets.append(made["id"])
+        return status, (made or {}).get("id")
+
+    def see(self, ticket: int) -> int:
+        return call(self.api, "GET", f"/tickets/{ticket}")[0]
+
+    def queue_of(self, ticket: int) -> str | None:
+        status, found = call(self.api, "GET", f"/tickets/{ticket}")
+        return self.server.queue_name(found["group_id"]) if found else None
+
+    def queues_listed(self) -> set[str]:
+        """The queues of every ticket this person is shown."""
+        return {self.server.queue_name(t["group_id"]) for t in self.api.all("/tickets")}
+
+    def say(self, ticket: int, text: str, internal: bool) -> int:
+        return call(self.api, "POST", "/ticket_articles", {
+            "ticket_id": ticket, "body": text, "type": "note", "internal": internal, "content_type": "text/plain"})[0]
+
+    def reads(self, ticket: int) -> list[str]:
+        status, articles = call(self.api, "GET", f"/ticket_articles/by_ticket/{ticket}")
+        return [a.get("body") or "" for a in articles or []]
+
+    def move(self, ticket: int, queue: str) -> int:
+        return call(self.api, "PUT", f"/tickets/{ticket}", {"group_id": self.server.queue_id(queue)})[0]
+
+
+class Server:
+    """The real Zammad, reached as the tools' administrator and, per person, with a token of theirs."""
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        desk = cfg["tickets"]
+        self.url = desk.get("url", "http://localhost:8087")
+        self.local = structure.Local(desk["run"] if "run" in desk else structure.DEFAULT_RUN)
+        self.tool = structure.Structure(cfg, structure.Api(self.url), self.local, apply=False, out=lambda line: None)
+        self.tool.sign_in()
+        if not self.tool.signed_in:
+            raise ConfigError("cannot sign in to Zammad: run zammad/configure.py apply first")
+        self.api = self.tool.api
+        self.intake = self.tool.intake
+        self.tool.read()
+        self.tickets: list[int] = []
+        self.token_ids: list[int] = []
+        self.contacts: list[int] = []
+        self.views: dict[str, View] = {}
+
+    def queue_id(self, name: str) -> int:
+        return self.tool.groups[name]["id"]
+
+    def queue_name(self, group_id: int) -> str:
+        return next((name for name, g in self.tool.groups.items() if g["id"] == group_id), f"queue {group_id}")
+
+    def prepare_contacts(self, contacts: dict[str, str | None]) -> None:
+        """The customers' own people the scenarios need: login -> customer (None: of no customer)."""
+        customer_role = self.tool.roles["Customer"]
+        for login, customer in contacts.items():
+            organization = self.tool.organizations[customer]["id"] if customer else None
+            body = {"active": True, "organization_id": organization, "role_ids": [customer_role]}
+            found = self.tool.users.get(login)
+            if found:
+                made = self.api.put(f"/users/{found['id']}", body)
+            else:
+                made = self.api.post("/users", {**body, "login": login, "email": login, "firstname": "Sim",
+                                                "lastname": login.split("@")[0], "password": structure.strong_password()})
+            self.tool.users[login] = made
+            self.contacts.append(made["id"])
+
+    def sign_in_all(self, logins: list[str]) -> None:
+        """One visit inside the server for everybody's token."""
+        answer = self.local.server_side({"tokens_for": logins})
+        if answer.get("errors"):
+            raise ConfigError("; ".join(answer["errors"]) + ": run zammad/configure.py apply first")
+        for login, token in answer["tokens"].items():
+            self.token_ids.append(token["id"])
+            self.views[login] = View(self.api.as_user(token["value"]), self, self.tool.users[login]["id"])
+
+    def sign_in(self, login: str) -> View:
+        return self.views[login]
+
+    def has_account(self, login: str) -> bool:
+        return login in self.tool.users
+
+    def grant(self, login: str, queue: str, access: list[str]) -> None:
+        """Give or take a queue by hand, as an administrator could in Zammad."""
+        user = self.api.get(f"/users/{self.tool.users[login]['id']}")
+        groups = {str(k): v for k, v in (user.get("group_ids") or {}).items()}
+        groups[str(self.queue_id(queue))] = access
+        if not access:
+            del groups[str(self.queue_id(queue))]
+        self.api.put(f"/users/{user['id']}", {"group_ids": groups})
+
+    def run_tool(self) -> list[str]:
+        """The structure tool's preview of agents and queues; returns its warnings."""
+        tool = structure.Structure(self.cfg, structure.Api(self.url), self.local, apply=False, out=lambda line: None)
+        tool.sign_in()
+        tool.read()
+        tool.ensure_agents()
+        return tool.warnings
+
+    def close(self) -> int:
+        """Tidy up; returns how many tickets could not be deleted."""
+        left = sum(1 for ticket in self.tickets if call(self.api, "DELETE", f"/tickets/{ticket}")[0] not in DONE)
+        for user_id in self.contacts:
+            call(self.api, "PUT", f"/users/{user_id}", {"active": False})
+        if self.token_ids:
+            try:
+                self.local.server_side({"revoke": self.token_ids})
+            except structure.SupportError:
+                pass
+        return left
+
+
+class Simulation:
+    def __init__(self, cfg: dict, server, out=print, run_id: str | None = None, sleep=time.sleep):
+        self.cfg, self.server, self.out, self.sleep = cfg, server, out, sleep
+        self.run_id = run_id or time.strftime("%m%d%H%M%S")
+        self.results: list[tuple[str, str, str, str, bool]] = []
+        tool = structure.Structure(cfg, None, None, apply=False, out=lambda line: None)
+        self.tool = tool
+        customers = cfg.get("customers") or {}
+        isolated = sorted(c for c, e in customers.items() if (e or {}).get("isolated"))
+        opened = sorted(c for c in customers if c not in isolated)
+        if not isolated or not opened:
+            raise ConfigError("the simulation needs a customer that is isolated and one that is not")
+        self.open_customer, self.secret = opened[0], isolated[0]
+        self.open_queue, self.secret_queue = tool.queue(self.open_customer), tool.queue(self.secret)
+        agents = tool.agents()
+        inside = [a for a in agents if self.secret_queue in tool.queues_of(a)]
+        sees_all = {u for t in (cfg.get("access") or {}).get("customers") or {} if t in tool.teams for u in tool.members(t)}
+        try:
+            self.agent = next(a for a in agents if a not in inside)                       # sid
+            self.assigned = next(a for a in inside if a not in sees_all)                  # sue
+            self.lead = next(a for a in inside if a in sees_all)                          # lee
+        except StopIteration:
+            raise ConfigError("the simulation needs an agent who does not see the isolated customer, one who is "
+                              "listed under it, and one from a team that sees every customer") from None
+        default_team = cfg.get("customer_default_team")
+        self.developer = next((tool.desk_user(u) for u in (cfg["teams"].get(default_team) or {}).get("members") or []
+                               if tool.desk_user(u) not in agents), None)
+        # The customers' own people. They are not in the platform file; these exist for the simulation.
+        self.ann = f"sim-ann@{self.open_customer}.example"
+        self.amy = f"sim-amy@{self.open_customer}.example"
+        self.ben = f"sim-ben@{self.secret}.example"
+        self.walk_in = "sim-walk-in@nowhere.example"
+        self.contacts = {self.ann: self.open_customer, self.amy: self.open_customer, self.ben: self.secret, self.walk_in: None}
+
+    def record(self, sid: str, text: str, expected: str, observed: str, ok: bool) -> bool:
+        self.results.append((sid, text, expected, observed, ok))
+        self.out(f"  {'PASS' if ok else 'FAIL'}  {sid}  {text}\n        expected: {expected}; observed: {observed}")
+        return ok
+
+    def does(self, sid: str, text: str, status: int, allowed: bool) -> bool:
+        ok = status in (DONE if allowed else REFUSED)
+        return self.record(sid, text, "allowed" if allowed else "refused",
+                           f"{'allowed' if status in DONE else 'refused'} (HTTP {status})", ok)
+
+    def lands(self, sid: str, text: str, ticket: int | None, queue: str) -> None:
+        """The rule works right after the ticket is made; look until it has, for a short while."""
+        seen = None
+        for _ in range(6):
+            seen = self.server.sign_in(self.lead).queue_of(ticket) if ticket else None
+            if seen == queue:
+                break
+            self.sleep(5)
+        self.record(sid, text, queue, str(seen), seen == queue)
+
+    def run(self) -> int:
+        s, rid = self.server, self.run_id
+        self.out(f"Simulation run {rid} as {self.agent} (support), {self.assigned} (support, assigned to {self.secret}), "
+                 f"{self.lead} (lead), and as people of {self.open_customer}, of {self.secret} and of no customer")
+        self.out("        preparing the customers' people and signing in as everybody (about a minute) ...")
+        s.prepare_contacts(self.contacts)
+        s.sign_in_all([self.agent, self.assigned, self.lead, *self.contacts])
+        agent, assigned, lead = (s.sign_in(u) for u in (self.agent, self.assigned, self.lead))
+        ann, amy, ben, walk_in = (s.sign_in(u) for u in (self.ann, self.amy, self.ben, self.walk_in))
+
+        self.out("\nA customer opens a ticket")
+        status, open_ticket = ann.open_ticket(f"sim-{rid} payment report is empty")
+        self.does("T1", f"{self.ann}, of {self.open_customer}, opens a ticket", status, True)
+        self.lands("T2", f"it goes to the queue of {self.open_customer} by itself", open_ticket, self.open_queue)
+        status, secret_ticket = ben.open_ticket(f"sim-{rid} settlement file rejected")
+        self.does("T3", f"{self.ben}, of {self.secret}, opens a ticket", status, True)
+        self.lands("T4", f"it goes to the queue of {self.secret} by itself", secret_ticket, self.secret_queue)
+        status, sneaky = ann.open_ticket(f"sim-{rid} wrong queue", queue=self.secret_queue)
+        landed = lead.queue_of(sneaky) if sneaky else None
+        self.record("T5", f"{self.ann} opens a ticket and names the queue of {self.secret} for it",
+                    f"refused, or not in {self.secret_queue}",
+                    f"refused (HTTP {status})" if not sneaky else f"in {landed}", not sneaky or landed != self.secret_queue)
+
+        self.out("\nWho may read it")
+        self.does("T6", f"{self.agent} (support) opens the ticket of {self.open_customer}", agent.see(open_ticket), True)
+        self.does("T7", f"{self.agent}, who is not assigned to {self.secret}, opens its ticket", agent.see(secret_ticket), False)
+        self.does("T8", f"{self.assigned}, who is assigned to {self.secret}, opens its ticket", assigned.see(secret_ticket), True)
+        self.does("T9", f"{self.lead} (leads see every customer) opens the ticket of {self.secret}", lead.see(secret_ticket), True)
+        listed = agent.queues_listed()
+        self.record("T10", f"the tickets {self.agent} is shown come only from the queues the file gives them",
+                    f"nothing from {self.secret_queue}", ", ".join(sorted(listed)) or "none",
+                    listed <= set(self.tool.queues_of(self.agent)))
+        self.does("T11", f"{self.ann}, of {self.open_customer}, opens the ticket of {self.secret}", ann.see(secret_ticket), False)
+        self.does("T12", f"{self.amy}, a colleague of {self.ann} at {self.open_customer}, opens her ticket",
+                  amy.see(open_ticket), True)
+        self.does("T13", f"{self.ben}, of {self.secret}, opens the ticket of {self.open_customer}", ben.see(open_ticket), False)
+
+        self.out("\nAnswering")
+        answer, note = f"sim-{rid} answer: we are looking into it", f"sim-{rid} internal: ask the developers"
+        self.does("T14", f"{self.agent} answers the ticket of {self.open_customer}", agent.say(open_ticket, answer, False), True)
+        agent.say(open_ticket, note, True)
+        seen = ann.reads(open_ticket)
+        self.record("T15", f"{self.ann} reads the answer", "shown", "shown" if answer in seen else "NOT shown", answer in seen)
+        self.record("T16", f"{self.ann} does not see the agent's internal note", "hidden",
+                    "hidden" if note not in seen else "SHOWN", note not in seen)
+        self.does("T17", f"{self.agent} writes on the ticket of {self.secret}", agent.say(secret_ticket, "hello", False), False)
+
+        self.out("\nSomebody the desk does not know")
+        status, unknown = walk_in.open_ticket(f"sim-{rid} who do I talk to")
+        self.does("T18", f"{self.walk_in}, of no customer, opens a ticket", status, True)
+        self.lands("T19", "it waits in the intake queue", unknown, s.intake)
+        self.does("T20", f"{self.agent} opens it there (every agent sees intake)", agent.see(unknown), True)
+        self.does("T21", f"{self.assigned} moves it to the queue of {self.secret}", assigned.move(unknown, self.secret_queue), True)
+        self.does("T22", f"after that {self.agent} opens it", agent.see(unknown), False)
+
+        self.out("\nWho has no place here")
+        if self.developer:
+            has = s.has_account(self.developer)
+            self.record("T23", f"{self.developer}, a developer, has an account in the support desk", "no account",
+                        "an account" if has else "no account", not has)
+
+        self.out("\nWhat an administrator could do by hand")
+        s.grant(self.agent, self.secret_queue, ["full"])
+        try:
+            warnings = s.run_tool()
+        finally:
+            s.grant(self.agent, self.secret_queue, [])
+        wanted = f"agent {self.agent} works in queue {self.secret_queue} but the file gives them no place there"
+        self.record("T24", f"{self.agent} is given the queue of {self.secret} by hand: the structure tool must report it",
+                    "reported", "reported" if wanted in warnings else "NOT reported", wanted in warnings)
+
+        failed = [r for r in self.results if not r[4]]
+        self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")
+        return 1 if failed else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", required=True, type=Path)
+    args = parser.parse_args(argv)
+    server = None
+    try:
+        cfg = load_config(args.config)
+        if not (cfg.get("simulation") or {}).get("enabled"):
+            raise ConfigError("simulation.enabled is not true in this file. The simulation opens test tickets "
+                              "and is meant for a lab; it will not run against this configuration.")
+        if not cfg.get("tickets"):
+            raise ConfigError("the file has no `tickets` section")
+        server = Server(cfg)
+        return Simulation(cfg, server).run()
+    except ConfigError as exc:
+        print(f"Configuration problem:\n{exc}", file=sys.stderr)
+        return 1
+    except (structure.SupportError, FileNotFoundError, urllib.error.URLError) as exc:
+        print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if server is not None:
+            left = server.close()
+            if left:
+                print(f"{left} test ticket(s) could not be deleted; they are named sim-... and can be closed by hand.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

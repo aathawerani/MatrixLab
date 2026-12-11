@@ -74,7 +74,22 @@ hidden prompt before signing in:
 read -rsp 'New password for the Zammad admin (10 or more characters, upper and lower case, a digit): ' P && echo && sudo docker exec -e P="$P" zammad-zammad-railsserver-1 bundle exec rails r 'UserInfo.current_user_id = 1; u = User.find_by(login: "admin"); u.password = ENV["P"]; puts(u.save ? "password set" : u.errors.full_messages.join("; "))' 2>/dev/null | tail -1; unset P
 ```
 
+## Proving it
+
+```bash
+sudo python3 zammad/simulate.py --config gitlab/platform.example.yml     # lab only
+```
+
+Signs in as two support agents (one assigned to the isolated customer, one not), a lead, and
+as made-up people of each customer and of none, and checks 24 things: a customer's ticket
+goes to that customer's queue by itself, and a customer cannot send one to another queue;
+agents read and answer only the queues the file gives them; a customer's people see their
+own organisation's tickets and nobody else's; an internal note stays internal; a ticket from
+somebody unknown waits in intake until an agent moves it; a developer has no account; and a
+queue given by hand is reported. The made-up people are switched off again and the tickets
+deleted at the end.
+
 ## Status
 
-Proven against a stand-in server in `tests/test_zammad_structure.py`. On the lab: in progress.
-Still to come: a simulation that signs in as agents and as a customer's own people.
+Proven against a stand-in server in `tests/test_zammad_structure.py`. On the lab (Hyper-V,
+11 December 2026): structure applied, a second run changes nothing. Not rolled out anywhere else.
