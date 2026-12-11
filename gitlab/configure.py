@@ -38,6 +38,11 @@ from pathlib import Path
 import yaml
 
 ACCESS = {"none": 0, "guest": 10, "reporter": 20, "developer": 30, "maintainer": 40, "owner": 50}
+# In the sandbox, whoever may create a project may also fill it: Developers push and merge to
+# the default branch of a new project, the first commit included; nobody force-pushes.
+SANDBOX_BRANCHES = {"allowed_to_push": [{"access_level": 30}], "allow_force_push": False,
+                    "allowed_to_merge": [{"access_level": 30}], "developer_can_initial_push": True}
+SANDBOX_BRANCHES_SAY = "developers push to the default branch of new projects (no force push)"
 ACCESS_NAME = {v: k for k, v in ACCESS.items()}
 RELEASE_STATES = {"active", "upgrading", "retired"}
 LOCKED = {"push": "none", "merge": "none"}
@@ -277,6 +282,13 @@ class Platform:
                 self._user_ids[user["username"]] = created["id"]
 
     # -- groups
+    @staticmethod
+    def differs(have, want) -> bool:
+        """Whether a setting differs. Of a setting with several parts, only the parts asked for count."""
+        if isinstance(want, dict):
+            return not isinstance(have, dict) or any(have.get(k) != v for k, v in want.items())
+        return have != want
+
     def group(self, full_path: str, parent_id: int | None, parent_planned: bool = False, **settings) -> int | None:
         """Ensure a private group exists; return its id (None if it is only planned)."""
         have = None if parent_planned else self.api.find(f"/groups/{quote(full_path)}", {"with_projects": "false"})
@@ -289,9 +301,10 @@ class Platform:
             if parent_id:
                 body["parent_id"] = parent_id
             return self.api.request("POST", "/groups", body)["id"]
-        diff = {k: v for k, v in {"visibility": "private", **settings}.items() if have.get(k) != v}
+        diff = {k: v for k, v in {"visibility": "private", **settings}.items() if self.differs(have.get(k), v)}
         if diff:
-            self.change(f"group {full_path}: " + ", ".join(f"{k}={v}" for k, v in sorted(diff.items())))
+            self.change(f"group {full_path}: " + ", ".join(
+                f"{k}={SANDBOX_BRANCHES_SAY if v == SANDBOX_BRANCHES else v}" for k, v in sorted(diff.items())))
             if self.apply:
                 self.api.request("PUT", f"/groups/{have['id']}", diff)
         return have["id"]
@@ -526,7 +539,8 @@ class Platform:
             return {f"{g['teams']}/{t}": (team_ids.get(t), role) for t, role in (cfg["access"].get(area) or {}).items()}
 
         self.out("Sandbox and administration")
-        sandbox_id = self.group(g["sandbox"], None, project_creation_level="developer")
+        sandbox_id = self.group(g["sandbox"], None, project_creation_level="developer",
+                                default_branch_protection_defaults=SANDBOX_BRANCHES)
         self.share(g["sandbox"], sandbox_id, grants("sandbox"))
         admin_id = self.group(g["admin"], None, project_creation_level="maintainer")
         self.share(g["admin"], admin_id, {})

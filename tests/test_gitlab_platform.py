@@ -1,4 +1,5 @@
 """Tests for gitlab/configure.py against an in-memory stand-in for the GitLab API."""
+import re
 import copy
 import importlib.util
 import io
@@ -93,6 +94,10 @@ class FakeGitLab:
             group = {"id": self._id(), "full_path": full, "visibility": params["visibility"],
                      "project_creation_level": params.get("project_creation_level", "developer"),
                      "shared_with_groups": []}
+            if "default_branch_protection_defaults" in params:
+                # GitLab answers with more parts than it was given.
+                group["default_branch_protection_defaults"] = {**params["default_branch_protection_defaults"],
+                                                               "code_owner_approval_required": False}
             self.groups[group["id"]] = group
             return group
         group = self._group(parts[0])
@@ -256,6 +261,40 @@ class ExampleConfiguration(unittest.TestCase):
         self.assertEqual(shares("platform"), {})
         self.assertEqual(by_path["dev"]["project_creation_level"], "developer")
         self.assertEqual(by_path["products"]["project_creation_level"], "maintainer")
+
+    def test_whoever_may_create_a_sandbox_project_may_fill_it(self):
+        run(self.fake, self.cfg, apply=True)
+        by_path = {g["full_path"]: g for g in self.fake.groups.values()}
+        rule = by_path["dev"]["default_branch_protection_defaults"]
+        self.assertEqual(rule["allowed_to_push"], [{"access_level": 30}])
+        self.assertEqual(rule["allowed_to_merge"], [{"access_level": 30}])
+        self.assertTrue(rule["developer_can_initial_push"])
+        self.assertFalse(rule["allow_force_push"])
+        for path in ("products", "customers", "teams", "platform"):
+            self.assertNotIn("default_branch_protection_defaults", by_path[path])
+
+    def test_a_sandbox_that_lacks_the_rule_gets_it_and_one_that_has_it_is_left_alone(self):
+        run(self.fake, self.cfg, apply=True)
+        dev = next(g for g in self.fake.groups.values() if g["full_path"] == "dev")
+        dev["default_branch_protection_defaults"] = {"allowed_to_push": [{"access_level": 40}], "allow_force_push": False,
+                                                     "allowed_to_merge": [{"access_level": 40}],
+                                                     "developer_can_initial_push": False}
+        preview, _ = run(self.fake, self.cfg, apply=False)
+        self.assertEqual([c for c in preview.changes if c.startswith("group dev:")],
+                         ["group dev: default_branch_protection_defaults=developers push to the default branch "
+                          "of new projects (no force push)"])
+        run(self.fake, self.cfg, apply=True)
+        again, _ = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(again.changes, [])
+
+    def test_opentofu_opens_the_sandbox_the_same_way_and_nothing_else(self):
+        main = (REPO / "gitlab" / "opentofu" / "main.tf").read_text()
+        self.assertEqual(main.count('dynamic "default_branch_protection_defaults"'), 1)
+        self.assertIn("for_each = each.value.open ? [1] : []", main)
+        self.assertEqual(re.findall(r"^\s+(\w+)\s+= \{ path = [^}]*open = true \}", main, re.M), ["sandbox"])
+        for line in ('allowed_to_push            = ["developer"]', "allow_force_push           = false",
+                     'allowed_to_merge           = ["developer"]', "developer_can_initial_push = true"):
+            self.assertIn(line, main)
 
     def test_project_rules(self):
         run(self.fake, self.cfg, apply=True)

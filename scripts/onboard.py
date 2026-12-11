@@ -457,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n== first password for {args.username}")
         if not set_passwords(cfg, tools, args.username, from_stdin=getattr(args, "password_stdin", False)):
             return 1
-        if "gitlab" not in tools:
+        if "gitlab" not in tools and not getattr(args, "password_stdin", False):
             print("\nNext: the same command on the GitLab machine, with the same password.")
     except Stop as exc:
         print(f"\nStopped: {exc}", file=sys.stderr)

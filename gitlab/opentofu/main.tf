@@ -42,11 +42,11 @@ locals {
   ]
 
   top_groups = {
-    teams     = { path = local.g.teams, creation = "noone" }
-    products  = { path = local.g.products, creation = "maintainer" }
-    customers = { path = local.g.customers, creation = "maintainer" }
-    sandbox   = { path = local.g.sandbox, creation = "developer" }
-    admin     = { path = local.g.admin, creation = "maintainer" }
+    teams     = { path = local.g.teams, creation = "noone", open = false }
+    products  = { path = local.g.products, creation = "maintainer", open = false }
+    customers = { path = local.g.customers, creation = "maintainer", open = false }
+    sandbox   = { path = local.g.sandbox, creation = "developer", open = true }
+    admin     = { path = local.g.admin, creation = "maintainer", open = false }
   }
 
   # Teams: the configured ones, plus one per isolated customer.
@@ -249,6 +249,21 @@ resource "gitlab_group" "top" {
   path                   = each.value.path
   visibility_level       = "private"
   project_creation_level = each.value.creation
+
+  # The sandbox is for work in progress, so that nothing lives only on a laptop: whoever may
+  # create a project there must also be able to fill it. Without this, a new project gets the
+  # instance default (only Maintainers push to the default branch) and a developer cannot push
+  # the first commit into the project they have just created. History stays safe: no force
+  # push. Products and customers are not touched; their branches are protected one by one below.
+  dynamic "default_branch_protection_defaults" {
+    for_each = each.value.open ? [1] : []
+    content {
+      allowed_to_push            = ["developer"]
+      allow_force_push           = false
+      allowed_to_merge           = ["developer"]
+      developer_can_initial_push = true
+    }
+  }
 
   lifecycle {
     prevent_destroy = true

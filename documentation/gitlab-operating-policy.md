@@ -71,7 +71,7 @@ customers/                  one subgroup per customer; Private, classified Confi
     deployment              optional: environment settings, deployment scripts
   bank-b/
     payments
-dev/                        sandbox: demos, proofs of concept; developers may create projects
+dev/                        sandbox: demos, proofs of concept; developers may create projects and push to them
 platform/
   platform-config           the configuration and customer inventory that drive this setup
 ```
@@ -84,7 +84,7 @@ Access is granted by inviting a **team group** into a group, never by adding ind
 |---|---|---|---|---|---|---|
 | `products/` | Developer | Maintainer | Developer | Developer | Maintainer | Developer |
 | `customers/<customer>/` | Developer (only if assigned) | Maintainer | Developer | Developer | Maintainer | — |
-| `dev/` | Developer, may create projects | Maintainer | — | — | — | Developer |
+| `dev/` | Developer, may create projects and push to their default branch (no force push) | Maintainer | — | — | — | Developer |
 | `platform/` | — | — | — | — | — | — |
 
 - A customer subgroup is visible only to its members. By default the `developers` team is invited
