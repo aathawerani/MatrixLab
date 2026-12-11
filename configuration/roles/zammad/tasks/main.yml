@@ -14,7 +14,9 @@
       - matrix_zammad_settings.database | default('') == 'bundled'
       - matrix_zammad_settings.fqdn is defined
       - matrix_versions.zammad is match('^[0-9]+[.][0-9]+[.][0-9]+-[0-9]+$')
-    fail_msg: "Set app_settings.zammad.database: bundled and app_settings.zammad.fqdn; the catalog must pin an exact Zammad version."
+      - matrix_image_digests.zammad is match('^sha256:[0-9a-f]{64}$')
+      - matrix_components.zammad.values() | map(attribute='observed_digest') | select('match', '^sha256:[0-9a-f]{64}$') | list | length == 4
+    fail_msg: "Set app_settings.zammad.database: bundled and app_settings.zammad.fqdn; the catalog must pin an exact Zammad version and the digest of every image."
 
 - name: Generate the database password
   ansible.builtin.shell: |

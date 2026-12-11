@@ -26,6 +26,7 @@ reach a real environment.
 | Mattermost Team Edition (open source) with its database on `http://10.250.10.11:8065` | `scripts/lab/build.sh`: the database password is generated on the VM; administered with `sudo docker exec mattermost-app-1 mmctl --local` |
 | OpenProject with its database on `http://10.250.10.11:8085` | `scripts/lab/build.sh`: the database password, the application secret and the password of `admin` are generated on the VM (`/etc/matrix-platform/openproject-admin-password`); the first start takes several minutes |
 | Zammad (support desk) on `http://10.250.10.11:8087` | `scripts/lab/build.sh`: its own PostgreSQL, Redis, memcached and a small Elasticsearch (512 MB heap); the database password is generated on the VM; the first start downloads about 2 GB and takes ten minutes or more. The build refuses a first start with less than 3 GB of memory free (`app_settings.zammad.search: false` needs about 1 GB less) |
+| Example tickets in Zammad | `sudo python3 zammad/demo.py --config gitlab/platform.example.yml`: made-up people of each customer and seven tickets in different states; it asks at a hidden prompt for one password for them and the example agents. `--remove` takes them away |
 | Groups, teams, projects, branch rules inside GitLab | OpenTofu, `gitlab/opentofu/run.sh` (see `gitlab/README.md`) |
 | Trusting the lab CA on the Windows host | By hand (below) |
 

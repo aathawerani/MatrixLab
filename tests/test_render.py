@@ -795,7 +795,12 @@ class HyperVLab(unittest.TestCase):
             "zammad-init", "zammad-railsserver", "zammad-scheduler", "zammad-websocket", "zammad-nginx",
             "zammad-postgresql", "zammad-redis", "zammad-memcached", "zammad-elasticsearch"})
         rails = compose["services"]["zammad-railsserver"]
-        self.assertRegex(rails["image"], r"^ghcr\.io/zammad/zammad:\d+\.\d+\.\d+-\d+$")   # an exact version
+        # An exact version and the digest observed on the lab, for Zammad and for everything it needs.
+        self.assertRegex(rails["image"], r"^ghcr\.io/zammad/zammad:\d+\.\d+\.\d+-\d+@sha256:[0-9a-f]{64}$")
+        images = {service["image"] for service in compose["services"].values()}
+        self.assertEqual(len(images), 5)
+        for image in images:
+            self.assertRegex(image, r"^[a-z./]+:[0-9][^@]*@sha256:[0-9a-f]{64}$")
         self.assertEqual(rails["environment"]["ZAMMAD_FQDN"], "10.250.10.11:8087")
         self.assertEqual(rails["environment"]["ELASTICSEARCH_ENABLED"], "true")
         self.assertEqual(compose["services"]["zammad-elasticsearch"]["environment"]["ES_JAVA_OPTS"], "-Xms512m -Xmx512m")

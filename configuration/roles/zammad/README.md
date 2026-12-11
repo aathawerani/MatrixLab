@@ -6,7 +6,8 @@ unless `app_settings.zammad.search` is false, a single-node Elasticsearch that o
 own containers can reach. It follows Zammad's own Compose files, without their backup service.
 
 Only this self-contained form (`app_settings.zammad.database: bundled`) is described; it is
-meant for single-machine labs. Versions come from `applications/catalog.yml`.
+meant for single-machine labs. Versions come from `applications/catalog.yml`, where each of
+the five images is pinned by tag and by the digest observed on the lab.
 
 | Setting (`app_settings.zammad`) | Meaning |
 |---|---|

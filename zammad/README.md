@@ -147,7 +147,32 @@ own customer's project, once. (That a late ticket is announced is not part of it
 late tickets on its own schedule.) The made-up people are switched off again and the tickets
 deleted at the end.
 
+## Things worth knowing before you wonder
+
+- **The account `admin` sees no tickets.** It administers Zammad and is deliberately not an
+  agent, so it works in no queue. A ticket link in a chat notice opens the ticket for an
+  agent; for `admin` it lands somewhere else. Sign in as an agent to look at tickets.
+- **A tag alone does not run Zammad's rules.** Rules run when a ticket changes or a message
+  is added to it; a tag is stored beside the ticket. That is why **Send to developers** also
+  adds an internal note.
+- **Zammad tries rules and SLAs in alphabetical order of their names.** The names here are
+  chosen with that in mind: "High priority" is tried before "Standard".
+- **The first run closes the setup wizard.** Until `configure.py apply` has run, a fresh
+  Zammad offers whoever opens it the chance to become its administrator.
+- **Working hours for SLAs are Zammad's default calendar.** Set its hours and time zone in
+  Zammad (Manage, Calendars) before relying on escalation times.
+
 ## Status
 
-Proven against a stand-in server in `tests/test_zammad_structure.py`. On the lab (Hyper-V,
-11 December 2026): structure applied, a second run changes nothing. Not rolled out anywhere else.
+Proven against a stand-in server in `tests/test_zammad_structure.py`, and on the lab (Hyper-V,
+11 December 2026):
+
+| What | How it was proven |
+|---|---|
+| Structure, SLAs, notices, hand-over | Applied; a second run changes nothing |
+| Who sees which ticket; routing; notices of new tickets; ticket to work package | `simulate.py`, 33 of 33 |
+| Notice of a late ticket | Seen by hand: one ticket marked late, the line appeared in the customer's channel and in `escalations` |
+| The macro **Send to developers** in the browser | Clicked by hand: internal notes on the ticket, work package in the customer's project |
+
+Not rolled out anywhere else. Not there yet: email (in and out), which is how most tickets
+arrive in real use; and writing the work package's number back onto the ticket.

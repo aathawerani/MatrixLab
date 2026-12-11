@@ -218,7 +218,7 @@ applications:
     # Support desk. Described for single-machine labs only so far: a self-contained Compose
     # project with its own PostgreSQL, Redis, memcached and (optionally) Elasticsearch,
     # following Zammad's own Compose files. The versions are the ones those files pin.
-    # Images are pinned by exact tag; digests are recorded once observed on a lab.
+    # Every image is pinned by tag and by the digest observed on the lab (11 December 2026).
     kind: compose
     version: 7.3.1-0033
     supports_bundled_database: true
@@ -228,11 +228,28 @@ applications:
       http: 8087
     exposure: public_candidate
     image: ghcr.io/zammad/zammad
+    observed_digest: sha256:4c24b5c70cf205fc235817cab5cc5e19db696f4fc4b980f68636a1589852b1b2
     components:
-      postgresql: {kind: compose, image: postgres, version: 17.12-alpine}
-      redis: {kind: compose, image: redis, version: 8.12.1-alpine}
-      memcached: {kind: compose, image: memcached, version: 1.6.46-alpine}
-      elasticsearch: {kind: compose, image: elasticsearch, version: 9.5.7}
+      postgresql:
+        kind: compose
+        image: postgres
+        version: 17.12-alpine
+        observed_digest: sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+      redis:
+        kind: compose
+        image: redis
+        version: 8.12.1-alpine
+        observed_digest: sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+      memcached:
+        kind: compose
+        image: memcached
+        version: 1.6.46-alpine
+        observed_digest: sha256:9924dbe5afe16c70bec5e61ff080891a2d7717c4b8ff0326982d0c3639dfd673
+      elasticsearch:
+        kind: compose
+        image: elasticsearch
+        version: 9.5.7
+        observed_digest: sha256:ef7bee16bcc0826ea725bfc15c056fcb66db37a6fce6a628bea5eafe3fecbe6c
     # Elasticsearch refuses to start with the kernel's default.
     host_sysctls:
       vm.max_map_count: 262144
