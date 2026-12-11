@@ -19,6 +19,8 @@ it makes:
   - if `tickets.chat` is there, a short notice in Mattermost for every new ticket and every
     ticket that runs late: in the customer's own channel, so an isolated customer's tickets are
     named only to the people who may see them;
+  - if `tickets.developers` is there, a button "Send to developers" on every ticket, which
+    creates a work package in that customer's project in OpenProject;
   - the people of the teams under `tickets.teams` as agents, each with the queues of the
     customers they see everywhere else: an isolated customer's queue is open only to the
     teams that see every customer and to the people listed under that customer.
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import secrets
@@ -53,6 +56,9 @@ MARK = "MATRIX-RESULT "
 RULE = "MatrixLab: tickets of {customer} go to its queue"
 NOTICE = "MatrixLab: {kind} ticket of {whose} is told in chat"
 HOOK = "MatrixLab: {kind} ticket to {channel}"
+MACRO = "Send to developers"
+HANDOVER = "MatrixLab: ticket of {customer} goes to the developers"
+PACKAGE_HOOK = "MatrixLab: work package for {customer}"
 UNKNOWN = "an unknown sender"
 LINK = "[Ticket##{ticket.number}](#{config.http_type}://#{config.fqdn}/#ticket/zoom/#{ticket.id})"
 # What chat is told. One line and no message text: a customer's words stay in the support desk.
@@ -216,6 +222,21 @@ def write_secret(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def planning_types_from_openproject(url: str, token: str) -> dict[str, str]:
+    """The kinds of work package OpenProject has: name -> its address in OpenProject's API."""
+    req = urllib.request.Request(url.rstrip("/") + "/api/v3/types")
+    req.add_header("Authorization", "Basic " + base64.b64encode(f"apikey:{token}".encode()).decode())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            found = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        raise SupportError(f"OpenProject did not accept the support desk's account (HTTP {exc.code}): "
+                           "run openproject/configure.py apply") from None
+    except urllib.error.URLError as exc:
+        raise SupportError(f"OpenProject does not answer at {url}: {exc.reason}") from None
+    return {t["name"]: f"/api/v3/types/{t['id']}" for t in (found.get("_embedded") or {}).get("elements") or []}
+
+
 def same(a, b) -> bool:
     """Zammad stores numbers in rules sometimes as text, sometimes not: compare what they mean."""
     def plain(value):
@@ -228,8 +249,9 @@ def same(a, b) -> bool:
 
 
 class Structure:
-    def __init__(self, cfg: dict, api, local, apply: bool, out=print):
+    def __init__(self, cfg: dict, api, local, apply: bool, out=print, planning_types=None):
         self.cfg, self.api, self.local, self.apply, self.out = cfg, api, local, apply, out
+        self.planning_types = planning_types or planning_types_from_openproject
         self.desk = cfg.get("tickets")
         if not self.desk:
             raise ConfigError("the file has no `tickets` section; see gitlab/platform.example.yml")
@@ -393,7 +415,8 @@ class Structure:
         organization = (self.organizations.get(customer) or {}).get("id")
         return {"operator": "is", "pre_condition": "specific", "value": [str(organization)]} if organization else None
 
-    def ensure_rule(self, label: str, name: str, condition: dict | None, perform: dict | None, activator: str = "action") -> None:
+    def ensure_rule(self, label: str, name: str, condition: dict | None, perform: dict | None, activator: str = "action",
+                    mode: str = "selective") -> None:
         if "rules" not in self.__dict__:
             self.rules = {t["name"]: t for t in self.api.all("/triggers")} if self.signed_in else {}
         found = self.rules.get(name)
@@ -401,14 +424,15 @@ class Structure:
             if found is None:
                 self.change(f"{label}: create")       # what it refers to is itself only planned
             return
-        body = {"name": name, "active": True, "activator": activator, "execution_condition_mode": "selective",
+        body = {"name": name, "active": True, "activator": activator, "execution_condition_mode": mode,
                 "condition": condition, "perform": perform, "note": "Managed by MatrixLab."}
         if found is None:
             self.change(f"{label}: create")
             if self.apply:
                 self.rules[name] = self.api.post("/triggers", body)
         elif not (same(found.get("condition"), condition) and same(found.get("perform"), perform)
-                  and found.get("active") and found.get("activator", activator) == activator):
+                  and found.get("active") and found.get("activator", activator) == activator
+                  and found.get("execution_condition_mode", mode) == mode):
             self.change(f"{label}: set back to what the file says")
             if self.apply:
                 self.rules[name] = self.api.put(f"/triggers/{found['id']}", body)
@@ -482,6 +506,91 @@ class Structure:
                 self.ensure_rule(f"notice of a {kind} ticket of {whose}", NOTICE.format(kind=kind, whose=whose),
                                  {**event, "ticket.organization_id": self.of_customer(customer)},
                                  {"notification.webhook": {"webhook_id": hooks}} if all(hooks) else None, activator)
+
+    # ------------------------------------------------------------ from a ticket to the developers
+
+    def ensure_handover(self) -> None:
+        """"Send to developers": a button on the ticket that asks OpenProject for a work package.
+
+        The button only puts a tag on the ticket. A rule per customer sees the tag, asks
+        OpenProject for a work package in that customer's project, takes the tag off again
+        (so it happens once) and leaves an internal note. OpenProject is asked with the account
+        openproject/configure.py made for this, which works in customers' projects only.
+        """
+        handover = self.desk.get("developers")
+        if not handover:
+            return
+        self.out("Sending a ticket to the developers")
+        plan = self.cfg.get("planning") or {}
+        link = plan.get("zammad")
+        reach = (plan.get("publish_url") or plan.get("url") or "").rstrip("/")
+        if link is None or not reach:
+            self.warn("tickets.developers needs `planning.zammad` and `planning.publish_url` in the file; left out")
+            return
+        token = read_secret(Path(link.get("token_file", "/etc/matrix-platform/openproject-zammad-token")))
+        tag = handover.get("tag", "to-developers")
+        if self.signed_in or self.apply:
+            if "macros" not in self.__dict__:
+                self.macros = {m["name"]: m for m in self.api.all("/macros")} if self.signed_in else {}
+        else:
+            self.macros = {}
+        macro = {"name": MACRO, "perform": {"ticket.tags": {"operator": "add", "value": tag}}, "ux_flow_next_up": "none",
+                 "active": True, "note": "Asks OpenProject for a work package in the customer's project. Managed by MatrixLab."}
+        found = self.macros.get(MACRO)
+        if found is None:
+            self.change(f"button \"{MACRO}\" on tickets: create")
+            if self.apply:
+                self.api.post("/macros", macro)
+        elif not (same(found.get("perform"), macro["perform"]) and found.get("active")):
+            self.change(f"button \"{MACRO}\" on tickets: set back to what the file says")
+            if self.apply:
+                self.api.put(f"/macros/{found['id']}", macro)
+        if not token:
+            self.warn("OpenProject has no account for the support desk yet: run openproject/configure.py apply, "
+                      "then this again")
+            return
+        types = self.planning_types(plan.get("url") or reach, token)
+        kind = handover.get("type", "Task")
+        if kind not in types:
+            raise SupportError(f"tickets.developers.type: OpenProject has no work package type {kind!r} "
+                               f"(it has: {', '.join(sorted(types))})")
+        fingerprint = hashlib.sha256(token.encode()).hexdigest()[:12]      # shows a replaced token, never the token
+        if "hooks" not in self.__dict__:
+            self.hooks = {h["name"]: h for h in self.api.all("/webhooks")} if self.signed_in else {}
+        prefix = plan.get("customer_prefix", "cust-")
+        for customer in self.customers():
+            project = prefix + customer
+            payload = json.dumps({
+                "subject": "#{ticket.title} (Ticket##{ticket.number})",
+                "description": {"format": "markdown", "raw": (
+                    f"Raised from support ticket {LINK}.\n\n"
+                    "Customer: #{ticket.organization.name} · priority in support: #{ticket.priority.name}\n\n"
+                    "What the customer wrote is in the ticket.")},
+                "_links": {"type": {"href": types[kind]}}})
+            body = {"name": PACKAGE_HOOK.format(customer=customer), "endpoint": f"{reach}/api/v3/projects/{project}/work_packages",
+                    "http_method": "post", "ssl_verify": reach.startswith("https://"), "active": True,
+                    "basic_auth_username": "apikey", "basic_auth_password": token,
+                    "customized_payload": True, "custom_payload": payload, "note": f"Managed by MatrixLab. Key {fingerprint}."}
+            found = self.hooks.get(body["name"])
+            hook = str(found["id"]) if found else None
+            if found is None:
+                self.change(f"work packages for {customer}: ask OpenProject, project {project}")
+                if self.apply:
+                    hook = str(self.api.post("/webhooks", body)["id"])
+            elif (found.get("endpoint") != body["endpoint"] or found.get("note") != body["note"] or not found.get("active")
+                  or not same(json.loads(found.get("custom_payload") or "{}"), json.loads(payload))):
+                self.change(f"work packages for {customer}: set back to what the file says")
+                if self.apply:
+                    self.api.put(f"/webhooks/{found['id']}", body)
+            self.ensure_rule(f"rule that sends a ticket of {customer} to the developers", HANDOVER.format(customer=customer),
+                             {"ticket.tags": {"operator": "contains all", "value": tag},
+                              "ticket.organization_id": self.of_customer(customer)},
+                             {"notification.webhook": {"webhook_id": [hook]},
+                              "ticket.tags": {"operator": "remove", "value": tag},
+                              "article.note": {"subject": "Sent to the developers", "internal": "true", "body": (
+                                  f"A work package was asked for in OpenProject, in project {project}. "
+                                  "Its subject ends with this ticket's number.")}} if hook else None,
+                             mode="always")
 
     def ensure_promises(self) -> None:
         """The response promises (Zammad: SLAs). Times in the file are working hours."""
@@ -596,6 +705,7 @@ class Structure:
         self.ensure_rules()
         self.ensure_promises()
         self.ensure_notices()
+        self.ensure_handover()
         self.ensure_agents()
         self.ensure_settings()
 

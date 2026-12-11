@@ -78,6 +78,14 @@ class View:
         status, articles = call(self.api, "GET", f"/ticket_articles/by_ticket/{ticket}")
         return [a.get("body") or "" for a in articles or []]
 
+    def send_to_developers(self, ticket: int) -> int:
+        """What the button "Send to developers" does: it puts the tag on the ticket."""
+        return call(self.api, "POST", "/tags/add", {"object": "Ticket", "o_id": ticket, "item": self.server.tag})[0]
+
+    def tags(self, ticket: int) -> list[str]:
+        status, found = call(self.api, "GET", f"/tags?object=Ticket&o_id={ticket}")
+        return (found or {}).get("tags") or []
+
     def move(self, ticket: int, queue: str) -> int:
         return call(self.api, "PUT", f"/tickets/{ticket}", {"group_id": self.server.queue_id(queue)})[0]
 
@@ -101,6 +109,8 @@ class Server:
         self.token_ids: list[int] = []
         self.contacts: list[int] = []
         self.views: dict[str, View] = {}
+        self.tag = ((desk.get("developers") or {}).get("tag", "to-developers"))
+        self.packages: list[int] = []
 
     def queue_id(self, name: str) -> int:
         return self.tool.groups[name]["id"]
@@ -159,6 +169,37 @@ class Server:
                 self.chat = gitlab_simulate.chat_view(self.cfg)
         return self.chat(channel, text) if self.chat else None
 
+    def planning(self):
+        """OpenProject's API as its tools' administrator; None if the hand-over is not set up."""
+        if "planning_api" not in self.__dict__:
+            self.planning_api = None
+            plan = self.cfg.get("planning") or {}
+            if self.cfg["tickets"].get("developers") and plan.get("zammad") is not None:
+                spec = importlib.util.spec_from_file_location(
+                    "matrix_openproject_configure", Path(__file__).resolve().parent.parent / "openproject" / "configure.py")
+                openproject = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(openproject)
+                tool = openproject.Structure(self.cfg, openproject.Api(plan.get("url", "http://localhost:8085")), None,
+                                             apply=False, out=lambda line: None)
+                if tool.sign_in():
+                    self.planning_api = tool.api
+        return self.planning_api
+
+    def work_package_in(self, text: str) -> str | None:
+        """The planning project that holds a work package with this text in its subject.
+        None: there is none; "": the hand-over is not set up here."""
+        api = self.planning()
+        if api is None:
+            return ""
+        prefix = (self.cfg.get("planning") or {}).get("customer_prefix", "cust-")
+        for customer in sorted(self.cfg.get("customers") or {}):
+            for package in api.all(f"/projects/{prefix}{customer}/work_packages"):
+                if text in (package.get("subject") or ""):
+                    if package["id"] not in self.packages:
+                        self.packages.append(package["id"])
+                    return prefix + customer
+        return None
+
     def run_tool(self) -> list[str]:
         """The structure tool's preview of agents and queues; returns its warnings."""
         tool = structure.Structure(self.cfg, structure.Api(self.url), self.local, apply=False, out=lambda line: None)
@@ -172,6 +213,11 @@ class Server:
         left = sum(1 for ticket in self.tickets if call(self.api, "DELETE", f"/tickets/{ticket}")[0] not in DONE)
         for user_id in self.contacts:
             call(self.api, "PUT", f"/users/{user_id}", {"active": False})
+        for package in self.packages:
+            try:
+                self.planning_api.request("DELETE", f"/work_packages/{package}")
+            except Exception:  # noqa: BLE001  tidying up must not hide the result
+                pass
         if self.token_ids:
             try:
                 self.local.server_side({"revoke": self.token_ids})
@@ -243,6 +289,16 @@ class Simulation:
                 break
             self.sleep(5)
         self.record(sid, text, f"in {channel}", f"in {channel}" if seen else "NOT there", seen)
+
+    def packaged(self, sid: str, text: str, title: str, project: str) -> None:
+        """OpenProject is asked a moment after the tag is set: look until the work package is there."""
+        where = None
+        for _ in range(12):
+            where = self.server.work_package_in(title)
+            if where:
+                break
+            self.sleep(5)
+        self.record(sid, text, f"in {project}", f"in {where}" if where else "NOT there", where == project)
 
     def run(self) -> int:
         s, rid = self.server, self.run_id
@@ -328,6 +384,24 @@ class Simulation:
                         ", ".join(elsewhere) or "nowhere else", not elsewhere)
             if notices.get("unknown_sender"):
                 self.told("T28", "the ticket of the unknown sender is named where the file says", notices["unknown_sender"], unknown_title)
+
+        if s.work_package_in(f"sim-{rid} nothing has this subject") != "":
+            self.out("\nFrom a ticket to the developers")
+            planning_prefix = (self.cfg.get("planning") or {}).get("customer_prefix", "cust-")
+            self.does("T29", f"{self.assigned} sends the ticket of {self.secret} to the developers",
+                      assigned.send_to_developers(secret_ticket), True)
+            self.packaged("T30", f"a work package for it appears in the planning project of {self.secret}, and only there",
+                          secret_title, planning_prefix + self.secret)
+            note = any("work package was asked for" in text for text in assigned.reads(secret_ticket))
+            hidden = not any("work package was asked for" in text for text in ben.reads(secret_ticket))
+            gone = s.tag not in assigned.tags(secret_ticket)
+            self.record("T31", "the ticket says so in a note only agents see, and will not be sent twice",
+                        "internal note, tag taken off", f"{'internal note' if note and hidden else 'NO internal note'}, "
+                        f"{'tag taken off' if gone else 'tag STILL ON'}", note and hidden and gone)
+            self.does("T32", f"{self.agent} sends the ticket of {self.open_customer} to the developers",
+                      agent.send_to_developers(open_ticket), True)
+            self.packaged("T33", f"its work package appears in the planning project of {self.open_customer}",
+                          open_title, planning_prefix + self.open_customer)
 
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")

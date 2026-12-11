@@ -47,6 +47,9 @@ from configure import ConfigError, load_config  # noqa: E402
 DEFAULT_RUN = ["docker", "exec", "-i", "openproject-web-1"]
 DEFAULT_ADMIN = {"login": "matrix-tools", "email": "matrix-tools@localhost.invalid",
                  "token_file": "/etc/matrix-platform/openproject-tools-token"}
+# The account the support desk creates work packages with: in customers' projects only.
+DEFAULT_DESK_LINK = {"user": "zammad-link", "email": "zammad-link@localhost.invalid", "role": "Member",
+                     "token_file": "/etc/matrix-platform/openproject-zammad-token"}
 DEFAULT_LINK = {"user": "gitlab-link", "email": "gitlab-link@localhost.invalid", "role": "Reader",
                 "token_file": "/etc/matrix-platform/openproject-gitlab-token"}
 DEFAULT_ROLES = {"products": {}, "customers": {}, "customer_team": "Member"}
@@ -250,7 +253,9 @@ class Structure:
         # The account GitLab reports merge requests with; None when the file does not ask for the link.
         self.link = {**DEFAULT_LINK, **(self.plan.get("gitlab") or {})} if "gitlab" in self.plan else None
         self.signed_in = False
+        self.desk_link = {**DEFAULT_DESK_LINK, **(self.plan.get("zammad") or {})} if "zammad" in self.plan else None
         self.link_planned = False
+        self.desk_link_planned = False
         self.users: dict[str, dict] = {}       # login -> account
         self.groups: dict[str, dict] = {}      # name -> group
         self.role_ids: dict[str, int] = {}     # role name -> id
@@ -370,24 +375,26 @@ class Structure:
                     f"{token_file} (root only)")
         return False
 
-    def link_needed(self) -> bool:
-        """Does the account GitLab reports with still need to be made, or its token replaced?"""
-        if not self.link:
+    def link_needed(self, link: dict | None = ..., purpose: str = "for GitLab to report merge requests with") -> bool:
+        """Does a link account still need to be made, or its token replaced?"""
+        link = self.link if link is ... else link
+        if not link:
             return False
-        token_file = Path(self.link["token_file"])
+        token_file = Path(link["token_file"])
         token = read_secret(token_file)
         owner = self.api.who(token) if token and self.signed_in else None
-        if owner and owner.get("login") == self.link["user"]:
+        if owner and owner.get("login") == link["user"]:
             return False
         if token and not self.signed_in:
             return False                 # cannot be checked yet; the next run will
-        self.change(f"account {self.link['user']}: {'new access token' if token else 'create'}, for GitLab to report "
-                    f"merge requests with; its access token is kept in {token_file} (root only)")
+        self.change(f"account {link['user']}: {'new access token' if token else 'create'}, {purpose}; "
+                    f"its access token is kept in {token_file} (root only)")
         return True
 
     def server_side(self, need_account: bool) -> None:
         """One visit inside the server: read the settings, and when applying, set them and make the account."""
         need_link = self.link_needed()
+        need_desk = self.link_needed(self.desk_link, "for the support desk to create work packages with")
         self.out("Settings")
         request: dict = {"accounts": []}
         if need_account and self.apply:
@@ -396,6 +403,9 @@ class Structure:
         if need_link and self.apply:
             request["accounts"].append({"login": self.link["user"], "mail": self.link["email"], "firstname": "GitLab",
                                         "lastname": "Link", "admin": False, "create": True, "token_name": "gitlab"})
+        if need_desk and self.apply:
+            request["accounts"].append({"login": self.desk_link["user"], "mail": self.desk_link["email"], "firstname": "Zammad",
+                                        "lastname": "Link", "admin": False, "create": True, "token_name": "zammad"})
         if not request["accounts"]:
             request = {}
         answer = self.local.server_side(request)
@@ -430,6 +440,10 @@ class Structure:
         if linked:
             write_secret(Path(self.link["token_file"]), linked["value"] + "\n")
         self.link_planned = need_link and not linked
+        desk = (answer.get("tokens") or {}).get(self.desk_link["user"]) if self.desk_link else None
+        if desk:
+            write_secret(Path(self.desk_link["token_file"]), desk["value"] + "\n")
+        self.desk_link_planned = need_desk and not desk
 
     # ------------------------------------------------------------ doing it
 
@@ -439,6 +453,8 @@ class Structure:
             self.users = {u["login"]: u for u in self.api.all("/users") if u.get("login")}
         if self.link and self.link_planned:
             self.users.setdefault(self.link["user"], {"id": None, "login": self.link["user"]})
+        if self.desk_link and self.desk_link_planned:
+            self.users.setdefault(self.desk_link["user"], {"id": None, "login": self.desk_link["user"]})
         managed = {self.op_user(u["username"]): u for u in self.cfg.get("users") or []}
         for login in self.everyone():
             found = self.users.get(login)
@@ -565,7 +581,8 @@ class Structure:
                 project_id = ident(membership["_links"].get("project"))
                 if project_id:
                     self.memberships.setdefault(project_id, []).append(membership)
-            used = {*self.tab_roles(), *([self.link["role"]] if self.link else [])}
+            used = {*self.tab_roles(), *([self.link["role"]] if self.link else []),
+                    *([self.desk_link["role"]] if self.desk_link else [])}
             unknown = sorted(r for r in used if r not in self.role_ids)
             if unknown:
                 raise PlanningError(f"planning.roles: OpenProject has no role named {', '.join(unknown)} "
@@ -583,6 +600,8 @@ class Structure:
             identifier = self.customer_prefix + customer
             project = self.project(identifier, customer, parent or self.customers_parent, parent_planned=parent is None)
             groups, people = self.customer_access(customer)
+            if self.desk_link:      # the support desk files work packages in customers' projects, nowhere else
+                people = {**people, self.desk_link["user"]: self.desk_link["role"]}
             self.ensure_members(identifier, project, groups, people)
             for engagement in self.inside(project) if project else []:
                 self.ensure_members(f"{identifier} / {engagement['identifier']}", engagement, groups, people)

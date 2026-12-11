@@ -242,6 +242,10 @@ planning:
   # reports with, and keeps its access token in a root-only file for gitlab/opentofu.
   # publish_url: https://projects.example.com   # where GitLab reaches OpenProject
   gitlab: {user: gitlab-link}
+  # The link from the support desk: "Send to developers" on a ticket creates a work package in
+  # that customer's project. The tool makes the account Zammad does it with; it can add work
+  # packages in customers' projects and nothing else.
+  zammad: {user: zammad-link}
   # GitLab username: OpenProject username, where they differ.
   usernames: {}
   # How to run a command where OpenProject lives. The default suits the Docker deployment of
@@ -269,6 +273,9 @@ tickets:
   chat:
     unknown_sender: support            # channel for tickets of somebody the desk does not know
     late_tickets: escalations          # this channel hears of every late ticket as well
+  # "Send to developers" on a ticket creates a work package of this type in the customer's
+  # project in OpenProject (needs `planning.zammad`, and openproject/configure.py applied first).
+  developers: {type: Task}
   # true: administrators and agents cannot sign in without two-factor authentication.
   require_two_factor: true
   # GitLab username: Zammad username, where they differ.

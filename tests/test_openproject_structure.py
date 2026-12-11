@@ -166,6 +166,7 @@ def example(tmp: str, source: Path = EXAMPLE) -> dict:
     cfg = yaml.safe_load(source.read_text())
     cfg["planning"]["admin"] = {"token_file": str(Path(tmp) / "openproject-tools-token")}
     cfg["planning"]["gitlab"]["token_file"] = str(Path(tmp) / "openproject-gitlab-token")
+    cfg["planning"]["zammad"]["token_file"] = str(Path(tmp) / "openproject-zammad-token")
     return cfg
 
 
@@ -224,6 +225,17 @@ class ExampleCompany(Base):
         self.assertEqual(self.server.valid[token_file.read_text().strip()], "gitlab-link")
         self.assertEqual(self.server.members_of("payments")["gitlab-link"], "Reader")   # still one membership
 
+    def test_the_support_desk_gets_an_account_that_works_in_customers_projects_only(self):
+        desk = self.server.by_login("zammad-link")
+        self.assertFalse(desk["admin"])
+        kept = Path(self.cfg["planning"]["zammad"]["token_file"]).read_text().strip()
+        self.assertEqual(self.server.valid[kept], "zammad-link")
+        self.assertFalse(any(kept in line for line in self.first_lines))
+        for customer in ("cust-bank-a", "cust-bank-b"):
+            self.assertEqual(self.server.members_of(customer)["zammad-link"], "Member")
+        for product in ("payments", "wallet"):
+            self.assertNotIn("zammad-link", self.server.members_of(product))      # the roadmap is the leads' to fill
+
     def test_without_the_link_there_is_no_account_for_gitlab(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg, server = example(tmp), FakeOpenProject()
@@ -234,7 +246,8 @@ class ExampleCompany(Base):
 
     def test_everybody_gets_an_account_and_a_group_per_team_except_agents(self):
         logins = {u["login"] for u in self.server.users.values()}
-        self.assertEqual(logins, {"admin", "matrix-tools", "gitlab-link", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete", "sue", "sid"})
+        self.assertEqual(logins, {"admin", "matrix-tools", "gitlab-link", "zammad-link", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete",
+                                  "sue", "sid"})
         groups = {g["name"]: sorted(self.server.users[O.ident(m)]["login"] for m in g["_links"]["members"])
                   for g in self.server.groups.values()}
         self.assertEqual(groups, {"developers": ["dana", "devi"], "leads": ["lee"], "architects": ["ari"],
@@ -258,13 +271,13 @@ class ExampleCompany(Base):
         self.assertEqual(self.server.members_of("cust-bank-a"), {
             "group developers": "Member", "group leads": "Project admin", "group architects": "Member",
             "group security": "Reader", "group release-managers": "Member", "group project-managers": "Project admin",
-            "group support": "Member", "gitlab-link": "Reader"})
+            "group support": "Member", "gitlab-link": "Reader", "zammad-link": "Member"})
         # bank-b is isolated: no developers group and no project-managers group, only the two
         # people listed under it. pam manages its projects; devi works on them.
         self.assertEqual(self.server.members_of("cust-bank-b"), {
             "group leads": "Project admin", "group architects": "Member", "group security": "Reader",
             "group release-managers": "Member", "devi": "Member", "pam": "Project admin", "sue": "Member",
-            "gitlab-link": "Reader"})
+            "gitlab-link": "Reader", "zammad-link": "Member"})
 
     def test_a_second_run_changes_nothing(self):
         before = len(self.server.writes)
@@ -272,7 +285,7 @@ class ExampleCompany(Base):
             again, _ = run(self.cfg, self.server, apply=apply)
             self.assertEqual((again.changes, again.warnings), ([], []))
         self.assertEqual(len(self.server.writes), before)
-        self.assertEqual(len(self.server.valid), 2)        # and no further tokens
+        self.assertEqual(len(self.server.valid), 3)        # and no further tokens
 
 
 class Engagements(Base):
@@ -399,7 +412,7 @@ class Starter(unittest.TestCase):
             cfg, server = example(tmp, STARTER), FakeOpenProject()
             done, _ = run(cfg, server, apply=True)
             self.assertEqual(sorted(p["identifier"] for p in server.projects.values()), ["customers", "products"])
-            self.assertEqual({u["login"] for u in server.users.values()}, {"admin", "matrix-tools", "gitlab-link"})
+            self.assertEqual({u["login"] for u in server.users.values()}, {"admin", "matrix-tools", "gitlab-link", "zammad-link"})
             self.assertEqual(len(server.groups), 7)
             self.assertIs(server.settings["two_factor_enforced"], True)
             self.assertEqual(done.warnings, [])

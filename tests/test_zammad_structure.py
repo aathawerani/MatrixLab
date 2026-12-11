@@ -45,6 +45,7 @@ class FakeZammad:
                          "two_factor_authentication_enforce_role_ids": [2]}
         self.slas: dict[int, dict] = {}
         self.webhooks: dict[int, dict] = {}
+        self.macros: dict[int, dict] = {}
         self.writes: list[tuple[str, str]] = []
         self.visits: list[dict] = []
         self.next = 10
@@ -87,7 +88,7 @@ class FakeZammad:
 
     def table(self, path: str) -> dict:
         return {"/users": self.users, "/groups": self.groups, "/organizations": self.organizations,
-                "/triggers": self.triggers, "/slas": self.slas, "/webhooks": self.webhooks}[path]
+                "/triggers": self.triggers, "/slas": self.slas, "/webhooks": self.webhooks, "/macros": self.macros}[path]
 
     def all(self, path: str) -> list[dict]:
         self.check()
@@ -137,12 +138,17 @@ def example(tmp: str, source: Path = EXAMPLE) -> dict:
     hooks = Path(tmp) / "mattermost-webhooks.json"
     hooks.write_text(json.dumps({c: f"http://chat.test/hooks/secret-{c}" for c in CHAT_CHANNELS}))
     cfg["chat"]["webhook_file"] = str(hooks)
+    # What openproject/configure.py leaves behind: the token of the support desk's account there.
+    token = Path(tmp) / "openproject-zammad-token"
+    token.write_text("planning-secret-token\n")
+    cfg["planning"]["zammad"]["token_file"] = str(token)
     return cfg
 
 
 def run(cfg, server, apply):
     lines = []
-    structure = Z.Structure(cfg, server, server, apply, out=lines.append)
+    structure = Z.Structure(cfg, server, server, apply, out=lines.append,
+                            planning_types=lambda url, token: {"Task": "/api/v3/types/1", "Bug": "/api/v3/types/7"})
     structure.run()
     return structure, lines
 
@@ -225,8 +231,9 @@ class ExampleCompany(Base):
             self.assertEqual(rule["activator"], "time")
 
     def test_chat_is_told_one_line_without_the_customers_words_and_the_address_is_never_shown(self):
-        self.assertEqual(len(self.server.webhooks), 7)      # new and late per channel; escalations only hears late
-        for hook in self.server.webhooks.values():
+        chat = [h for h in self.server.webhooks.values() if "chat.test" in h["endpoint"]]
+        self.assertEqual(len(chat), 7)      # new and late per channel; escalations only hears late
+        for hook in chat:
             payload = json.loads(hook["custom_payload"])
             self.assertEqual(payload["username"], "Zammad")
             self.assertIn("#{ticket.title}", payload["text"])
@@ -235,6 +242,33 @@ class ExampleCompany(Base):
             self.assertNotIn("body", payload["text"])
             self.assertTrue(hook["customized_payload"])
         self.assertFalse(any("secret-" in line or "chat.test" in line for line in self.first_lines))
+
+    def test_send_to_developers_is_a_button_that_only_tags_the_ticket(self):
+        macro = self.server.named(self.server.macros, "Send to developers")
+        self.assertEqual(macro["perform"], {"ticket.tags": {"operator": "add", "value": "to-developers"}})
+        self.assertTrue(macro["active"])
+
+    def test_the_tag_asks_openproject_for_a_work_package_in_that_customers_project_once(self):
+        for customer in ("bank-a", "bank-b"):
+            hook = self.server.named(self.server.webhooks, Z.PACKAGE_HOOK.format(customer=customer))
+            self.assertEqual(hook["endpoint"], f"http://10.250.10.11:8085/api/v3/projects/cust-{customer}/work_packages")
+            self.assertEqual((hook["basic_auth_username"], hook["basic_auth_password"]), ("apikey", "planning-secret-token"))
+            payload = json.loads(hook["custom_payload"])
+            self.assertEqual(payload["subject"], "#{ticket.title} (Ticket##{ticket.number})")
+            self.assertEqual(payload["_links"], {"type": {"href": "/api/v3/types/1"}})
+            self.assertIn("/#ticket/zoom/#{ticket.id}", payload["description"]["raw"])       # the way back to the ticket
+            self.assertNotIn("article", payload["description"]["raw"])                       # not the customer's words
+            rule = self.server.named(self.server.triggers, Z.HANDOVER.format(customer=customer))
+            organization = self.server.named(self.server.organizations, customer)
+            self.assertEqual(rule["condition"], {
+                "ticket.tags": {"operator": "contains all", "value": "to-developers"},
+                "ticket.organization_id": {"operator": "is", "pre_condition": "specific", "value": [str(organization["id"])]}})
+            self.assertEqual(rule["perform"]["notification.webhook"], {"webhook_id": [str(hook["id"])]})
+            self.assertEqual(rule["perform"]["ticket.tags"], {"operator": "remove", "value": "to-developers"})   # so: once
+            self.assertEqual(rule["perform"]["article.note"]["internal"], "true")
+            self.assertIn(f"project cust-{customer}", rule["perform"]["article.note"]["body"])
+            self.assertEqual(rule["execution_condition_mode"], "always")
+        self.assertFalse(any("planning-secret-token" in line for line in self.first_lines))
 
     def test_support_and_leads_are_agents_and_see_the_customers_they_see_everywhere_else(self):
         self.assertEqual(self.server.queues("sid"), ["Support", "cust-bank-a"])                    # not assigned to bank-b
@@ -331,6 +365,32 @@ class Drift(Base):
                                          "notice to chat channel support (late tickets): set back to what the file says"])
         self.assertFalse(any("secret-" in line for line in lines))
         self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+
+    def test_a_replaced_token_for_openproject_is_taken_over_without_showing_it(self):
+        Path(self.cfg["planning"]["zammad"]["token_file"]).write_text("another-token\n")
+        again, lines = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, ["work packages for bank-a: set back to what the file says",
+                                         "work packages for bank-b: set back to what the file says"])
+        hook = self.server.named(self.server.webhooks, Z.PACKAGE_HOOK.format(customer="bank-a"))
+        self.assertEqual(hook["basic_auth_password"], "another-token")
+        self.assertFalse(any("another-token" in line for line in lines))
+        self.assertNotIn("another-token", hook["note"])
+        self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+
+    def test_without_the_account_in_openproject_the_button_is_made_and_the_rest_waits(self):
+        Path(self.cfg["planning"]["zammad"]["token_file"]).unlink()
+        server = FakeZammad()
+        done, _ = run(self.cfg, server, apply=True)
+        self.assertEqual(done.warnings, ["OpenProject has no account for the support desk yet: run "
+                                         "openproject/configure.py apply, then this again"])
+        self.assertEqual(len(server.macros), 1)
+        self.assertFalse(any("work package" in h["name"] for h in server.webhooks.values()))
+
+    def test_an_unknown_kind_of_work_package_stops_the_run(self):
+        self.cfg["tickets"]["developers"]["type"] = "Incident"
+        with self.assertRaises(Z.SupportError) as ctx:
+            run(self.cfg, self.server, apply=True)
+        self.assertIn("no work package type 'Incident' (it has: Bug, Task)", str(ctx.exception))
 
     def test_access_the_file_does_not_give_is_reported_and_never_taken_away(self):
         bank_b = str(self.server.named(self.server.groups, "cust-bank-b")["id"])
@@ -451,9 +511,11 @@ class FakeDesk:
     """Zammad as the simulation meets it. `rules=False`: tickets stay in intake.
     `open_house=True`: every agent reads every queue."""
 
-    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False, chat: str = "right"):
+    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False, chat: str = "right", handover: str = "right"):
         self.cfg, self.rules, self.open_house, self.chat = cfg, rules, open_house, chat
         self.told: list[tuple[str, str]] = []            # (chat channel, ticket title)
+        self.packages: list[tuple[str, str]] = []        # (planning project, subject)
+        self.tag, self.handover = "to-developers", handover
         self.tool = Z.Structure(cfg, None, None, apply=False, out=lambda line: None)
         self.intake = self.tool.intake
         self.contacts: dict[str, str | None] = {}
@@ -494,7 +556,7 @@ class FakeDesk:
                     return 422, None
                 customer = desk.contacts[login]
                 number = len(desk.tickets) + 1
-                desk.tickets[number] = {"by": login, "articles": [],
+                desk.tickets[number] = {"by": login, "articles": [], "title": title, "tags": [],
                                         "queue": desk.tool.queue(customer) if customer and desk.rules else desk.intake}
                 channel = "support" if desk.chat == "everything to support" or not customer else "cust-" + customer
                 desk.told.append((channel, title))
@@ -519,6 +581,22 @@ class FakeDesk:
                 agent = login not in desk.contacts
                 return [text for text, internal in desk.tickets[ticket]["articles"] if agent or not internal]
 
+            def send_to_developers(self, ticket):
+                found = desk.tickets[ticket]
+                if not desk.may_see(login, found):
+                    return 403
+                customer = desk.contacts[found["by"]]
+                if desk.handover == "broken":
+                    found["tags"].append(desk.tag)                   # the tag stays and nothing happens
+                else:
+                    project = "cust-bank-a" if desk.handover == "always bank-a" else "cust-" + customer
+                    desk.packages.append((project, f"{found['title']} (Ticket#{ticket})"))
+                    found["articles"].append((f"A work package was asked for in OpenProject, in project {project}.", True))
+                return 201
+
+            def tags(self, ticket):
+                return list(desk.tickets[ticket]["tags"])
+
             def move(self, ticket, queue):
                 if not ({desk.tickets[ticket]["queue"], queue} <= desk.queues(login)):
                     return 403
@@ -531,6 +609,11 @@ class FakeDesk:
         if self.chat == "off":
             return None
         return any(c == channel and text in title for c, title in self.told)
+
+    def work_package_in(self, text):
+        if self.handover == "off":
+            return ""
+        return next((project for project, subject in self.packages if text in subject), None)
 
     def grant(self, login, queue, access):
         self.extra.setdefault(login, set())
@@ -551,18 +634,27 @@ class DeskSimulation(unittest.TestCase):
     def test_every_scenario_passes_against_a_desk_that_follows_the_structure(self):
         sim, code, desk, text = self.run_simulation()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 29)])
+        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 34)])
         self.assertEqual((sim.agent, sim.assigned, sim.lead, sim.developer), ("sid", "sue", "lee", "dana"))
         self.assertEqual(sim.contacts, {"sim-ann@bank-a.example": "bank-a", "sim-amy@bank-a.example": "bank-a",
                                         "sim-ben@bank-b.example": "bank-b", "sim-walk-in@nowhere.example": None})
         self.assertEqual(desk.extra["sid"], set())            # what it gave by hand, it took back
-        self.assertIn("28 of 28", text)
+        self.assertIn("33 of 33", text)
+        self.assertEqual(sorted(p for p, _ in desk.packages), ["cust-bank-a", "cust-bank-b"])
+
+    def test_a_handover_that_does_nothing_or_files_in_the_wrong_project_fails_it(self):
+        sim, code, _, _ = self.run_simulation(handover="broken")
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T30", "T31", "T33"})
+        sim, code, _, _ = self.run_simulation(handover="always bank-a")
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T30"})          # bank-b's work in bank-a's project
+        sim, code, _, _ = self.run_simulation(handover="off")
+        self.assertEqual((code, len(sim.results)), (0, 28))
 
     def test_notices_in_the_wrong_channel_fail_it_and_without_chat_they_are_left_out(self):
         sim, code, _, _ = self.run_simulation(chat="everything to support")
         self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T25", "T26", "T27"})    # T27: bank-b's ticket leaked
         sim, code, _, text = self.run_simulation(chat="off")
-        self.assertEqual((code, len(sim.results)), (0, 24))
+        self.assertEqual((code, len(sim.results)), (0, 29))
 
     def test_a_desk_without_the_rules_or_open_to_every_agent_fails_it(self):
         sim, code, _, _ = self.run_simulation(rules=False)
@@ -590,7 +682,7 @@ class DeskSimulation(unittest.TestCase):
 
         server = SIM.Server.__new__(SIM.Server)
         server.api, server.local = Api(), Inside()
-        server.tickets, server.contacts, server.token_ids = [7, 8], [40], [11, 12]
+        server.tickets, server.contacts, server.token_ids, server.packages = [7, 8], [40], [11, 12], []
         self.assertEqual(server.close(), 1)                   # one ticket could not be deleted, and it says so
         self.assertEqual(calls, [("DELETE", "/tickets/7", None), ("DELETE", "/tickets/8", None),
                                  ("PUT", "/users/40", {"active": False}), ("inside", {"revoke": [11, 12]})])

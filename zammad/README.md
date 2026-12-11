@@ -21,6 +21,7 @@ Run it on the machine where Zammad runs.
 | `customers` | A rule per customer: a new ticket from somebody in that organisation goes straight into the customer's queue |
 | `tickets.sla` | Response promises (SLAs): how soon a ticket gets its first answer and its solution, in working hours, by priority |
 | `tickets.chat` | A notice in Mattermost for every new ticket and every ticket that runs late |
+| `tickets.developers` | A macro **Send to developers** that creates a work package in the customer's project in OpenProject |
 | `tickets.teams` | Their people are agents, each working in the queues of the customers they see everywhere else |
 | `tickets.require_two_factor` | Administrators and agents cannot sign in without two-factor authentication |
 
@@ -65,14 +66,24 @@ appear when they first write in and then set their organisation.
 
 ## Tickets and developer work
 
-A ticket is support's own unit of work. When it needs a developer, support creates a work
-package in the customer's project in OpenProject (`cust-bank-a`) and notes the ticket number
-in it, and the work package's link in the ticket. A lead decides whether it belongs on a
-product's roadmap and moves or links it there. From there the chain is the one already in
-place: `OP#<number>` in the merge request, the release, the announcement.
+A ticket is support's own unit of work. When it needs a developer, the agent uses the macro
+**Send to developers** on the ticket (with `tickets.developers` in the file). Zammad then asks
+OpenProject for a work package in that customer's project (`cust-bank-a`): its subject is the
+ticket's title and number, its description links back to the ticket, and the customer's own
+words stay in the ticket. The ticket gets an internal note saying so. A lead decides whether
+the work belongs on a product's roadmap and moves or links it there. From there the chain is
+the one already in place: `OP#<number>` in the merge request, the release, the announcement.
 
-Zammad and OpenProject have no integration of their own; creating the work package from the
-ticket automatically is planned, not built.
+How it works: the macro only puts the tag `to-developers` on the ticket. A rule per customer
+sees the tag, calls OpenProject, and takes the tag off again, so a ticket is sent once per use
+of the macro. OpenProject is called with the account `openproject/configure.py` makes for
+this (`planning.zammad`), which may add work packages in customers' projects and nothing else;
+so apply OpenProject first. Zammad keeps that account's token with the call, where only
+Zammad's administrators can reach it.
+
+What it does not do: Zammad does not read OpenProject's answer, so the work package's number
+is not written onto the ticket. Find it in OpenProject by the ticket's number. A ticket of
+somebody the desk does not know belongs to no customer and is not sent: give it a customer first.
 
 ## Rules it follows
 
@@ -124,13 +135,14 @@ sudo python3 zammad/simulate.py --config gitlab/platform.example.yml     # lab o
 ```
 
 Signs in as two support agents (one assigned to the isolated customer, one not), a lead, and
-as made-up people of each customer and of none, and checks 28 things: a customer's ticket
+as made-up people of each customer and of none, and checks 33 things: a customer's ticket
 goes to that customer's queue by itself, and a customer cannot send one to another queue;
 agents read and answer only the queues the file gives them; a customer's people see their
 own organisation's tickets and nobody else's; an internal note stays internal; a ticket from
 somebody unknown waits in intake until an agent moves it; a developer has no account; a
 queue given by hand is reported; and each new ticket is named in its own customer's chat
-channel and in no other. (That a late ticket is announced is not part of it: Zammad looks for
+channel and in no other; and a ticket sent to the developers becomes a work package in its
+own customer's project, once. (That a late ticket is announced is not part of it: Zammad looks for
 late tickets on its own schedule.) The made-up people are switched off again and the tickets
 deleted at the end.
 
