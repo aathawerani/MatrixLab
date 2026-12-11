@@ -35,7 +35,7 @@ reach a real environment.
 - Hyper-V enabled; VM files under `D:\MatrixLab\`.
 - Internal switch `MatrixLab-Internal`; host adapter `10.250.10.1/24`.
 - Windows NAT `MatrixLab-NAT` for `10.250.10.0/24`. VMs are not exposed to the physical network.
-- VM `matrix-vm01`, `10.250.10.11`: Generation 2, 2 vCPU, memory 8 GB at start, growing to 12 GB (headroom for GitLab, Nextcloud, Mattermost and OpenProject together), 80 GB disk,
+- VM `matrix-vm01`, `10.250.10.11`: Generation 2, 2 vCPU, memory 8 GB at start, growing with dynamic memory (about 15 GB in use once all five applications run; about 12 GB without Zammad), 80 GB disk,
   Ubuntu Server 24.04 with OpenSSH, static address, DNS `1.1.1.1` and `8.8.8.8`.
 - A checkpoint of the freshly installed VM, exported as a reusable base image:
   `Export-VMSnapshot -VMName <vm> -Name <checkpoint> -Path D:\MatrixLab\Backups\ubuntu-24.04-base`.

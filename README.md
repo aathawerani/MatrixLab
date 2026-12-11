@@ -1,7 +1,58 @@
-# Matrix Environment
+# MatrixLab
 
-Configuration-as-code for rebuilding the same application environment on GCP, AWS or Azure,
-**with the VM layout set in configuration**. Application data is out of scope (no backups or migration).
+Two things live in this repository, and they can be used separately.
+
+**Layer 1, the environment.** Configuration-as-code for rebuilding the same application
+environment on GCP, AWS or Azure, **with the VM layout set in configuration**: which VMs
+exist, which application runs on which, and how they reach each other. Application data is out
+of scope (no backups or migration).
+
+**Layer 2, the engineering platform.** One *platform file* describes an organisation (teams,
+products, customers, who may see which customer), and five small tools turn it into the real
+configuration of GitLab, Nextcloud, Mattermost, OpenProject and Zammad, so a team or a
+customer has one name and one set of access rules everywhere. Each tool has a `plan` and an
+`apply`, never deletes anything, and comes with a simulation that signs in as example people
+and proves the rules. Start with [`gitlab/platform.example.yml`](gitlab/platform.example.yml)
+and the READMEs listed under "Further documentation".
+
+Layer 2 does not need Layer 1: the tools work against any installation of those five
+applications, on premises or in a cloud. So far it runs on a Hyper-V lab and on an environment
+in GCP, where it was applied to applications installed by hand.
+
+## Why this exists
+
+MatrixLab started as the groundwork for a development environment in which AI agents and
+people work side by side:
+
+- **The same guardrails for AI and human developers.** A merge request is checked and gated
+  the same way whoever wrote it, and an AI agent's approval never counts as a review.
+- **Review and testing shared between AI and people,** rather than piled onto either.
+- **Fewer silos.** Departments tend to work in their own tools. When source code, documents,
+  chat, planning and support share one set of names and are linked to each other, a hand-over
+  between teams is visible instead of being a place where things get lost.
+- **Knowledge that belongs to the organisation,** in a form both people and AI can use.
+- **Less time on small things,** so that both can work on the real problems.
+
+The requirement behind Layer 1 was that the whole environment can be set up again by changing
+a few easy configuration settings, not by rewriting scripts.
+
+This is a project that keeps moving. What worked and what did not is recorded as it happens,
+and the status tables below say what has been proven and what has not.
+
+## What is next
+
+- Developers start using the four applications on the real environment.
+- CI/CD pipelines for building and delivering the products.
+- Automation between the applications (n8n).
+- AI code review as part of the merge request flow.
+- Email for the support desk.
+- A full run from an empty machine through every simulation at each major milestone; none has
+  been done yet (see "Status").
+
+Not planned: single sign-on. Each application keeps its own accounts, with two-factor
+authentication, and the platform file keeps them in step.
+
+## Layer 1: the environment
 
 - OpenTofu provisions the cloud infrastructure.
 - Ansible configures the OS and the applications (one role per application).
@@ -21,7 +72,11 @@ infrastructure/opentofu/providers/{gcp,aws,azure}  cloud stacks driven by the sp
 configuration/playbooks/site.yml           real deployment (plays target app groups)
 configuration/playbooks/preview.yml        renders every host's config locally — no SSH, no changes
 configuration/roles/                       one role per application
-tests/                                     renderer tests
+tests/                                     tests of both layers (stand-in servers for the five tools)
+
+gitlab/                                    Layer 2: the platform file, GitLab's configuration (OpenTofu), policy pipeline, simulation
+nextcloud/ mattermost/ openproject/ zammad/  Layer 2: one structure tool and one simulation per application
+scripts/lab/                               builds the Hyper-V lab and proves both layers on it
 ```
 
 ## Change the layout
@@ -56,16 +111,35 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 
 ## Status
 
+### Layer 1: the environment
+
 | Part | State |
 |---|---|
-| Topology, catalog, renderer, validation | working locally; 313 tests (`python3 -m unittest discover -s tests`) |
-| Configuration previews | PostgreSQL, GitLab HTTPS, Runner CA fragment, Caddy, SonarQube, and inventory-derived OpenProject/Nextcloud/Mattermost manifests |
-| Ansible install/config tasks | All eight application roles plus `common` implemented; `ansible-playbook --syntax-check` passes for every environment (checked in CI); `common`, `docker`, `gitlab` and `gitlab_runner` are exercised on the local lab, the other roles have not been run on a VM |
-| OpenTofu GCP/AWS/Azure stacks | written and formatted; **not yet `init`/`validate`d against real providers** |
+| Topology, catalog, renderer, validation | working; 86 of the 313 tests (`python3 -m unittest discover -s tests`) |
+| Configuration previews | PostgreSQL, GitLab HTTPS, Runner CA fragment, Caddy, SonarQube, and inventory-derived OpenProject/Nextcloud/Mattermost/Zammad manifests |
+| Ansible roles, run on a VM | On the single-VM lab, by `scripts/lab/build.sh`: `common`, `docker`, `gitlab`, `gitlab_runner`, and the self-contained ("bundled database") forms of `nextcloud`, `mattermost` (Team Edition), `openproject` and `zammad` |
+| Ansible roles, not yet run on a VM | `postgresql`, `caddy`, `sonarqube`, and the multi-VM forms of `nextcloud`, `mattermost` (package) and `openproject` that use the shared PostgreSQL. `ansible-playbook --syntax-check` passes for every environment (checked in CI) |
+| OpenTofu GCP/AWS/Azure stacks | written and formatted; **not yet `init`/`validate`d against real providers**; no VM has been created by them |
 | Admin access (AWS SSM, Azure Bastion), NAT/egress | not yet |
-| Public sites (GCP reference) | OpenProject, Nextcloud and Mattermost live behind Caddy with Let's Encrypt since 23 Nov 2026 (configured by hand; the Caddy role renders the same Caddyfile but has not been run) |
-| GitLab private HTTPS and Runner (GCP reference) | Private CA on VM01, Runner registered on VM02 since 24 Nov 2026 (configured by hand) |
-| Local Hyper-V lab | single-VM lab built by `scripts/lab/build.sh`; see [`documentation/hyperv-local.md`](documentation/hyperv-local.md) |
+| Real environment (GCP reference) | Three VMs built and installed **by hand** before this repository; the repository describes them (`managed_by_opentofu: false`) and OpenTofu refuses to manage them. Public sites behind Caddy with Let's Encrypt since 23 Nov 2026 and GitLab's private HTTPS and Runner since 24 Nov 2026, both configured by hand |
+| Local Hyper-V lab | one VM running all five applications, built by `scripts/lab/build.sh`; see [`documentation/hyperv-local.md`](documentation/hyperv-local.md) |
+| Rebuild from nothing | The lab was rebuilt from a clean Ubuntu VM by the build script on 3 Dec 2026, before the later applications were added; since then they were added one at a time to the running VM. One unattended run from clean with all five applications, followed by every simulation, has not been done yet |
+
+### Layer 2: the engineering platform
+
+| Application | Structure from the platform file | Proven on the lab | On the real environment |
+|---|---|---|---|
+| GitLab | `gitlab/opentofu` (OpenTofu, GitLab provider) | `gitlab/simulate.py`: access rules, merge request rules (16 of 16), release story (21 of 21) | Applied 2 Dec 2026 |
+| Nextcloud | `nextcloud/configure.py` | `nextcloud/simulate.py`, 23 of 23 | Applied 4 to 7 Dec 2026 |
+| Mattermost | `mattermost/configure.py` | `mattermost/simulate.py`, 16 of 16 | Applied 8 Dec 2026 |
+| OpenProject | `openproject/configure.py` | `openproject/simulate.py`, 21 of 21 | Applied 9 Dec 2026 |
+| Zammad | `zammad/configure.py` | `zammad/simulate.py`, 33 of 33 | Not installed there |
+
+Links between the applications (release documents and announcements, merge requests on work
+packages, ticket notices in chat, a ticket becoming a work package) are proven on the lab. On
+the real environment the links are configured but have not carried a real event yet, because
+no product has been added there. 227 of the 313 tests cover this layer, each tool against a
+stand-in server.
 
 `generated/` is git-ignored. Regenerate it whenever the topology changes.
 
@@ -74,6 +148,11 @@ must never replace the complete `config.json` (which contains the database DataS
 GitLab's private HTTPS preview requires a separately provisioned certificate/key, trusted CA,
 and private name resolution. The preview does not issue certificates or change DNS.
 
+
+## Licence
+
+No licence file has been added yet. Until one is, the code is public to read but not licensed
+for reuse.
 
 ## Further documentation
 
