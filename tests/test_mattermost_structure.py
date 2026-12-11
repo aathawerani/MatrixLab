@@ -200,10 +200,10 @@ class ExampleCompany(unittest.TestCase):
 
     def test_everybody_gets_an_account_and_joins_the_team_except_agents(self):
         names = {u["username"] for u in self.server.users.values()}
-        self.assertEqual(names, {"matrix-tools", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete"})
+        self.assertEqual(names, {"matrix-tools", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete", "sue", "sid"})
         team = next(iter(self.server.teams.values()))
         self.assertEqual((team["name"], team["type"]), ("engineering", "I"))  # by invitation only
-        self.assertEqual(len(self.server.team_members[team["id"]]), 9)
+        self.assertEqual(len(self.server.team_members[team["id"]]), 11)
 
     def test_channels_follow_the_file_the_products_and_the_customers(self):
         kinds = {c["name"]: c["type"] for c in self.server.channels.values()}
@@ -212,10 +212,10 @@ class ExampleCompany(unittest.TestCase):
 
     def test_a_customer_channel_holds_exactly_the_people_who_see_that_customer_in_gitlab(self):
         self.assertEqual(self.server.members_of("cust-bank-a"),
-                         ["ari", "dana", "devi", "lee", "matrix-tools", "pam", "pete", "rita", "sam"])
+                         ["ari", "dana", "devi", "lee", "matrix-tools", "pam", "pete", "rita", "sam", "sid", "sue"])
         # bank-b is isolated: dana, a developer who is not on its team, is not in its channel.
         self.assertEqual(self.server.members_of("cust-bank-b"),
-                         ["ari", "devi", "lee", "matrix-tools", "pam", "rita", "sam"])
+                         ["ari", "devi", "lee", "matrix-tools", "pam", "rita", "sam", "sue"])
         self.assertEqual(self.server.members_of("platform"), ["lee", "matrix-tools"])
 
     def test_project_managers_have_no_role_in_gitlab_and_still_join_the_customers_they_manage(self):
@@ -341,7 +341,7 @@ class Drift(unittest.TestCase):
         again, _ = run(self.cfg, self.server, apply=False)
         self.assertEqual(again.changes, [])
         self.assertEqual(again.warnings, [f"{u} has not switched on two-factor authentication"
-                                          for u in ("ari", "dana", "devi", "pam", "pete", "rita", "sam")])
+                                          for u in ("ari", "dana", "devi", "pam", "pete", "rita", "sam", "sid", "sue")])
         # The tools' own account is not a person and is not chased.
         self.assertFalse([w for w in again.warnings if "matrix-tools" in w])
 

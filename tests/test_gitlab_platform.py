@@ -376,9 +376,9 @@ class TeamsOutsideGitLab(unittest.TestCase):
         run(self.fake, self.cfg, apply=True)
 
     def test_they_get_no_account_no_group_and_no_membership(self):
-        self.assertEqual(P.outside_gitlab(self.cfg), {"pam", "pete"})
+        self.assertEqual(P.outside_gitlab(self.cfg), {"pam", "pete", "sue", "sid"})
         names = {u["username"] for u in self.fake.users.values()}
-        self.assertFalse({"pam", "pete"} & names)
+        self.assertFalse({"pam", "pete", "sue", "sid"} & names)
         self.assertIn("dana", names)
         groups = {g["full_path"]: g["id"] for g in self.fake.groups.values()}
         self.assertNotIn("teams/project-managers", groups)
@@ -390,7 +390,7 @@ class TeamsOutsideGitLab(unittest.TestCase):
 
     def test_someone_who_is_also_in_a_gitlab_team_keeps_gitlab(self):
         self.cfg["teams"]["project-managers"]["members"].append("lee")
-        self.assertEqual(P.outside_gitlab(self.cfg), {"pam", "pete"})
+        self.assertEqual(P.outside_gitlab(self.cfg), {"pam", "pete", "sue", "sid"})
 
     def test_opentofu_leaves_them_out_the_same_way(self):
         main = (REPO / "gitlab" / "opentofu" / "main.tf").read_text()

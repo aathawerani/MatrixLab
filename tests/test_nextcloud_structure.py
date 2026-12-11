@@ -164,9 +164,10 @@ class ExampleStructure(unittest.TestCase):
         run(self.fake, self.cfg, apply=True)
         self.assertEqual(sorted(self.fake.groups),
                          ["architects", "bank-b", "developers", "leads", "project-managers", "publishers",
-                          "release-managers", "security"])
+                          "release-managers", "security", "support"])
         self.assertEqual(self.fake.groups["developers"], ["dana", "devi"])
-        self.assertEqual(self.fake.groups["bank-b"], ["devi", "pam"])
+        self.assertEqual(self.fake.groups["bank-b"], ["devi", "pam", "sue"])
+        self.assertEqual(self.fake.groups["support"], ["sue", "sid"])
         self.assertEqual(self.fake.groups["project-managers"], ["pam", "pete"])
         self.assertNotIn("agent-coder", self.fake.users)  # agents are not a documents team
         root = f"{DATA}/__groupfolders/1"
@@ -216,7 +217,7 @@ class ExampleStructure(unittest.TestCase):
     def test_passwords_never_appear_in_a_command(self):
         run(self.fake, self.cfg, apply=True)
         secrets_used = {env["NC_PASS"] for _, env in self.fake.calls if env.get("NC_PASS")}
-        self.assertEqual(len(secrets_used), 9)  # one per account, all different
+        self.assertEqual(len(secrets_used), 11)  # one per account, all different
         token = Path(self.cfg["documents"]["publish"]["token_file"])
         for args, _ in self.fake.calls:
             self.assertNotIn(token.read_text().strip(), args)

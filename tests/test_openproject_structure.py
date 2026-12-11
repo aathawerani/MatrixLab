@@ -234,11 +234,11 @@ class ExampleCompany(Base):
 
     def test_everybody_gets_an_account_and_a_group_per_team_except_agents(self):
         logins = {u["login"] for u in self.server.users.values()}
-        self.assertEqual(logins, {"admin", "matrix-tools", "gitlab-link", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete"})
+        self.assertEqual(logins, {"admin", "matrix-tools", "gitlab-link", "dana", "devi", "lee", "ari", "sam", "rita", "pam", "pete", "sue", "sid"})
         groups = {g["name"]: sorted(self.server.users[O.ident(m)]["login"] for m in g["_links"]["members"])
                   for g in self.server.groups.values()}
         self.assertEqual(groups, {"developers": ["dana", "devi"], "leads": ["lee"], "architects": ["ari"],
-                                  "security": ["sam"], "release-managers": ["rita"], "project-managers": ["pam", "pete"]})
+                                  "security": ["sam"], "release-managers": ["rita"], "project-managers": ["pam", "pete"], "support": ["sid", "sue"]})
 
     def test_a_project_per_product_and_per_customer_all_private(self):
         tree = {p["identifier"]: self.server.parent_of(p["identifier"]) for p in self.server.projects.values()}
@@ -251,19 +251,20 @@ class ExampleCompany(Base):
         self.assertEqual(self.server.members_of("payments"), {
             "group developers": "Member", "group leads": "Project admin", "group architects": "Member",
             "group security": "Reader", "group release-managers": "Member", "group project-managers": "Member",
-            "gitlab-link": "Reader"})
+            "group support": "Reader", "gitlab-link": "Reader"})
         self.assertEqual(self.server.members_of("products"), {})
 
     def test_a_customer_is_open_to_the_same_people_as_everywhere_else(self):
         self.assertEqual(self.server.members_of("cust-bank-a"), {
             "group developers": "Member", "group leads": "Project admin", "group architects": "Member",
             "group security": "Reader", "group release-managers": "Member", "group project-managers": "Project admin",
-            "gitlab-link": "Reader"})
+            "group support": "Member", "gitlab-link": "Reader"})
         # bank-b is isolated: no developers group and no project-managers group, only the two
         # people listed under it. pam manages its projects; devi works on them.
         self.assertEqual(self.server.members_of("cust-bank-b"), {
             "group leads": "Project admin", "group architects": "Member", "group security": "Reader",
-            "group release-managers": "Member", "devi": "Member", "pam": "Project admin", "gitlab-link": "Reader"})
+            "group release-managers": "Member", "devi": "Member", "pam": "Project admin", "sue": "Member",
+            "gitlab-link": "Reader"})
 
     def test_a_second_run_changes_nothing(self):
         before = len(self.server.writes)
@@ -399,7 +400,7 @@ class Starter(unittest.TestCase):
             done, _ = run(cfg, server, apply=True)
             self.assertEqual(sorted(p["identifier"] for p in server.projects.values()), ["customers", "products"])
             self.assertEqual({u["login"] for u in server.users.values()}, {"admin", "matrix-tools", "gitlab-link"})
-            self.assertEqual(len(server.groups), 6)
+            self.assertEqual(len(server.groups), 7)
             self.assertIs(server.settings["two_factor_enforced"], True)
             self.assertEqual(done.warnings, [])
             self.assertEqual(cfg["planning"]["roles"], yaml.safe_load(EXAMPLE.read_text())["planning"]["roles"])
