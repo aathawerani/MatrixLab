@@ -512,7 +512,9 @@ class Structure:
     def ensure_handover(self) -> None:
         """"Send to developers": a button on the ticket that asks OpenProject for a work package.
 
-        The button only puts a tag on the ticket. A rule per customer sees the tag, asks
+        The button puts a tag on the ticket and adds an internal note. The note matters: Zammad
+        runs its rules when a ticket or its messages change, not when only a tag does. A rule
+        per customer then sees the tag, asks
         OpenProject for a work package in that customer's project, takes the tag off again
         (so it happens once) and leaves an internal note. OpenProject is asked with the account
         openproject/configure.py made for this, which works in customers' projects only.
@@ -534,7 +536,10 @@ class Structure:
                 self.macros = {m["name"]: m for m in self.api.all("/macros")} if self.signed_in else {}
         else:
             self.macros = {}
-        macro = {"name": MACRO, "perform": {"ticket.tags": {"operator": "add", "value": tag}}, "ux_flow_next_up": "none",
+        macro = {"name": MACRO, "ux_flow_next_up": "none",
+                 "perform": {"ticket.tags": {"operator": "add", "value": tag},
+                             "article.note": {"subject": "Send to developers", "internal": "true",
+                                              "body": "Sent to the developers."}},
                  "active": True, "note": "Asks OpenProject for a work package in the customer's project. Managed by MatrixLab."}
         found = self.macros.get(MACRO)
         if found is None:

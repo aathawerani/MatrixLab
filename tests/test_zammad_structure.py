@@ -243,9 +243,11 @@ class ExampleCompany(Base):
             self.assertTrue(hook["customized_payload"])
         self.assertFalse(any("secret-" in line or "chat.test" in line for line in self.first_lines))
 
-    def test_send_to_developers_is_a_button_that_only_tags_the_ticket(self):
+    def test_send_to_developers_is_a_button_that_tags_the_ticket_and_notes_it(self):
         macro = self.server.named(self.server.macros, "Send to developers")
-        self.assertEqual(macro["perform"], {"ticket.tags": {"operator": "add", "value": "to-developers"}})
+        self.assertEqual(macro["perform"]["ticket.tags"], {"operator": "add", "value": "to-developers"})
+        # A tag alone does not make Zammad run its rules; a note does, and it is internal.
+        self.assertEqual(macro["perform"]["article.note"]["internal"], "true")
         self.assertTrue(macro["active"])
 
     def test_the_tag_asks_openproject_for_a_work_package_in_that_customers_project_once(self):

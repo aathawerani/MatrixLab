@@ -74,8 +74,9 @@ words stay in the ticket. The ticket gets an internal note saying so. A lead dec
 the work belongs on a product's roadmap and moves or links it there. From there the chain is
 the one already in place: `OP#<number>` in the merge request, the release, the announcement.
 
-How it works: the macro only puts the tag `to-developers` on the ticket. A rule per customer
-sees the tag, calls OpenProject, and takes the tag off again, so a ticket is sent once per use
+How it works: the macro puts the tag `to-developers` on the ticket and adds an internal note
+(Zammad runs its rules when a ticket or its messages change, not when only a tag does). A rule
+per customer sees the tag, calls OpenProject, and takes the tag off again, so a ticket is sent once per use
 of the macro. OpenProject is called with the account `openproject/configure.py` makes for
 this (`planning.zammad`), which may add work packages in customers' projects and nothing else;
 so apply OpenProject first. Zammad keeps that account's token with the call, where only

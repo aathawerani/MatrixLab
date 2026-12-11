@@ -79,8 +79,10 @@ class View:
         return [a.get("body") or "" for a in articles or []]
 
     def send_to_developers(self, ticket: int) -> int:
-        """What the button "Send to developers" does: it puts the tag on the ticket."""
-        return call(self.api, "POST", "/tags/add", {"object": "Ticket", "o_id": ticket, "item": self.server.tag})[0]
+        """What the button "Send to developers" does: the tag, and an internal note with it
+        (Zammad runs its rules when a message is added, not when only a tag is)."""
+        status = call(self.api, "POST", "/tags/add", {"object": "Ticket", "o_id": ticket, "item": self.server.tag})[0]
+        return status if status not in DONE else self.say(ticket, "Sent to the developers.", True)
 
     def tags(self, ticket: int) -> list[str]:
         status, found = call(self.api, "GET", f"/tags?object=Ticket&o_id={ticket}")
