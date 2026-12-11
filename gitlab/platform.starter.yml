@@ -247,6 +247,23 @@ planning:
   # this repository.
   # run: [docker, exec, -i, openproject-web-1]
 
+# Support desk (Zammad). zammad/configure.py reads this together with the teams and customers
+# above: an organisation and a ticket queue per customer, and the people of the teams named
+# here as agents. An agent works in the queues of the customers they see everywhere else, so
+# an isolated customer's tickets are open only to the teams that see every customer and to the
+# people listed under that customer. The customers' own people are not in this file.
+tickets:
+  url: http://localhost:8087           # where Zammad answers, from the machine it runs on
+  teams: [support, leads]              # their people answer tickets; nobody else has an account
+  intake_queue: Support                # where a ticket waits while its customer is not known
+  # true: administrators and agents cannot sign in without two-factor authentication.
+  require_two_factor: true
+  # GitLab username: Zammad username, where they differ.
+  usernames: {}
+  # How to run a command where Zammad lives. The default suits the Docker deployment of this
+  # repository.
+  # run: [docker, exec, -i, zammad-zammad-railsserver-1]
+
 # Optional. Accounts the tool creates if they are missing (random password; set a real
 # one in the Admin area, or use impersonation tokens in a lab). Useful for labs and bots.
 users: []

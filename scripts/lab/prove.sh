@@ -53,6 +53,7 @@ stage "2/5 Apply the Nextcloud and Mattermost structures, then the GitLab struct
 sudo python3 nextcloud/configure.py apply --config "$config"
 sudo python3 mattermost/configure.py apply --config "$config"
 sudo python3 openproject/configure.py apply --config "$config"
+sudo python3 zammad/configure.py apply --config "$config"
 sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep --line-buffered -v 'known after apply'
 
 stage "3/5 Independent check"
@@ -72,6 +73,7 @@ sudo python3 gitlab/release.py plan --config "$config" | tail -3
 sudo python3 nextcloud/configure.py plan --config "$config" | tail -2
 sudo python3 mattermost/configure.py plan --config "$config" | tail -2
 sudo python3 openproject/configure.py plan --config "$config" | tail -2
+sudo python3 zammad/configure.py plan --config "$config" | tail -2
 
 printf '\n========== Result  (%s)\n' "$(date +%H:%M:%S)"
 if [ "$simulation" = 0 ]; then

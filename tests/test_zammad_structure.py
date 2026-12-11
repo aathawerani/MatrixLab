@@ -1,0 +1,315 @@
+"""The support desk in Zammad, against a stand-in for Zammad's API."""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+EXAMPLE = REPO / "gitlab" / "platform.example.yml"
+STARTER = REPO / "gitlab" / "platform.starter.yml"
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+Z = load("zammad_configure", REPO / "zammad" / "configure.py")
+
+
+class FakeZammad:
+    """A fresh Zammad: no administrator, its own sample customer, organisation and group."""
+
+    def __init__(self):
+        self.token = None
+        self.valid: dict[str, str] = {}
+        self.roles = {1: "Admin", 2: "Agent", 3: "Customer"}
+        self.users = {2: {"id": 2, "login": "nicole.braun@zammad.org", "active": True, "role_ids": [3], "group_ids": {}}}
+        self.groups = {1: {"id": 1, "name": "Users", "active": True}}
+        self.organizations = {1: {"id": 1, "name": "Zammad Foundation", "active": True, "shared": True}}
+        self.triggers = {1: {"id": 1, "name": "auto reply (on new tickets)", "active": True, "condition": {}, "perform": {}}}
+        self.settings = {"system_init_done": False, "user_create_account": True, "customer_ticket_create_group_ids": None,
+                         "two_factor_authentication_method_authenticator_app": False,
+                         "two_factor_authentication_enforce_role_ids": [2]}
+        self.writes: list[tuple[str, str]] = []
+        self.visits: list[dict] = []
+        self.next = 10
+
+    def new_id(self) -> int:
+        self.next += 1
+        return self.next
+
+    def by_login(self, login: str):
+        return next((u for u in self.users.values() if u["login"] == login), None)
+
+    # -- the inside of the server
+    def server_side(self, request: dict) -> dict:
+        self.visits.append(copy.deepcopy(request))
+        out = {"errors": [], "tokens": {}, "created": []}
+        for account in request.get("accounts") or []:
+            user = self.by_login(account["login"])
+            if user is None:
+                user = {"id": self.new_id(), "login": account["login"], "active": True, "group_ids": {},
+                        "role_ids": [i for i, n in self.roles.items() if n in account["roles"]]}
+                self.users[user["id"]] = user
+                out["created"].append(account["login"])
+            if account.get("token_name"):
+                value = f"secret-token-{len(self.valid) + 1}"
+                self.valid[value] = account["login"]
+                out["tokens"][account["login"]] = {"id": len(self.valid), "value": value}
+        self.settings.update(request.get("set") or {})
+        out["settings"] = {name: copy.deepcopy(self.settings.get(name)) for name in request.get("read") or []}
+        return out
+
+    # -- the API
+    def check(self) -> None:
+        if self.valid.get(self.token) != "matrix-tools":
+            raise Z.ApiError(401, "GET", "/", "{}")
+
+    def get(self, path: str):
+        self.check()
+        assert path == "/users/me", path
+        return self.by_login("matrix-tools")
+
+    def table(self, path: str) -> dict:
+        return {"/users": self.users, "/groups": self.groups, "/organizations": self.organizations,
+                "/triggers": self.triggers}[path]
+
+    def all(self, path: str) -> list[dict]:
+        self.check()
+        if path == "/roles":
+            return [{"id": i, "name": n} for i, n in self.roles.items()]
+        return copy.deepcopy(list(self.table(path).values()))
+
+    def post(self, path: str, body: dict):
+        self.check()
+        self.writes.append(("POST", path))
+        made = {"id": self.new_id(), "active": True, **copy.deepcopy(body)}
+        if path == "/users":
+            assert len(made.pop("password")) >= 10 and made["role_ids"] == [2]
+        key = "login" if path == "/users" else "name"
+        assert not any(row[key] == made[key] for row in self.table(path).values()), f"duplicate {made[key]}"
+        self.table(path)[made["id"]] = made
+        return copy.deepcopy(made)
+
+    def put(self, path: str, body: dict):
+        self.check()
+        self.writes.append(("PUT", path))
+        kind, number = path.strip("/").split("/")
+        row = self.table("/" + kind)[int(number)]
+        row.update(copy.deepcopy(body))
+        return copy.deepcopy(row)
+
+    # -- for the tests
+    def queues(self, login: str) -> list[str]:
+        names = {str(g["id"]): g["name"] for g in self.groups.values()}
+        return sorted(names[str(g)] for g, access in self.by_login(login)["group_ids"].items() if "full" in access)
+
+    def rule(self, customer: str) -> dict:
+        return next(t for t in self.triggers.values() if t["name"] == Z.RULE.format(customer=customer))
+
+    def named(self, table: dict, name: str) -> dict:
+        return next(row for row in table.values() if row["name"] == name)
+
+
+def example(tmp: str, source: Path = EXAMPLE) -> dict:
+    cfg = yaml.safe_load(source.read_text())
+    cfg["tickets"]["tools_account"] = {"token_file": str(Path(tmp) / "zammad-tools-token")}
+    return cfg
+
+
+def run(cfg, server, apply):
+    lines = []
+    structure = Z.Structure(cfg, server, server, apply, out=lines.append)
+    structure.run()
+    return structure, lines
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = example(self.tmp.name)
+        self.server = FakeZammad()
+
+
+class ExampleCompany(Base):
+    def setUp(self):
+        super().setUp()
+        self.first, self.first_lines = run(self.cfg, self.server, apply=True)
+
+    def test_the_setup_wizard_is_closed_by_making_the_administrators(self):
+        self.assertIs(self.server.settings["system_init_done"], True)
+        for login in ("matrix-tools", "admin"):
+            self.assertEqual(self.server.by_login(login)["role_ids"], [1])
+        token_file = Path(self.cfg["tickets"]["tools_account"]["token_file"])
+        self.assertEqual(stat.S_IMODE(token_file.stat().st_mode), 0o600)
+        kept = token_file.read_text().strip()
+        self.assertEqual(self.server.valid[kept], "matrix-tools")
+        self.assertEqual(len(self.server.valid), 1)                       # the person's account gets no token
+        self.assertFalse(any(kept in line for line in self.first_lines))
+        self.assertNotIn(kept, Z.SERVER_SIDE)
+
+    def test_nobody_registers_and_customers_do_not_choose_a_queue(self):
+        self.assertIs(self.server.settings["user_create_account"], False)
+        intake = self.server.named(self.server.groups, "Support")
+        self.assertEqual(self.server.settings["customer_ticket_create_group_ids"], [intake["id"]])
+        # The example people are not real: two-factor is left as Zammad had it.
+        self.assertIs(self.server.settings["two_factor_authentication_method_authenticator_app"], False)
+
+    def test_an_organisation_a_queue_and_a_rule_per_customer(self):
+        self.assertEqual(sorted(g["name"] for g in self.server.groups.values()), ["Support", "Users", "cust-bank-a", "cust-bank-b"])
+        self.assertEqual(sorted(o["name"] for o in self.server.organizations.values()), ["Zammad Foundation", "bank-a", "bank-b"])
+        for customer in ("bank-a", "bank-b"):
+            rule = self.server.rule(customer)
+            organization = self.server.named(self.server.organizations, customer)
+            queue = self.server.named(self.server.groups, "cust-" + customer)
+            self.assertEqual(rule["condition"]["ticket.action"], {"operator": "is", "value": "create"})
+            self.assertEqual(rule["condition"]["ticket.organization_id"]["value"], [str(organization["id"])])
+            self.assertEqual(rule["perform"], {"ticket.group_id": {"value": str(queue["id"])}})
+            self.assertTrue(rule["active"])
+
+    def test_support_and_leads_are_agents_and_see_the_customers_they_see_everywhere_else(self):
+        self.assertEqual(self.server.queues("sid"), ["Support", "cust-bank-a"])                    # not assigned to bank-b
+        self.assertEqual(self.server.queues("sue"), ["Support", "cust-bank-a", "cust-bank-b"])     # listed under bank-b
+        self.assertEqual(self.server.queues("lee"), ["Support", "cust-bank-a", "cust-bank-b"])     # leads see every customer
+        for login in ("sid", "sue", "lee"):
+            self.assertEqual(self.server.by_login(login)["role_ids"], [2])
+        # Developers, project managers and the others work elsewhere: no account here, not
+        # even devi and pam, who are listed under bank-b.
+        for login in ("dana", "devi", "pam", "pete", "ari", "sam", "rita", "agent-coder"):
+            self.assertIsNone(self.server.by_login(login), login)
+
+    def test_a_second_run_changes_nothing(self):
+        before = len(self.server.writes)
+        for apply in (False, True):
+            again, _ = run(self.cfg, self.server, apply=apply)
+            self.assertEqual((again.changes, again.warnings), ([], []))
+        self.assertEqual(len(self.server.writes), before)
+        self.assertEqual(len(self.server.valid), 1)
+        self.assertEqual(self.server.visits[-1], {"read": sorted(self.first.wanted_settings())})   # only a look
+
+    def test_zammads_own_samples_are_left_alone(self):
+        self.assertIsNotNone(self.server.by_login("nicole.braun@zammad.org"))
+        self.assertEqual(self.server.named(self.server.groups, "Users")["id"], 1)
+
+
+class Preview(Base):
+    def test_a_preview_of_a_fresh_server_lists_everything_and_touches_nothing(self):
+        plan, _ = run(self.cfg, self.server, apply=False)
+        self.assertEqual((self.server.writes, self.server.visits), ([], []))
+        self.assertIs(self.server.settings["system_init_done"], False)
+        for expected in ("account admin: create as administrator, for a person (random password; set one before signing in)",
+                         "queue Support: create", "queue cust-bank-b: create", "organisation bank-a: create",
+                         "rule for bank-b: create", "account sue: create as agent (random password; set one in Zammad or reset it)",
+                         "agent sue: works in queue cust-bank-b", "agent sid: works in queue cust-bank-a",
+                         "setting user_create_account: false", "setting system_init_done: true"):
+            self.assertIn(expected, plan.changes)
+        self.assertNotIn("agent sid: works in queue cust-bank-b", plan.changes)
+        self.assertEqual(plan.warnings, [])
+
+    def test_two_factor_is_required_of_administrators_and_agents_when_the_file_says_so(self):
+        self.cfg["tickets"]["require_two_factor"] = True
+        run(self.cfg, self.server, apply=True)
+        self.assertIs(self.server.settings["two_factor_authentication_method_authenticator_app"], True)
+        self.assertEqual(self.server.settings["two_factor_authentication_enforce_role_ids"], [1, 2])
+        again, _ = run(self.cfg, self.server, apply=False)
+        self.assertEqual(again.changes, [])
+
+
+class Drift(Base):
+    def setUp(self):
+        super().setUp()
+        run(self.cfg, self.server, apply=True)
+
+    def test_access_is_added_and_a_broken_rule_set_back(self):
+        sue = self.server.by_login("sue")
+        bank_b = str(self.server.named(self.server.groups, "cust-bank-b")["id"])
+        del sue["group_ids"][bank_b]
+        self.server.rule("bank-a")["perform"] = {"ticket.group_id": {"value": "1"}}
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, ["rule for bank-a: set back to what the file says",
+                                         "agent sue: works in queue cust-bank-b"])
+        self.assertEqual(self.server.queues("sue"), ["Support", "cust-bank-a", "cust-bank-b"])
+        self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+
+    def test_access_the_file_does_not_give_is_reported_and_never_taken_away(self):
+        bank_b = str(self.server.named(self.server.groups, "cust-bank-b")["id"])
+        self.server.by_login("sid")["group_ids"][bank_b] = ["full"]                      # added by hand
+        self.server.users[99] = {"id": 99, "login": "temp", "active": True, "role_ids": [2], "group_ids": {bank_b: ["read"]}}
+        self.cfg["teams"]["support"]["members"].append("sol")                           # no account, not under `users`
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, [])
+        self.assertEqual(again.warnings, [
+            "agent sid works in queue cust-bank-b but the file gives them no place there",
+            "sol has no Zammad account and is not under `users`; skipped",
+            "agent temp works in queue cust-bank-b but is not in the file"])
+        self.assertEqual(self.server.queues("sid"), ["Support", "cust-bank-a", "cust-bank-b"])
+
+    def test_an_existing_customer_account_that_joins_support_becomes_an_agent_too(self):
+        self.server.users[50] = {"id": 50, "login": "sol", "active": True, "role_ids": [3], "group_ids": {}}
+        self.cfg["teams"]["support"]["members"].append("sol")
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertIn("account sol: becomes an agent", again.changes)
+        self.assertEqual(self.server.by_login("sol")["role_ids"], [3, 2])
+        self.assertEqual(self.server.queues("sol"), ["Support", "cust-bank-a"])
+
+
+class Checks(Base):
+    def test_the_file_is_checked_before_anything_happens(self):
+        for mutate, message in (
+                (lambda c: c["tickets"]["teams"].append("ghosts"), "no such team 'ghosts'"),
+                (lambda c: c["tickets"].update(teams=[]), "name at least one team"),
+                (lambda c: c["tickets"].update(intake_queue="cust-bank-a"), "also the queue of a customer"),
+                (lambda c: c.pop("tickets"), "no `tickets` section")):
+            cfg = copy.deepcopy(self.cfg)
+            mutate(cfg)
+            with self.assertRaises(Z.ConfigError) as ctx:
+                Z.Structure(cfg, self.server, self.server, False)
+            self.assertIn(message, str(ctx.exception))
+
+    def test_numbers_in_rules_compare_by_meaning(self):
+        self.assertTrue(Z.same({"value": ["3"]}, {"value": [3]}))
+        self.assertFalse(Z.same({"value": ["3"]}, {"value": ["4"]}))
+
+    def test_the_request_to_the_inside_of_the_server_travels_encoded(self):
+        calls = []
+
+        def fake_run(command, input, capture_output, text):
+            calls.append((command, input))
+            return type("Done", (), {"stdout": 'I, noise\nMATRIX-RESULT {"errors": [], "settings": {}}\n', "stderr": ""})()
+
+        original, Z.subprocess.run = Z.subprocess.run, fake_run
+        try:
+            Z.Local(Z.DEFAULT_RUN).server_side({"set": {"x": "'; evil"}})
+        finally:
+            Z.subprocess.run = original
+        command, script = calls[0]
+        self.assertEqual(command[-5:], ["bundle", "exec", "rails", "r", "-"])
+        self.assertNotIn("evil", script + " ".join(command))
+
+
+class Starter(unittest.TestCase):
+    def test_the_starter_file_closes_the_wizard_and_makes_only_the_intake_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, server = example(tmp, STARTER), FakeZammad()
+            done, _ = run(cfg, server, apply=True)
+            self.assertEqual(sorted(g["name"] for g in server.groups.values()), ["Support", "Users"])
+            self.assertEqual(len(server.organizations), 1)
+            self.assertEqual({u["login"] for u in server.users.values()}, {"nicole.braun@zammad.org", "matrix-tools", "admin"})
+            self.assertEqual(server.settings["two_factor_authentication_enforce_role_ids"], [1, 2])
+            self.assertEqual(done.warnings, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,80 @@
+# Support desk (Zammad)
+
+`configure.py` sets up Zammad from the same platform file as GitLab, the documents, chat and
+planning, so a team or a customer has one name everywhere.
+
+```bash
+sudo python3 zammad/configure.py plan  --config gitlab/platform.example.yml   # preview
+sudo python3 zammad/configure.py apply --config gitlab/platform.example.yml
+```
+
+Run it on the machine where Zammad runs.
+
+## What it makes
+
+| From the file | In Zammad |
+|---|---|
+| always | The first administrators, which closes the setup wizard a fresh Zammad shows to whoever opens it: `matrix-tools` for the tool and `admin` for a person |
+| always | Nobody registers by themselves |
+| `customers` | An organisation per customer, for the customer's own people |
+| `customers` | A queue per customer (`cust-bank-a`; Zammad calls a queue a group), and a queue `Support` for tickets whose customer is not known yet |
+| `customers` | A rule per customer: a new ticket from somebody in that organisation goes straight into the customer's queue |
+| `tickets.teams` | Their people are agents, each working in the queues of the customers they see everywhere else |
+| `tickets.require_two_factor` | Administrators and agents cannot sign in without two-factor authentication |
+
+## Who sees which tickets
+
+The same rule as in GitLab, the documents, chat and planning. Teams that GitLab invites into
+the customers group (leads) work in every customer's queue. The other teams named under
+`tickets.teams` (support) work in the queue of every customer that is not isolated. An
+isolated customer's queue is otherwise open only to the people listed under that customer:
+in the example `sue` answers `bank-b`, `sid` does not see its tickets.
+
+Only the people of `tickets.teams` get an account. Developers and project managers work on
+what a ticket leads to, in OpenProject and GitLab, not in Zammad.
+
+A customer who opens a ticket cannot choose a queue: it starts in `Support` and the
+customer's rule moves it at once. A ticket from somebody Zammad does not know stays in
+`Support`, which every agent sees, until an agent assigns it to a customer.
+
+## What is not in the file
+
+The customers' own people. Add them in Zammad by hand, with their organisation, or let them
+appear when they first write in and then set their organisation.
+
+## Tickets and developer work
+
+A ticket is support's own unit of work. When it needs a developer, support creates a work
+package in the customer's project in OpenProject (`cust-bank-a`) and notes the ticket number
+in it, and the work package's link in the ticket. A lead decides whether it belongs on a
+product's roadmap and moves or links it there. From there the chain is the one already in
+place: `OP#<number>` in the merge request, the release, the announcement.
+
+Zammad and OpenProject have no integration of their own; creating the work package from the
+ticket automatically is planned, not built.
+
+## Rules it follows
+
+- It creates accounts only for people under `users` in the file; anybody else must have an
+  account already, and is reported if not.
+- It never deletes anything and never takes a queue away from anybody. An agent who works in
+  a customer's queue without a place there according to the file is reported as a warning.
+- The sample customer, organisation and group Zammad creates at its first start are left alone.
+
+## Secrets it keeps
+
+| File (root only) | What |
+|---|---|
+| `/etc/matrix-platform/zammad-tools-token` | Access token of `matrix-tools`. No password of that account is kept anywhere. |
+
+The account `admin` is created with a random password that is kept nowhere. Set one at a
+hidden prompt before signing in:
+
+```bash
+read -rsp 'New password for the Zammad admin (10 or more characters, upper and lower case, a digit): ' P && echo && sudo docker exec -e P="$P" zammad-zammad-railsserver-1 bundle exec rails r 'UserInfo.current_user_id = 1; u = User.find_by(login: "admin"); u.password = ENV["P"]; puts(u.save ? "password set" : u.errors.full_messages.join("; "))' 2>/dev/null | tail -1; unset P
+```
+
+## Status
+
+Proven against a stand-in server in `tests/test_zammad_structure.py`. On the lab: in progress.
+Still to come: a simulation that signs in as agents and as a customer's own people.
