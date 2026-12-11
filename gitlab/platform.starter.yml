@@ -264,9 +264,10 @@ tickets:
   # Response promises (SLAs), in working hours of Zammad's calendar. Zammad applies the first
   # one, in alphabetical order of the names, whose priority fits; one without a priority fits
   # every ticket. A ticket that runs late is shown as escalated.
-  sla:
-    High priority: {priority: ["3 high"], first_response_hours: 1, solution_hours: 8}
-    Standard:      {first_response_hours: 4, solution_hours: 24}
+  # None are set here: whoever runs the desk decides them. An example:
+  # sla:
+  #   High priority: {priority: ["3 high"], first_response_hours: 1, solution_hours: 8}
+  #   Standard:      {first_response_hours: 4, solution_hours: 24}
   # Notices in Mattermost (needs the `chat` section, and mattermost/configure.py applied first).
   # A new ticket and a ticket that runs late are named in the customer's own channel, so an
   # isolated customer's tickets are named only to the people who may see them.

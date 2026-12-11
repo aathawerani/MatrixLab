@@ -6,7 +6,8 @@
 {% set port = matrix_zammad_settings.port | default(matrix_binds.zammad.http.port) %}
 # Managed by Ansible. Zammad with its own PostgreSQL, Redis, memcached{{ ' and Elasticsearch' if search else '' }}.
 # Follows Zammad's own Compose files (github.com/zammad/zammad-docker-compose), without the
-# backup service: a lab is rebuilt, not restored.
+# backup service: a lab is rebuilt, not restored. Those files are published under the GNU
+# AGPL v3; this file is provided under the same licence, unlike the rest of this repository.
 name: zammad
 x-zammad: &zammad
   image: "{{ matrix_images.zammad }}:{{ matrix_versions.zammad }}@{{ matrix_image_digests.zammad }}"

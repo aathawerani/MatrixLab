@@ -151,8 +151,16 @@ and private name resolution. The preview does not issue certificates or change D
 
 ## Licence
 
-No licence file has been added yet. Until one is, the code is public to read but not licensed
-for reuse.
+[MIT](LICENSE): use it, change it, build on it; no permission needed. Keep the copyright
+notice. It comes with no warranty.
+
+One file is the exception. `configuration/roles/zammad/templates/compose.yaml.j2` follows
+Zammad's own Compose files (github.com/zammad/zammad-docker-compose), which are published
+under the GNU AGPL v3, and is provided under that licence.
+
+MatrixLab installs and configures other people's software (GitLab, Nextcloud, Mattermost,
+OpenProject, Zammad and what they need). Each of those has its own licence; nothing of theirs
+is copied into this repository.
 
 ## Further documentation
 
