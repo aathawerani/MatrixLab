@@ -19,6 +19,7 @@ Run it on the machine where Zammad runs.
 | `customers` | An organisation per customer, for the customer's own people |
 | `customers` | A queue per customer (`cust-bank-a`; Zammad calls a queue a group), and a queue `Support` for tickets whose customer is not known yet |
 | `customers` | A rule per customer: a new ticket from somebody in that organisation goes straight into the customer's queue |
+| `tickets.sla` | Response promises (SLAs): how soon a ticket gets its first answer and its solution, in working hours, by priority |
 | `tickets.teams` | Their people are agents, each working in the queues of the customers they see everywhere else |
 | `tickets.require_two_factor` | Administrators and agents cannot sign in without two-factor authentication |
 
@@ -73,6 +74,28 @@ hidden prompt before signing in:
 ```bash
 read -rsp 'New password for the Zammad admin (10 or more characters, upper and lower case, a digit): ' P && echo && sudo docker exec -e P="$P" zammad-zammad-railsserver-1 bundle exec rails r 'UserInfo.current_user_id = 1; u = User.find_by(login: "admin"); u.password = ENV["P"]; puts(u.save ? "password set" : u.errors.full_messages.join("; "))' 2>/dev/null | tail -1; unset P
 ```
+
+## Example tickets for a lab
+
+```bash
+sudo python3 zammad/demo.py --config gitlab/platform.example.yml            # add them
+sudo python3 zammad/demo.py --config gitlab/platform.example.yml --remove   # take them away
+```
+
+Adds a few made-up people of each customer and seven tickets in different states, with
+answers, an internal note, owners and priorities, so that somebody new can sign in and see a
+desk in use. It then asks at a hidden prompt for one password and sets it for those made-up
+people and the example agents. Lab only: it refuses a file without `simulation: {enabled: true}`.
+
+## How a customer's own people use it
+
+They open the same address as the agents and sign in with their email address. They see only
+the customer side: **My tickets**, their organisation's tickets, the state of each one, every
+answer (never an internal note), and a button for a new ticket. Agents see the full desk.
+
+Their account is made by an agent or administrator (**Manage → Users**, with the organisation
+set), or appears when they first write in by email. Without outgoing mail Zammad cannot send
+them a link to choose a password, so on a lab an administrator sets it.
 
 ## Proving it
 

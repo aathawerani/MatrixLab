@@ -15,6 +15,7 @@ it makes:
   - one organisation per customer, for the customer's own people;
   - one queue (Zammad calls it a group) per customer and one intake queue, and a rule per
     customer that puts a ticket from that customer's people straight into its queue;
+  - the response promises (SLAs) under `tickets.sla`;
   - the people of the teams under `tickets.teams` as agents, each with the queues of the
     customers they see everywhere else: an isolated customer's queue is open only to the
     teams that see every customer and to the people listed under that customer.
@@ -398,6 +399,39 @@ class Structure:
                 if self.apply:
                     self.api.put(f"/triggers/{found['id']}", body)
 
+    def ensure_promises(self) -> None:
+        """The response promises (Zammad: SLAs). Times in the file are working hours."""
+        promises = self.desk.get("sla") or {}
+        if not promises:
+            return
+        self.out("Response promises")
+        existing = {s["name"]: s for s in self.api.all("/slas")} if self.signed_in else {}
+        calendars = self.api.all("/calendars") if self.signed_in else []
+        calendar = next((c for c in calendars if c.get("default")), calendars[0] if calendars else {})
+        priorities = {p["name"]: p["id"] for p in self.api.all("/ticket_priorities")} if self.signed_in else {}
+        for name, promise in sorted(promises.items()):
+            promise = promise or {}
+            unknown = [p for p in promise.get("priority") or [] if self.signed_in and p not in priorities]
+            if unknown:
+                raise SupportError(f"tickets.sla.{name}: Zammad has no priority named {', '.join(unknown)} "
+                                   f"(it has: {', '.join(sorted(priorities))})")
+            body = {"name": name, "calendar_id": calendar.get("id"), "condition": {}}
+            for key, field in (("first_response_hours", "first_response_time"), ("update_hours", "update_time"),
+                               ("solution_hours", "solution_time")):
+                body[field] = int(promise[key] * 60) if promise.get(key) else None
+            if promise.get("priority"):
+                body["condition"] = {"ticket.priority_id": {
+                    "operator": "is", "value": [str(priorities.get(p)) for p in promise["priority"]]}}
+            found = existing.get(name)
+            if found is None:
+                self.change(f"promise {name}: create")
+                if self.apply:
+                    self.api.post("/slas", body)
+            elif any(not same(found.get(k), v) for k, v in body.items() if k not in ("name", "calendar_id")):
+                self.change(f"promise {name}: set back to what the file says")
+                if self.apply:
+                    self.api.put(f"/slas/{found['id']}", body)
+
     def ensure_agents(self) -> None:
         self.out("Agents and their queues")
         managed = {self.desk_user(u["username"]): u for u in self.cfg.get("users") or []}
@@ -476,6 +510,7 @@ class Structure:
         self.ensure_queues()
         self.ensure_organizations()
         self.ensure_rules()
+        self.ensure_promises()
         self.ensure_agents()
         self.ensure_settings()
 

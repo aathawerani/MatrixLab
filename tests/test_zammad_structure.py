@@ -41,6 +41,7 @@ class FakeZammad:
         self.settings = {"system_init_done": False, "user_create_account": True, "customer_ticket_create_group_ids": None,
                          "two_factor_authentication_method_authenticator_app": False,
                          "two_factor_authentication_enforce_role_ids": [2]}
+        self.slas: dict[int, dict] = {}
         self.writes: list[tuple[str, str]] = []
         self.visits: list[dict] = []
         self.next = 10
@@ -83,12 +84,16 @@ class FakeZammad:
 
     def table(self, path: str) -> dict:
         return {"/users": self.users, "/groups": self.groups, "/organizations": self.organizations,
-                "/triggers": self.triggers}[path]
+                "/triggers": self.triggers, "/slas": self.slas}[path]
 
     def all(self, path: str) -> list[dict]:
         self.check()
         if path == "/roles":
             return [{"id": i, "name": n} for i, n in self.roles.items()]
+        if path == "/calendars":
+            return [{"id": 1, "name": "Europe/Berlin", "default": True}]
+        if path == "/ticket_priorities":
+            return [{"id": 1, "name": "1 low"}, {"id": 2, "name": "2 normal"}, {"id": 3, "name": "3 high"}]
         return copy.deepcopy(list(self.table(path).values()))
 
     def post(self, path: str, body: dict):
@@ -179,6 +184,14 @@ class ExampleCompany(Base):
             self.assertEqual(rule["perform"], {"ticket.group_id": {"value": str(queue["id"])}})
             self.assertTrue(rule["active"])
 
+    def test_response_promises_are_made_in_working_minutes_and_by_priority(self):
+        high = self.server.named(self.server.slas, "High priority")
+        standard = self.server.named(self.server.slas, "Standard")
+        self.assertEqual((high["first_response_time"], high["solution_time"], high["calendar_id"]), (60, 480, 1))
+        self.assertEqual(high["condition"], {"ticket.priority_id": {"operator": "is", "value": ["3"]}})
+        self.assertEqual((standard["first_response_time"], standard["solution_time"], standard["condition"]), (240, 1440, {}))
+        self.assertLess("High priority", "Standard")          # Zammad tries them in this order
+
     def test_support_and_leads_are_agents_and_see_the_customers_they_see_everywhere_else(self):
         self.assertEqual(self.server.queues("sid"), ["Support", "cust-bank-a"])                    # not assigned to bank-b
         self.assertEqual(self.server.queues("sue"), ["Support", "cust-bank-a", "cust-bank-b"])     # listed under bank-b
@@ -242,6 +255,16 @@ class Drift(Base):
                                          "agent sue: works in queue cust-bank-b"])
         self.assertEqual(self.server.queues("sue"), ["Support", "cust-bank-a", "cust-bank-b"])
         self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+
+    def test_a_promise_changed_by_hand_is_set_back_and_an_unknown_priority_stops_the_run(self):
+        self.server.named(self.server.slas, "Standard")["solution_time"] = 9999
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(again.changes, ["promise Standard: set back to what the file says"])
+        self.assertEqual(self.server.named(self.server.slas, "Standard")["solution_time"], 1440)
+        self.cfg["tickets"]["sla"]["High priority"]["priority"] = ["urgent"]
+        with self.assertRaises(Z.SupportError) as ctx:
+            run(self.cfg, self.server, apply=True)
+        self.assertIn("no priority named urgent", str(ctx.exception))
 
     def test_access_the_file_does_not_give_is_reported_and_never_taken_away(self):
         bank_b = str(self.server.named(self.server.groups, "cust-bank-b")["id"])
@@ -309,6 +332,46 @@ class Starter(unittest.TestCase):
             self.assertEqual({u["login"] for u in server.users.values()}, {"nicole.braun@zammad.org", "matrix-tools", "admin"})
             self.assertEqual(server.settings["two_factor_authentication_enforce_role_ids"], [1, 2])
             self.assertEqual(done.warnings, [])
+
+
+DEMO = load("zammad_demo", REPO / "zammad" / "demo.py")
+
+
+class DemoData(unittest.TestCase):
+    def test_the_example_tickets_fit_the_structure_and_name_nobody_real(self):
+        people = {p["key"]: p for p in DEMO.people("bank-a", "bank-b")}
+        tickets = DEMO.tickets("bank-a", "bank-b", "sid", "sue")
+        self.assertEqual(len(tickets), 7)
+        self.assertEqual({t["state"] for t in tickets}, {"new", "open", "pending reminder", "closed"})
+        for ticket in tickets:
+            opener = people[ticket["talk"][0][0]]
+            self.assertEqual(opener["customer"], ticket["queue"], ticket["title"])     # a customer's ticket, its queue
+            self.assertFalse(ticket["talk"][0][2])
+            # Only somebody who works in that queue owns it or writes on it: sid never on bank-b.
+            staff = {who for who, _, _ in ticket["talk"] if who not in people} | ({ticket["owner"]} - {None})
+            self.assertLessEqual(staff, {"sue"} if ticket["queue"] == "bank-b" else {"sid"} if ticket["queue"] else set())
+            self.assertEqual(bool(ticket.get("pending_days")), ticket["state"] == "pending reminder")
+        self.assertTrue(any(internal for t in tickets for _, _, internal in t["talk"]))
+        for person in people.values():
+            self.assertTrue(person["email"].endswith(".example"))
+
+    def test_it_refuses_a_file_that_is_not_a_lab_before_asking_for_anything(self):
+        asked = []
+        self.assertEqual(DEMO.main(["--config", str(STARTER)], ask=asked.append), 1)
+        self.assertEqual(asked, [])
+
+    def test_an_agent_waits_for_the_ticket_to_reach_their_queue(self):
+        calls = []
+
+        class Api:
+            def post(self, path, body):
+                calls.append(path)
+                if len(calls) < 3:
+                    raise DEMO.structure.ApiError(403, "POST", path, "{}")
+                return {"id": 1}
+
+        self.assertEqual(DEMO.post_when_allowed(Api(), "/ticket_articles", {}, sleep=lambda s: None), {"id": 1})
+        self.assertEqual(len(calls), 3)
 
 
 if __name__ == "__main__":

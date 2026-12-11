@@ -256,6 +256,12 @@ tickets:
   url: http://localhost:8087           # where Zammad answers, from the machine it runs on
   teams: [support, leads]              # their people answer tickets; nobody else has an account
   intake_queue: Support                # where a ticket waits while its customer is not known
+  # Response promises (SLAs), in working hours of Zammad's calendar. Zammad applies the first
+  # one, in alphabetical order of the names, whose priority fits; one without a priority fits
+  # every ticket. A ticket that runs late is shown as escalated.
+  sla:
+    High priority: {priority: ["3 high"], first_response_hours: 1, solution_hours: 8}
+    Standard:      {first_response_hours: 4, solution_hours: 24}
   # true: administrators and agents cannot sign in without two-factor authentication.
   require_two_factor: true
   # GitLab username: Zammad username, where they differ.
