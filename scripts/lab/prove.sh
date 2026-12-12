@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
-# Build the lab from a clean Ubuntu VM and prove the GitLab operating policy on it, in one run:
+# Build the lab from a clean Ubuntu VM and prove the whole platform on it, in one run:
 #
-#   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, Mattermost, OpenProject, secrets
+#   1. build      scripts/lab/build.sh: Docker, GitLab, private CA, Runner, Nextcloud, Mattermost,
+#                 OpenProject, Zammad, secrets
 #   2. apply      nextcloud/configure.py: groups, the Team folder, areas, permissions, templates
 #                 mattermost/configure.py: team, channels, members, webhooks
-#                 openproject/configure.py: groups, projects per product and customer, roles
+#                 openproject/configure.py: groups, projects per product and customer, roles,
+#                 the accounts GitLab and the support desk reach it with
+#                 zammad/configure.py: administrators, organisations, queues, rules, agents,
+#                 notices in chat, the hand-over to developers
 #                 gitlab/opentofu: structure, policy pipeline, skeleton (no questions asked)
+#      The order matters: each tool leaves behind what the next ones need (an account, a
+#      posting address, a token), and GitLab, last, is given all of them.
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line,
-#                 and that release arriving in Nextcloud and being announced in the chat
+#                 that release arriving in Nextcloud and being announced in the chat, and a
+#                 merge request showing on its work package
 #                 nextcloud/simulate.py: who can see and change which documents
 #                 mattermost/simulate.py: who can see and write in which channel
+#                 openproject/simulate.py: who sees which project and who may create one
+#                 zammad/simulate.py: who sees which ticket, notices in chat, a ticket
+#                 becoming a work package
 #   5. check      every tool again, after the simulation
 #
 # Run on the lab VM, from the repository:   bash scripts/lab/prove.sh
-# Takes about an hour. Everything is also written to /tmp/matrix-prove.log.
+# It asks for your password twice near the start (sudo, then Ansible's "BECOME password") and
+# then runs by itself for about two hours. Everything is also written to /tmp/matrix-prove.log.
 #
 # FOR A DISPOSABLE LAB ONLY: it applies without asking and writes simulation data.
 #
@@ -47,7 +58,7 @@ sudo apt-get -o DPkg::Lock::Timeout=900 install -y git >/dev/null
 stage "1/5 Build the machine"
 bash scripts/lab/build.sh
 
-stage "2/5 Apply the Nextcloud and Mattermost structures, then the GitLab structure and policy"
+stage "2/5 Apply the structures: documents, chat, planning, support desk, then GitLab"
 # Nextcloud and Mattermost first: they create the account release pipelines publish with and
 # the addresses they announce to, and GitLab is then given both.
 sudo python3 nextcloud/configure.py apply --config "$config"
@@ -77,6 +88,9 @@ sudo python3 openproject/configure.py plan --config "$config" | tail -2
 sudo python3 zammad/configure.py plan --config "$config" | tail -2
 
 printf '\n========== Result  (%s)\n' "$(date +%H:%M:%S)"
+# One line per simulation, as each of them reported it.
+sleep 2
+grep -E '^[0-9]+ of [0-9]+ scenarios' /tmp/matrix-prove.log || true
 if [ "$simulation" = 0 ]; then
   echo "PROVED: built from clean, applied in one run, and every scenario went as the policy says."
 else
