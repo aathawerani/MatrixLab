@@ -46,8 +46,8 @@ and the status tables below say what has been proven and what has not.
 - Automation between the applications (n8n).
 - AI code review as part of the merge request flow.
 - Email for the support desk.
-- A full run from an empty machine through every simulation at each major milestone; none has
-  been done yet (see "Status").
+- A full run from an empty machine through every simulation at each major milestone. The first
+  was on 12 Dec 2026 (see "Status").
 
 Not planned: single sign-on. Each application keeps its own accounts, with two-factor
 authentication, and the platform file keeps them in step.
@@ -123,17 +123,20 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 | Admin access (AWS SSM, Azure Bastion), NAT/egress | not yet |
 | Real environment (GCP reference) | Three VMs built and installed **by hand** before this repository; the repository describes them (`managed_by_opentofu: false`) and OpenTofu refuses to manage them. Public sites behind Caddy with Let's Encrypt since 23 Nov 2026 and GitLab's private HTTPS and Runner since 24 Nov 2026, both configured by hand |
 | Local Hyper-V lab | one VM running all five applications, built by `scripts/lab/build.sh`; see [`documentation/hyperv-local.md`](documentation/hyperv-local.md) |
-| Rebuild from nothing | The lab was rebuilt from a clean Ubuntu VM by the build script on 3 Dec 2026, before the later applications were added; since then they were added one at a time to the running VM. One unattended run from clean with all five applications, followed by every simulation, has not been done yet |
+| Rebuild from nothing | **The lab: yes.** On 12 Dec 2026 `scripts/lab/prove.sh` took a clean Ubuntu VM to all five applications installed, structured, linked and simulated in one unattended run of 53 minutes (build 34, structures 8, simulations 10), 139 of 139 scenarios passing and every tool reporting nothing to change afterwards. Still by hand before it starts: creating the VM and installing Ubuntu. **A cloud environment: no**; the cloud stacks have not been run |
 
 ### Layer 2: the engineering platform
 
 | Application | Structure from the platform file | Proven on the lab | On the real environment |
 |---|---|---|---|
-| GitLab | `gitlab/opentofu` (OpenTofu, GitLab provider) | `gitlab/simulate.py`: access rules, merge request rules (16 of 16), release story (21 of 21) | Applied 2 Dec 2026 |
+| GitLab | `gitlab/opentofu` (OpenTofu, GitLab provider) | `gitlab/simulate.py`: access rules, merge request rules and the release story, 46 of 46 | Applied 2 Dec 2026 |
 | Nextcloud | `nextcloud/configure.py` | `nextcloud/simulate.py`, 23 of 23 | Applied 4 to 7 Dec 2026 |
 | Mattermost | `mattermost/configure.py` | `mattermost/simulate.py`, 16 of 16 | Applied 8 Dec 2026 |
 | OpenProject | `openproject/configure.py` | `openproject/simulate.py`, 21 of 21 | Applied 9 Dec 2026 |
 | Zammad | `zammad/configure.py` | `zammad/simulate.py`, 33 of 33 | Not installed there |
+
+All five simulations also pass together on a lab built from nothing in one run (139 scenarios:
+GitLab 46, Nextcloud 23, Mattermost 16, OpenProject 21, Zammad 33; 12 Dec 2026).
 
 Links between the applications (release documents and announcements, merge requests on work
 packages, ticket notices in chat, a ticket becoming a work package) are proven on the lab. On

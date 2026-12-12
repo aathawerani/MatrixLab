@@ -25,7 +25,9 @@
 #
 # Run on the lab VM, from the repository:   bash scripts/lab/prove.sh
 # It asks for your password twice near the start (sudo, then Ansible's "BECOME password") and
-# then runs by itself for about two hours. Everything is also written to /tmp/matrix-prove.log.
+# then runs by itself for about an hour (53 minutes on the Hyper-V lab, 12 Dec 2026).
+# Everything is also written to /tmp/matrix-prove.log; copy it elsewhere to keep it, /tmp is
+# emptied when the machine restarts.
 #
 # FOR A DISPOSABLE LAB ONLY: it applies without asking and writes simulation data.
 #
