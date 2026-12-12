@@ -115,8 +115,8 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 
 | Part | State |
 |---|---|
-| Topology, catalog, renderer, validation | working; 86 of the 313 tests (`python3 -m unittest discover -s tests`) |
-| Configuration previews | PostgreSQL, GitLab HTTPS, Runner CA fragment, Caddy, SonarQube, and inventory-derived OpenProject/Nextcloud/Mattermost/Zammad manifests |
+| Topology, catalog, renderer, validation | working; 87 of the 319 tests (`python3 -m unittest discover -s tests`) |
+| Configuration previews | PostgreSQL, GitLab HTTPS, Runner CA fragment, Caddy, SonarQube, and inventory-derived OpenProject/Nextcloud/Mattermost/Zammad/test mail manifests |
 | Ansible roles, run on a VM | On the single-VM lab, by `scripts/lab/build.sh`: `common`, `docker`, `gitlab`, `gitlab_runner`, and the self-contained ("bundled database") forms of `nextcloud`, `mattermost` (Team Edition), `openproject` and `zammad` |
 | Ansible roles, not yet run on a VM | `postgresql`, `caddy`, `sonarqube`, and the multi-VM forms of `nextcloud`, `mattermost` (package) and `openproject` that use the shared PostgreSQL. `ansible-playbook --syntax-check` passes for every environment (checked in CI) |
 | OpenTofu GCP/AWS/Azure stacks | written and formatted; **not yet `init`/`validate`d against real providers**; no VM has been created by them |
@@ -141,7 +141,7 @@ GitLab 46, Nextcloud 23, Mattermost 16, OpenProject 21, Zammad 33; 12 Dec 2026).
 Links between the applications (release documents and announcements, merge requests on work
 packages, ticket notices in chat, a ticket becoming a work package) are proven on the lab. On
 the real environment the links are configured but have not carried a real event yet, because
-no product has been added there. 227 of the 313 tests cover this layer, each tool against a
+no product has been added there. 232 of the 319 tests cover this layer, each tool against a
 stand-in server.
 
 `generated/` is git-ignored. Regenerate it whenever the topology changes.

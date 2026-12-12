@@ -288,6 +288,20 @@ tickets:
   chat:
     unknown_sender: support            # channel for tickets of somebody the desk does not know
     late_tickets: escalations          # this channel hears of every late ticket as well
+  # Email: the mailbox customers write to. Zammad reads it (IMAP) and answers through it (SMTP);
+  # new mail becomes a ticket, and the customer's rule puts it into the customer's queue.
+  # Here it is the lab's test mail server (the `testmail` application), which accepts any
+  # address and delivers nothing outside the lab. `security` is none, starttls or tls.
+  email:
+    address: support@acme.example
+    name: Acme Support
+    inbound:  {host: 10.250.10.11, port: 3143, security: none, user: support@acme.example}
+    outbound: {host: 10.250.10.11, port: 3025, security: none}
+    password_file: /etc/matrix-platform/zammad-mail-password     # root only; made by the lab build
+    # Somebody new who writes from one of these domains belongs to that customer at once, so
+    # their first ticket already goes to the customer's queue.
+    customer_domains: {bank-a: bank-a.example, bank-b: bank-b.example}
+    test_server: true                  # the simulation may send and read mail as made-up people
   # "Send to developers" on a ticket creates a work package of this type in the customer's
   # project in OpenProject (needs `planning.zammad`, and openproject/configure.py applied first).
   developers: {type: Task}

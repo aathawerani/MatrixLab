@@ -19,7 +19,12 @@ Refuses to run unless the file says `simulation: {enabled: true}`.
 from __future__ import annotations
 
 import argparse
+import email
+import email.header
+import email.message
+import imaplib
 import importlib.util
+import smtplib
 import sys
 import time
 import urllib.error
@@ -87,6 +92,18 @@ class View:
     def tags(self, ticket: int) -> list[str]:
         status, found = call(self.api, "GET", f"/tags?object=Ticket&o_id={ticket}")
         return (found or {}).get("tags") or []
+
+    def answer_by_email(self, ticket: int, to: str, text: str) -> int:
+        return call(self.api, "POST", "/ticket_articles", {
+            "ticket_id": ticket, "type": "email", "to": to, "subject": "Re: your request", "body": text,
+            "internal": False, "content_type": "text/plain"})[0]
+
+    def find(self, title: str) -> int | None:
+        """The ticket with this title, among those this person is shown. It is noted for tidying up."""
+        found = next((t["id"] for t in self.api.all("/tickets") if t.get("title") == title), None)
+        if found and found not in self.server.tickets:
+            self.server.tickets.append(found)
+        return found
 
     def move(self, ticket: int, queue: str) -> int:
         return call(self.api, "PUT", f"/tickets/{ticket}", {"group_id": self.server.queue_id(queue)})[0]
@@ -170,6 +187,49 @@ class Server:
                 spec.loader.exec_module(gitlab_simulate)
                 self.chat = gitlab_simulate.chat_view(self.cfg)
         return self.chat(channel, text) if self.chat else None
+
+    def mail(self) -> dict | None:
+        """The email settings, if this is a lab whose mail server lets anybody send and read."""
+        mail = self.cfg["tickets"].get("email") or {}
+        return mail if mail.get("test_server") else None
+
+    def send_mail(self, sender: str, subject: str, text: str) -> None:
+        """A person writes to the support address, as from their own mail program."""
+        mail = self.mail()
+        message = email.message.EmailMessage()
+        message["From"], message["To"], message["Subject"] = sender, mail["address"], subject
+        message.set_content(text)
+        with smtplib.SMTP(mail["outbound"]["host"], int(mail["outbound"]["port"]), timeout=30) as smtp:
+            smtp.send_message(message)
+
+    def mailbox(self, address: str) -> list[tuple[str, str]]:
+        """(subject, text) of everything in a person's mailbox."""
+        mail = self.mail()
+        found = []
+        box = imaplib.IMAP4(mail["inbound"]["host"], int(mail["inbound"]["port"]))
+        try:
+            box.login(address, "any")
+            box.select("INBOX", readonly=True)
+            for number in box.search(None, "ALL")[1][0].split():
+                message = email.message_from_bytes(box.fetch(number, "(RFC822)")[1][0][1])
+                part = message.get_body(("plain", "html")) if hasattr(message, "get_body") else None
+                body = ""
+                for piece in message.walk():
+                    if piece.get_content_maintype() == "text":
+                        body += (piece.get_payload(decode=True) or b"").decode(piece.get_content_charset() or "utf-8", "replace")
+                found.append((str(email.header.make_header(email.header.decode_header(message.get("Subject", "")))), body))
+        finally:
+            try:
+                box.logout()
+            except Exception:  # noqa: BLE001
+                pass
+        return found
+
+    def forget_strangers(self, addresses: list[str]) -> None:
+        """Zammad makes an account for whoever writes in. Note the ones the simulation caused,
+        so that tidying up switches them off."""
+        users = {u.get("email"): u for u in self.api.all("/users")}
+        self.contacts += [users[a]["id"] for a in addresses if a in users]
 
     def planning(self):
         """OpenProject's API as its tools' administrator; None if the hand-over is not set up."""
@@ -292,6 +352,15 @@ class Simulation:
             self.sleep(5)
         self.record(sid, text, f"in {channel}", f"in {channel}" if seen else "NOT there", seen)
 
+    def wait(self, look, tries: int = 24):
+        """Look until there is something to see: mail is fetched and sent on Zammad's own schedule."""
+        for _ in range(tries):
+            seen = look()
+            if seen:
+                return seen
+            self.sleep(5)
+        return None
+
     def packaged(self, sid: str, text: str, title: str, project: str) -> None:
         """OpenProject is asked a moment after the tag is set: look until the work package is there."""
         where = None
@@ -404,6 +473,38 @@ class Simulation:
                       agent.send_to_developers(open_ticket), True)
             self.packaged("T33", f"its work package appears in the planning project of {self.open_customer}",
                           open_title, planning_prefix + self.open_customer)
+
+        if s.mail():
+            self.out("\nBy email (Zammad looks for new mail every half minute)")
+            address = self.cfg["tickets"]["email"]["address"]
+            title = f"sim-{rid} our statement export stopped"
+            s.send_mail(self.ann, title, "Since this morning the statement export produces no file.")
+            mailed = self.wait(lambda: lead.find(title))
+            self.record("T34", f"{self.ann} writes an email to {address}: it becomes a ticket in the queue of {self.open_customer}",
+                        f"a ticket in {self.open_queue}", f"a ticket in {lead.queue_of(mailed)}" if mailed else "NO ticket",
+                        bool(mailed) and lead.queue_of(mailed) == self.open_queue)
+            reply = f"sim-{rid} mailed answer: the export job is running again"
+            self.does("T35", f"{self.agent} answers it by email", agent.answer_by_email(mailed, self.ann, reply) if mailed else 0, True)
+            arrived = self.wait(lambda: any(reply in text for _, text in s.mailbox(self.ann)))
+            self.record("T36", f"the answer arrives in the mailbox of {self.ann}", "arrived", "arrived" if arrived else "NOT arrived",
+                        bool(arrived))
+            newcomer, new_title = f"sim-new-{rid}@{self.secret}.example", f"sim-{rid} first mail from a new colleague"
+            s.send_mail(newcomer, new_title, "I have just joined; where do I report a failed batch?")
+            new_ticket = self.wait(lambda: lead.find(new_title))
+            landed = lead.queue_of(new_ticket) if new_ticket else None
+            hidden = bool(new_ticket) and agent.see(new_ticket) in REFUSED
+            self.record("T37", f"somebody new writes from the mail domain of {self.secret}: the ticket goes to its queue, "
+                               f"where {self.agent} cannot see it",
+                        f"in {self.secret_queue}, hidden from {self.agent}",
+                        f"in {landed}, {'hidden from' if hidden else 'VISIBLE to'} {self.agent}" if new_ticket else "NO ticket",
+                        landed == self.secret_queue and hidden)
+            stranger, stranger_title = f"sim-stranger-{rid}@elsewhere.example", f"sim-{rid} a question from outside"
+            s.send_mail(stranger, stranger_title, "Do you offer a trial?")
+            stranger_ticket = self.wait(lambda: lead.find(stranger_title))
+            landed = lead.queue_of(stranger_ticket) if stranger_ticket else None
+            self.record("T38", "somebody from no customer's domain writes: the ticket waits in the intake queue",
+                        f"in {s.intake}", f"in {landed}" if stranger_ticket else "NO ticket", landed == s.intake)
+            s.forget_strangers([newcomer, stranger])
 
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")

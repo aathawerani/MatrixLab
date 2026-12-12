@@ -1,0 +1,16 @@
+# Managed by Ansible. A mail server for a lab: any address, any password, nothing leaves.
+name: testmail
+services:
+  greenmail:
+    image: "{{ matrix_images.testmail }}:{{ matrix_versions.testmail }}{{ ('@' ~ matrix_image_digests.testmail) if (matrix_image_digests | default({})).get('testmail') else '' }}"
+    restart: unless-stopped
+    environment:
+      # Plain SMTP and IMAP on the usual ports plus 3000; a mailbox appears when it is first
+      # written to or opened; no password is checked.
+      GREENMAIL_OPTS: "-Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled"
+      JAVA_OPTS: "-Djava.net.preferIPv4Stack=true -Xmx256m"
+    ports:
+{% for address in matrix_binds.testmail.smtp.addresses %}
+      - "{{ address }}:{{ matrix_binds.testmail.smtp.port }}:3025"
+      - "{{ address }}:{{ matrix_binds.testmail.imap.port }}:3143"
+{% endfor %}

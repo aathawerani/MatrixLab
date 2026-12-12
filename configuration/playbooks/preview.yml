@@ -15,4 +15,4 @@
     - name: Application previews for the apps placed on this host
       ansible.builtin.include_role: {name: "{{ matrix_app }}", tasks_from: preview}
       loop_control: {loop_var: matrix_app}
-      loop: "{{ matrix_applications | select('in', ['postgresql', 'gitlab', 'gitlab_runner', 'openproject', 'nextcloud', 'mattermost', 'zammad', 'caddy', 'sonarqube']) | list }}"
+      loop: "{{ matrix_applications | select('in', ['postgresql', 'gitlab', 'gitlab_runner', 'openproject', 'nextcloud', 'mattermost', 'zammad', 'testmail', 'caddy', 'sonarqube']) | list }}"

@@ -274,6 +274,15 @@ tickets:
   chat:
     unknown_sender: support            # channel for tickets of somebody the desk does not know
     late_tickets: escalations          # this channel hears of every late ticket as well
+  # Email: the mailbox customers write to, usually one shared mailbox such as support@your-domain
+  # at the mail service you already have. Put its password in the file named here (root only).
+  # email:
+  #   address: support@alitech.example
+  #   name: Support
+  #   inbound:  {host: imap.alitech.example, port: 993, security: tls, user: support@alitech.example}
+  #   outbound: {host: smtp.alitech.example, port: 587, security: starttls, user: support@alitech.example}
+  #   password_file: /etc/matrix-platform/zammad-mail-password
+  #   customer_domains: {}             # customer: the domain its people write from
   # "Send to developers" on a ticket creates a work package of this type in the customer's
   # project in OpenProject (needs `planning.zammad`, and openproject/configure.py applied first).
   developers: {type: Task}

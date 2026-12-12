@@ -19,6 +19,8 @@ it makes:
   - if `tickets.chat` is there, a short notice in Mattermost for every new ticket and every
     ticket that runs late: in the customer's own channel, so an isolated customer's tickets are
     named only to the people who may see them;
+  - if `tickets.email` is there, the mailbox Zammad reads customers' mail from and answers
+    through, and which customer a sender's address belongs to;
   - if `tickets.developers` is there, a button "Send to developers" on every ticket, which
     creates a work package in that customer's project in OpenProject;
   - the people of the teams under `tickets.teams` as agents, each with the queues of the
@@ -116,6 +118,55 @@ begin
     end
   end
   Token.where(id: input["revoke"]).destroy_all if input["revoke"]
+  if (m = input["mail"])
+    begin
+      group = Group.find_by!(name: m["queue"])
+      address = EmailAddress.find_by(email: m["address"])
+      channel = address&.channel
+      if channel.nil?
+        Service::Channel::Email::Create.execute(
+          inbound_configuration: m["inbound"], outbound_configuration: m["outbound"], group: group,
+          email_address: m["address"], email_realname: m["name"], group_email_address: false
+        )
+        address = EmailAddress.find_by!(email: m["address"])
+      else
+        channel.update!(options: { inbound: m["inbound"], outbound: m["outbound"] }, group_id: group.id,
+                        active: true, status_in: "ok", status_out: "ok")
+        address.update!(name: m["name"]) if address.name != m["name"]
+      end
+      Group.where(name: m["queues"]).each { |g| g.update!(email_address_id: address.id) if g.email_address_id != address.id }
+      Channel.where(area: "Email::Notification").each do |n|
+        if n.options.to_h.with_indifferent_access.dig(:outbound, :adapter).to_s == "smtp"
+          n.update!(options: { outbound: m["outbound"] }, active: true)
+        elsif n.active
+          n.update!(active: false)
+        end
+      end
+      Setting.set("notification_sender", m["sender"])
+    rescue StandardError => e
+      out["errors"] << "email: #{e.message[0, 200]}"
+    end
+  end
+  if input["read_mail"]
+    address = EmailAddress.find_by(email: input["read_mail"])
+    channel = address&.channel
+    options = (channel&.options || {}).to_h.with_indifferent_access
+    side = lambda do |name|
+      o = (options.dig(name, :options) || {}).to_h.with_indifferent_access
+      { "host" => o[:host], "port" => o[:port].to_i, "user" => o[:user].to_s, "ssl" => o[:ssl].to_s,
+        "starttls" => o[:enable_starttls_auto] ? true : false }
+    end
+    passwords = [options.dig(:inbound, :options, :password), options.dig(:outbound, :options, :password)].map(&:to_s).join("|")
+    notice = Channel.where(area: "Email::Notification", active: true).first
+    out["mail"] = {
+      "exists" => !channel.nil?, "active" => channel&.active ? true : false, "name" => address&.name,
+      "queue" => channel&.group&.name, "inbound" => side.call(:inbound), "outbound" => side.call(:outbound),
+      "key" => Digest::SHA256.hexdigest(passwords)[0, 12],
+      "queues" => address ? Group.where(email_address_id: address.id).pluck(:name).sort : [],
+      "notices_host" => notice ? notice.options.to_h.with_indifferent_access.dig(:outbound, :options, :host) : nil,
+      "sender" => Setting.get("notification_sender")
+    }
+  end
   out["settings"] = (input["read"] || []).to_h { |name| [name, Setting.get(name)] }
 rescue StandardError => e
   out["errors"] << "#{e.class}: #{e.message[0, 200]}"
@@ -597,6 +648,92 @@ class Structure:
                                   "Its subject ends with this ticket's number.")}} if hook else None,
                              mode="always")
 
+    # ------------------------------------------------------------ email
+
+    def ensure_mail(self) -> None:
+        """The mailbox customers write to, and Zammad answering through it.
+
+        Zammad reads one mailbox (IMAP) and sends through one server (SMTP). New mail becomes
+        a ticket in the intake queue and the customer's rule moves it, exactly as for a ticket
+        opened in the browser. Every queue answers as the same address. Zammad's own notices
+        (a password link, a note to an agent) go out through the same server.
+        """
+        mail = self.desk.get("email")
+        if not mail:
+            return
+        self.out("Email")
+        address = mail["address"].lower()
+        for customer, domain in sorted((mail.get("customer_domains") or {}).items()):
+            found = self.organizations.get(customer)
+            if found is None:
+                self.warn(f"tickets.email.customer_domains: {customer} is not a customer in the file; skipped")
+            elif not (found.get("domain") == domain and found.get("domain_assignment")):
+                self.change(f"organisation {customer}: somebody new who writes from {domain} belongs to it")
+                if self.apply and found.get("id"):
+                    self.organizations[customer] = self.api.put(f"/organizations/{found['id']}", {
+                        "domain": domain, "domain_assignment": True})
+        password = read_secret(Path(mail.get("password_file", "/etc/matrix-platform/zammad-mail-password")))
+        if password is None:
+            self.warn("tickets.email: the mailbox's password file is missing or empty; email is left out")
+            return
+
+        def side(spec: dict, default_port: int) -> dict:
+            security = str(spec.get("security", "tls"))
+            if security not in ("none", "starttls", "tls"):
+                raise ConfigError(f"tickets.email: security must be none, starttls or tls, not {security!r}")
+            return {"host": spec["host"], "port": int(spec.get("port", default_port)), "user": spec.get("user", ""),
+                    "security": security}
+
+        inbound, outbound = side(mail["inbound"], 993), side(mail["outbound"], 587)
+        queues = sorted({self.intake, *(self.queue(c) for c in self.customers())})
+        key = hashlib.sha256(f"{password}|{password if outbound['user'] else ''}".encode()).hexdigest()[:12]
+        wanted = {
+            "address": address, "name": mail.get("name", "Support"), "queue": self.intake, "queues": queues,
+            "sender": f"{mail.get('name', 'Support')} <{address}>",
+            "inbound": {"adapter": "imap", "options": {
+                "host": inbound["host"], "port": inbound["port"], "user": inbound["user"], "password": password,
+                "ssl": {"none": "off", "starttls": "starttls", "tls": "ssl"}[inbound["security"]],
+                "ssl_verify": inbound["security"] != "none", "folder": "INBOX", "keep_on_server": False}},
+            "outbound": {"adapter": "smtp", "options": {
+                "host": outbound["host"], "port": outbound["port"], "ssl": outbound["security"] == "tls",
+                "enable_starttls_auto": outbound["security"] == "starttls", "ssl_verify": outbound["security"] != "none",
+                **({"user": outbound["user"], "password": password} if outbound["user"] else {})}},
+        }
+        reads = f"reads {address} at {inbound['host']}:{inbound['port']} and sends through {outbound['host']}:{outbound['port']}"
+        if not self.signed_in:
+            self.change(f"email: Zammad {reads}")
+            return
+        # One visit inside the server for this and for the settings, which are looked at last.
+        answer = self.local.server_side({"read_mail": address, "read": sorted(self.wanted_settings())})
+        self.inside_settings = answer.get("settings") or {}
+        state = answer.get("mail") or {}
+
+        def differs(have: dict, want: dict) -> bool:
+            options = want["options"]
+            encrypted = str(have.get("ssl", "")).lower()
+            if want["adapter"] == "imap":
+                security = encrypted != options["ssl"]
+            else:
+                security = (encrypted == "true") != options["ssl"] or bool(have.get("starttls")) != options["enable_starttls_auto"]
+            return (security or have.get("host") != options["host"] or have.get("port") != options["port"]
+                    or have.get("user", "") != options.get("user", ""))
+
+        account = (not state.get("exists") or not state.get("active") or state.get("queue") != self.intake
+                   or state.get("name") != wanted["name"] or state.get("key") != key
+                   or differs(state.get("inbound") or {}, wanted["inbound"])
+                   or differs(state.get("outbound") or {}, wanted["outbound"]))
+        if account:
+            self.change(f"email: Zammad {reads}")
+        missing = [q for q in queues if q not in (state.get("queues") or [])]
+        if missing:
+            self.change(f"email: {', '.join(missing)} answer{'s' if len(missing) == 1 else ''} as {address}")
+        notices = state.get("notices_host") != outbound["host"] or state.get("sender") != wanted["sender"]
+        if notices:
+            self.change("email: Zammad's own notices (a password link, a note to an agent) go out through the same server")
+        if (account or missing or notices) and self.apply:
+            for error in self.local.server_side({"mail": wanted}).get("errors") or []:
+                self.warn(f"inside Zammad: {error}")
+
     def ensure_promises(self) -> None:
         """The response promises (Zammad: SLAs). Times in the file are working hours."""
         promises = self.desk.get("sla") or {}
@@ -687,7 +824,10 @@ class Structure:
         self.out("Settings")
         wanted = self.wanted_settings()
         try:
-            current = (self.local.server_side({"read": sorted(wanted)}).get("settings") or {}) if self.signed_in else {}
+            if "inside_settings" in self.__dict__:         # the email step has just looked
+                current = self.inside_settings
+            else:
+                current = (self.local.server_side({"read": sorted(wanted)}).get("settings") or {}) if self.signed_in else {}
         except SupportError as exc:
             self.warn(f"the settings could not be read: {exc}")
             return
@@ -711,6 +851,7 @@ class Structure:
         self.ensure_promises()
         self.ensure_notices()
         self.ensure_handover()
+        self.ensure_mail()
         self.ensure_agents()
         self.ensure_settings()
 

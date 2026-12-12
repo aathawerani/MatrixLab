@@ -25,7 +25,13 @@ nodes:
     - mattermost
     - openproject
     - zammad
+    - testmail
 app_settings:
+  testmail:
+    # A mail server that delivers nothing outside the lab: SMTP on 3025, IMAP on 3143, on the
+    # lab network, so that Zammad's containers and the simulation can both reach it.
+    listen_private: true
+    lab_only: true
   zammad:
     # http://<private_ip>:8087 on the lab network. Its own PostgreSQL, Redis, memcached and a
     # small Elasticsearch; the database password is generated on the VM. search: false leaves

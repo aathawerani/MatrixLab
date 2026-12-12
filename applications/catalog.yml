@@ -214,6 +214,18 @@ applications:
       - trusted domains
       - PostgreSQL connection and secret-file settings
       - Redis host and port
+  testmail:
+    # A mail server for labs only (GreenMail): it accepts mail for any address, keeps a mailbox
+    # per address and delivers nothing to the outside world. Any password is accepted. It lets
+    # a lab prove the support desk's email (a customer writes in, the answer goes back) without
+    # a real mail service. Never place it in a real environment.
+    kind: compose
+    version: 2.1.8
+    ports:
+      smtp: 3025
+      imap: 3143
+    exposure: private
+    image: greenmail/standalone
   zammad:
     # Support desk. Described for single-machine labs only so far: a self-contained Compose
     # project with its own PostgreSQL, Redis, memcached and (optionally) Elasticsearch,

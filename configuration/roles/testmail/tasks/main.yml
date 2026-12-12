@@ -1,0 +1,66 @@
+---
+- name: Require explicit approval before changing the test mail server
+  ansible.builtin.assert:
+    that: [matrix_allow_changes | default(false) | bool]
+    fail_msg: "Changes require -e matrix_allow_changes=true."
+
+# It accepts any password and any sender. That is its purpose on a lab and a hole anywhere else.
+- name: Refuse to run outside a lab
+  ansible.builtin.assert:
+    that:
+      - ((matrix_settings | default({})).get('testmail') or {}).lab_only | default(false) | bool
+      - matrix_versions.testmail is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+    fail_msg: >-
+      The test mail server accepts mail from anybody with any password. Place it only in a
+      disposable lab and say so with app_settings.testmail.lab_only: true.
+
+- name: Require Docker Engine and Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+- name: Create deployment directory
+  ansible.builtin.file:
+    path: "{{ matrix_testmail_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+# The support desk's tool wants a password file for its mailbox. Here any password works; one
+# is generated so that nothing about the lab differs in form from a real mail service.
+- name: Generate the mailbox password the support desk will use
+  ansible.builtin.shell: |
+    set -eu
+    umask 077
+    install -d -m 700 "{{ matrix_testmail_secret_dir }}"
+    [ -s "{{ matrix_testmail_secret_dir }}/zammad-mail-password" ] || openssl rand -hex 16 > "{{ matrix_testmail_secret_dir }}/zammad-mail-password"
+  args:
+    executable: /bin/bash
+    creates: "{{ matrix_testmail_secret_dir }}/zammad-mail-password"
+
+- name: Render Compose definition
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ matrix_testmail_compose_file }}"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: Start the test mail server
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_testmail_root }}", -f, "{{ matrix_testmail_compose_file }}", up, -d]
+  register: matrix_testmail_up
+  changed_when: >-
+    'Started' in (matrix_testmail_up.stderr ~ matrix_testmail_up.stdout)
+    or 'Created' in (matrix_testmail_up.stderr ~ matrix_testmail_up.stdout)
+    or 'Recreated' in (matrix_testmail_up.stderr ~ matrix_testmail_up.stdout)
+
+- name: Wait for it to accept mail
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ matrix_binds.testmail.smtp.port }}"
+    timeout: 120
+
+- name: Report
+  ansible.builtin.debug:
+    msg: "Test mail server {{ matrix_versions.testmail }} is running: SMTP {{ matrix_binds.testmail.smtp.port }}, IMAP {{ matrix_binds.testmail.imap.port }}. It delivers nothing outside this machine."

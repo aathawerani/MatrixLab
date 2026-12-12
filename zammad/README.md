@@ -59,10 +59,45 @@ The posting addresses are the ones `mattermost/configure.py` keeps in its root-o
 apply Mattermost first: a channel needs `post: true` under `chat` to have one. Zammad stores
 the address with the notice; only Zammad's administrators can read it there.
 
+## Email
+
+With `tickets.email` in the file, Zammad reads one mailbox (IMAP) and answers through one
+mail server (SMTP):
+
+```yaml
+tickets:
+  email:
+    address: support@acme.example
+    name: Acme Support
+    inbound:  {host: imap.acme.example, port: 993, security: tls, user: support@acme.example}
+    outbound: {host: smtp.acme.example, port: 587, security: starttls, user: support@acme.example}
+    password_file: /etc/matrix-platform/zammad-mail-password
+    customer_domains: {bank-a: bank-a.example}
+```
+
+- Mail to the address becomes a ticket in the intake queue, and the customer's rule moves it
+  to the customer's queue, exactly as for a ticket opened in the browser. Zammad looks for
+  new mail every half minute and removes what it has fetched from the mailbox.
+- Every queue answers as the same address; an agent's answer of type email goes to the
+  customer's mailbox, and the customer's reply is added to the same ticket.
+- Zammad's own notices (a password link, a note to an agent) go out through the same server.
+- `customer_domains`: somebody new who writes from a customer's domain belongs to that
+  customer at once, so even their first mail goes to the right queue. Without it, mail from
+  somebody unknown waits in intake until an agent sets their organisation.
+- The password is read from the file and never shown; the tool compares a fingerprint of it,
+  so a changed password is taken over on the next run. Without the file, email is left out
+  with a warning. `security` is `none`, `starttls` or `tls`.
+
+**On a lab** the mail server is the `testmail` application (GreenMail): it accepts any
+address and any password and delivers nothing outside the lab, which is what lets the
+simulation play a customer. `test_server: true` in the example file says so; the simulation
+sends and reads mail only then. In real use, point `tickets.email` at a shared mailbox of the
+mail service you already have, and leave `test_server` out.
+
 ## What is not in the file
 
 The customers' own people. Add them in Zammad by hand, with their organisation, or let them
-appear when they first write in and then set their organisation.
+appear when they first write in (with `customer_domains`, already in their organisation).
 
 ## Tickets and developer work
 
@@ -136,14 +171,17 @@ sudo python3 zammad/simulate.py --config gitlab/platform.example.yml     # lab o
 ```
 
 Signs in as two support agents (one assigned to the isolated customer, one not), a lead, and
-as made-up people of each customer and of none, and checks 33 things: a customer's ticket
+as made-up people of each customer and of none, and checks 38 things: a customer's ticket
 goes to that customer's queue by itself, and a customer cannot send one to another queue;
 agents read and answer only the queues the file gives them; a customer's people see their
 own organisation's tickets and nobody else's; an internal note stays internal; a ticket from
 somebody unknown waits in intake until an agent moves it; a developer has no account; a
 queue given by hand is reported; and each new ticket is named in its own customer's chat
-channel and in no other; and a ticket sent to the developers becomes a work package in its
-own customer's project, once. (That a late ticket is announced is not part of it: Zammad looks for
+channel and in no other; a ticket sent to the developers becomes a work package in its
+own customer's project, once; and, on a lab with the test mail server, an email to the
+support address becomes a ticket in the customer's queue, the agent's answer arrives in the
+customer's mailbox, a newcomer from an isolated customer's domain lands in that customer's
+queue, and a stranger's mail waits in intake. (That a late ticket is announced is not part of it: Zammad looks for
 late tickets on its own schedule.) The made-up people are switched off again and the tickets
 deleted at the end.
 
@@ -171,6 +209,7 @@ Proven against a stand-in server in `tests/test_zammad_structure.py`, and on the
 |---|---|
 | Structure, SLAs, notices, hand-over | Applied; a second run changes nothing |
 | Who sees which ticket; routing; notices of new tickets; ticket to work package | `simulate.py`, 33 of 33 |
+| Email in and out (T34 to T38) | Stand-in server only so far; not yet run on the lab |
 | Notice of a late ticket | Seen by hand: one ticket marked late, the line appeared in the customer's channel and in `escalations` |
 | The macro **Send to developers** in the browser | Clicked by hand: internal notes on the ticket, work package in the customer's project |
 

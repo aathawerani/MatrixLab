@@ -1,0 +1,4 @@
+---
+matrix_testmail_root: /srv/alitech/services/testmail
+matrix_testmail_compose_file: "{{ matrix_testmail_root }}/compose.yaml"
+matrix_testmail_secret_dir: /etc/matrix-platform

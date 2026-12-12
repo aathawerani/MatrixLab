@@ -1,0 +1,20 @@
+---
+- name: Create test mail preview directory
+  ansible.builtin.file:
+    path: "{{ matrix_preview_root }}{{ matrix_testmail_root }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+
+- name: Write secret-free test mail deployment manifest
+  ansible.builtin.copy:
+    content: |
+      # The lab's test mail server as this environment would run it. No secrets.
+      version: "{{ matrix_versions.testmail }}"
+      image: "{{ matrix_images.testmail }}:{{ matrix_versions.testmail }}"
+      smtp: {{ matrix_binds.testmail.smtp.port }}
+      imap: {{ matrix_binds.testmail.imap.port }}
+      published: {{ matrix_binds.testmail.smtp.addresses | to_json }}
+    dest: "{{ matrix_preview_root }}{{ matrix_testmail_root }}/deployment-manifest.yml"
+    mode: "0644"
+  delegate_to: localhost

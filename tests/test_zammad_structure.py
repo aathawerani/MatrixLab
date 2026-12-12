@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import importlib.util
 import stat
@@ -46,6 +47,7 @@ class FakeZammad:
         self.slas: dict[int, dict] = {}
         self.webhooks: dict[int, dict] = {}
         self.macros: dict[int, dict] = {}
+        self.mail: dict | None = None         # the email account, as the inside of the server holds it
         self.writes: list[tuple[str, str]] = []
         self.visits: list[dict] = []
         self.next = 10
@@ -73,6 +75,25 @@ class FakeZammad:
                 self.valid[value] = account["login"]
                 out["tokens"][account["login"]] = {"id": len(self.valid), "value": value}
         self.settings.update(request.get("set") or {})
+        if request.get("mail"):
+            self.mail = copy.deepcopy(request["mail"])
+            for group in self.groups.values():
+                if group["name"] in self.mail["queues"]:
+                    group["email_address_id"] = 77
+        if request.get("read_mail"):
+            held = self.mail if self.mail and self.mail["address"] == request["read_mail"] else None
+
+            def side(name):
+                options = held[name]["options"] if held else {}
+                return {"host": options.get("host"), "port": int(options.get("port") or 0), "user": options.get("user", ""),
+                        "ssl": str(options.get("ssl", "")), "starttls": bool(options.get("enable_starttls_auto"))}
+
+            passwords = "|".join((held[name]["options"].get("password") or "") for name in ("inbound", "outbound")) if held else "|"
+            out["mail"] = {"exists": bool(held), "active": bool(held), "name": held and held["name"],
+                           "queue": held and held["queue"], "inbound": side("inbound"), "outbound": side("outbound"),
+                           "key": hashlib.sha256(passwords.encode()).hexdigest()[:12],
+                           "queues": sorted(g["name"] for g in self.groups.values() if g.get("email_address_id") == 77),
+                           "notices_host": held and held["outbound"]["options"]["host"], "sender": held and held["sender"]}
         out["settings"] = {name: copy.deepcopy(self.settings.get(name)) for name in request.get("read") or []}
         return out
 
@@ -142,6 +163,10 @@ def example(tmp: str, source: Path = EXAMPLE) -> dict:
     token = Path(tmp) / "openproject-zammad-token"
     token.write_text("planning-secret-token\n")
     cfg["planning"]["zammad"]["token_file"] = str(token)
+    if "email" in cfg["tickets"]:
+        password = Path(tmp) / "zammad-mail-password"
+        password.write_text("mailbox-secret\n")
+        cfg["tickets"]["email"]["password_file"] = str(password)
     return cfg
 
 
@@ -272,6 +297,24 @@ class ExampleCompany(Base):
             self.assertEqual(rule["execution_condition_mode"], "always")
         self.assertFalse(any("planning-secret-token" in line for line in self.first_lines))
 
+    def test_zammad_reads_the_support_mailbox_and_every_queue_answers_as_it(self):
+        mail = self.server.mail
+        self.assertEqual((mail["address"], mail["name"], mail["queue"]), ("support@acme.example", "Acme Support", "Support"))
+        self.assertEqual(mail["queues"], ["Support", "cust-bank-a", "cust-bank-b"])
+        inbound, outbound = mail["inbound"], mail["outbound"]
+        self.assertEqual((inbound["adapter"], inbound["options"]["host"], inbound["options"]["port"]), ("imap", "10.250.10.11", 3143))
+        self.assertEqual((inbound["options"]["ssl"], inbound["options"]["keep_on_server"]), ("off", False))
+        self.assertEqual(inbound["options"]["password"], "mailbox-secret")
+        self.assertEqual((outbound["adapter"], outbound["options"]["port"], outbound["options"]["ssl"]), ("smtp", 3025, False))
+        self.assertNotIn("user", outbound["options"])                 # the lab's server asks for no sign-in to send
+        self.assertEqual(mail["sender"], "Acme Support <support@acme.example>")
+        self.assertFalse(any("mailbox-secret" in line for line in self.first_lines))
+
+    def test_somebody_new_from_a_customers_domain_belongs_to_that_customer(self):
+        for customer in ("bank-a", "bank-b"):
+            organization = self.server.named(self.server.organizations, customer)
+            self.assertEqual((organization["domain"], organization["domain_assignment"]), (f"{customer}.example", True))
+
     def test_support_and_leads_are_agents_and_see_the_customers_they_see_everywhere_else(self):
         self.assertEqual(self.server.queues("sid"), ["Support", "cust-bank-a"])                    # not assigned to bank-b
         self.assertEqual(self.server.queues("sue"), ["Support", "cust-bank-a", "cust-bank-b"])     # listed under bank-b
@@ -290,7 +333,9 @@ class ExampleCompany(Base):
             self.assertEqual((again.changes, again.warnings), ([], []))
         self.assertEqual(len(self.server.writes), before)
         self.assertEqual(len(self.server.valid), 1)
-        self.assertEqual(self.server.visits[-1], {"read": sorted(self.first.wanted_settings())})   # only a look
+        # Only a look: one visit inside the server, for the mailbox and the settings together.
+        self.assertEqual(self.server.visits[-1], {"read_mail": "support@acme.example",
+                                                  "read": sorted(self.first.wanted_settings())})
 
     def test_zammads_own_samples_are_left_alone(self):
         self.assertIsNotNone(self.server.by_login("nicole.braun@zammad.org"))
@@ -393,6 +438,28 @@ class Drift(Base):
         with self.assertRaises(Z.SupportError) as ctx:
             run(self.cfg, self.server, apply=True)
         self.assertIn("no work package type 'Incident' (it has: Bug, Task)", str(ctx.exception))
+
+    def test_a_changed_mailbox_password_or_server_is_taken_over_without_showing_the_password(self):
+        Path(self.cfg["tickets"]["email"]["password_file"]).write_text("new-mailbox-secret\n")
+        again, lines = run(self.cfg, self.server, apply=True)
+        self.assertEqual(len(again.changes), 1)
+        self.assertIn("email: Zammad reads support@acme.example at 10.250.10.11:3143", again.changes[0])
+        self.assertEqual(self.server.mail["inbound"]["options"]["password"], "new-mailbox-secret")
+        self.assertFalse(any("mailbox-secret" in line for line in lines))
+        self.cfg["tickets"]["email"]["outbound"] = {"host": "smtp.acme.example", "port": 587, "security": "starttls",
+                                                    "user": "support@acme.example"}
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(len(again.changes), 2)                 # the account, and Zammad's own notices follow it
+        options = self.server.mail["outbound"]["options"]
+        self.assertEqual((options["enable_starttls_auto"], options["ssl"], options["user"]), (True, False, "support@acme.example"))
+        self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+
+    def test_without_the_mailbox_password_email_is_left_out_and_said_so(self):
+        Path(self.cfg["tickets"]["email"]["password_file"]).unlink()
+        server = FakeZammad()
+        done, _ = run(self.cfg, server, apply=True)
+        self.assertIn("tickets.email: the mailbox's password file is missing or empty; email is left out", done.warnings)
+        self.assertIsNone(server.mail)
 
     def test_access_the_file_does_not_give_is_reported_and_never_taken_away(self):
         bank_b = str(self.server.named(self.server.groups, "cust-bank-b")["id"])
@@ -513,7 +580,9 @@ class FakeDesk:
     """Zammad as the simulation meets it. `rules=False`: tickets stay in intake.
     `open_house=True`: every agent reads every queue."""
 
-    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False, chat: str = "right", handover: str = "right"):
+    def __init__(self, cfg: dict, rules: bool = True, open_house: bool = False, chat: str = "right", handover: str = "right",
+                 mail: str = "right"):
+        self.mail_kind, self.boxes = mail, {}            # address -> [(subject, text)]
         self.cfg, self.rules, self.open_house, self.chat = cfg, rules, open_house, chat
         self.told: list[tuple[str, str]] = []            # (chat channel, ticket title)
         self.packages: list[tuple[str, str]] = []        # (planning project, subject)
@@ -525,6 +594,26 @@ class FakeDesk:
         self.extra: dict[str, set[str]] = {}
         self.signed_in: list[str] = []
         self.closed = False
+
+    def mail(self):
+        return None if self.mail_kind == "off" else self.cfg["tickets"]["email"]
+
+    def send_mail(self, sender, subject, text):
+        """Mail to the support address: a ticket, as Zammad makes one of it."""
+        if self.mail_kind == "never fetched":
+            return
+        domains = {domain: customer for customer, domain in self.cfg["tickets"]["email"]["customer_domains"].items()}
+        if sender not in self.contacts:                  # Zammad makes an account for whoever writes
+            self.contacts[sender] = None if self.mail_kind == "domains unknown" else domains.get(sender.split("@")[1])
+        customer = self.contacts[sender]
+        self.tickets[len(self.tickets) + 1] = {"by": sender, "articles": [], "title": subject, "tags": [],
+                                               "queue": self.tool.queue(customer) if customer and self.rules else self.intake}
+
+    def mailbox(self, address):
+        return list(self.boxes.get(address, []))
+
+    def forget_strangers(self, addresses):
+        self.forgotten = list(addresses)
 
     def prepare_contacts(self, contacts):
         self.contacts = dict(contacts)
@@ -599,6 +688,16 @@ class FakeDesk:
             def tags(self, ticket):
                 return list(desk.tickets[ticket]["tags"])
 
+            def find(self, title):
+                return next((n for n, t in desk.tickets.items() if t["title"] == title and desk.may_see(login, t)), None)
+
+            def answer_by_email(self, ticket, to, text):
+                if not desk.may_see(login, desk.tickets[ticket]):
+                    return 403
+                if desk.mail_kind != "answers lost":
+                    desk.boxes.setdefault(to, []).append(("Re: your request", text))
+                return 201
+
             def move(self, ticket, queue):
                 if not ({desk.tickets[ticket]["queue"], queue} <= desk.queues(login)):
                     return 403
@@ -636,12 +735,13 @@ class DeskSimulation(unittest.TestCase):
     def test_every_scenario_passes_against_a_desk_that_follows_the_structure(self):
         sim, code, desk, text = self.run_simulation()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 34)])
+        self.assertEqual([r[0] for r in sim.results], [f"T{n}" for n in range(1, 39)])
         self.assertEqual((sim.agent, sim.assigned, sim.lead, sim.developer), ("sid", "sue", "lee", "dana"))
         self.assertEqual(sim.contacts, {"sim-ann@bank-a.example": "bank-a", "sim-amy@bank-a.example": "bank-a",
                                         "sim-ben@bank-b.example": "bank-b", "sim-walk-in@nowhere.example": None})
         self.assertEqual(desk.extra["sid"], set())            # what it gave by hand, it took back
-        self.assertIn("33 of 33", text)
+        self.assertIn("38 of 38", text)
+        self.assertEqual(len(desk.forgotten), 2)              # the accounts Zammad made for mail from strangers
         self.assertEqual(sorted(p for p, _ in desk.packages), ["cust-bank-a", "cust-bank-b"])
 
     def test_a_handover_that_does_nothing_or_files_in_the_wrong_project_fails_it(self):
@@ -650,13 +750,24 @@ class DeskSimulation(unittest.TestCase):
         sim, code, _, _ = self.run_simulation(handover="always bank-a")
         self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T30"})          # bank-b's work in bank-a's project
         sim, code, _, _ = self.run_simulation(handover="off")
-        self.assertEqual((code, len(sim.results)), (0, 28))
+        self.assertEqual((code, len(sim.results)), (0, 33))
+
+    def test_mail_that_makes_no_ticket_goes_astray_or_is_never_answered_fails_it(self):
+        sim, code, _, _ = self.run_simulation(mail="never fetched")
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T34", "T35", "T36", "T37", "T38"})
+        sim, code, _, _ = self.run_simulation(mail="answers lost")
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T36"})
+        sim, code, _, _ = self.run_simulation(mail="domains unknown")
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T37"})     # bank-b's newcomer waits where sid reads
+        sim, code, _, text = self.run_simulation(mail="off")
+        self.assertEqual((code, len(sim.results)), (0, 33))
+        self.assertNotIn("By email", text)
 
     def test_notices_in_the_wrong_channel_fail_it_and_without_chat_they_are_left_out(self):
         sim, code, _, _ = self.run_simulation(chat="everything to support")
         self.assertEqual({r[0] for r in sim.results if not r[4]}, {"T25", "T26", "T27"})    # T27: bank-b's ticket leaked
         sim, code, _, text = self.run_simulation(chat="off")
-        self.assertEqual((code, len(sim.results)), (0, 29))
+        self.assertEqual((code, len(sim.results)), (0, 34))
 
     def test_a_desk_without_the_rules_or_open_to_every_agent_fails_it(self):
         sim, code, _, _ = self.run_simulation(rules=False)

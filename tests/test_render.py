@@ -759,7 +759,7 @@ class HyperVLab(unittest.TestCase):
 
     def test_single_node_needs_no_firewall_flows_and_no_postgresql(self):
         self.assertEqual(self.res["rules"], [])
-        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "openproject", "zammad"])
+        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "openproject", "testmail", "zammad"])
         self.assertNotIn("postgresql", self.vm["matrix_endpoints"])
         self.assertEqual(self.vm["matrix_database_connections"], {})
 
@@ -780,6 +780,21 @@ class HyperVLab(unittest.TestCase):
         self.assertEqual(app["environment"]["MM_SERVICESETTINGS_SITEURL"], "http://10.250.10.11:8065")
         self.assertEqual(app["ports"], ["127.0.0.1:8065:8065", "10.250.10.11:8065:8065"])
         self.assertNotIn("ports", compose["services"]["db"])  # the database is never published
+
+    def test_the_lab_has_a_mail_server_that_delivers_nothing_outside_and_says_it_is_for_labs(self):
+        self.assertIs(self.vm["matrix_settings"]["testmail"]["lab_only"], True)
+        defaults = yaml.safe_load((REPO / "configuration/roles/testmail/defaults/main.yml").read_text())
+        compose = yaml.safe_load(render_role_template("testmail/templates/compose.yaml.j2", {**defaults, **self.vm}))
+        mail = compose["services"]["greenmail"]
+        self.assertRegex(mail["image"], r"^greenmail/standalone:\d+\.\d+\.\d+")
+        self.assertEqual(sorted(mail["ports"]), ["10.250.10.11:3025:3025", "10.250.10.11:3143:3143",
+                                                 "127.0.0.1:3025:3025", "127.0.0.1:3143:3143"])
+        # The role refuses a topology that does not call itself a lab; no real environment places it.
+        tasks = (REPO / "configuration/roles/testmail/tasks/main.yml").read_text()
+        self.assertIn("lab_only", tasks)
+        for environment in sorted((REPO / "environments").glob("*/*/topology.yml")):
+            if "hyperv" not in environment.parts:
+                self.assertNotIn("testmail", environment.read_text(), environment)
 
     def zammad_compose(self, **settings):
         defaults = yaml.safe_load((REPO / "configuration/roles/zammad/defaults/main.yml").read_text())
