@@ -27,7 +27,7 @@ import yaml
 RULES_FILE = ".gitlab/protected-paths.yml"
 PIPELINE_FILE = ".gitlab-ci.yml"
 # Names the product pipeline must not define: they belong to the central policy pipeline.
-RESERVED_PIPELINE_KEYS = {"merge-request-checks", "approval-gate", "publish-documents", "announce-release",
+RESERVED_PIPELINE_KEYS = {"merge-request-checks", "approval-gate", "spec-checks", "publish-documents", "announce-release",
                           ".matrix-policy", "workflow"}
 
 # Branches that are not work on one work package (section 4.4 of the operating policy).
@@ -42,6 +42,8 @@ RISKS = {"low", "medium", "high"}
 DB = {"none", "additive", "transformational", "destructive"}
 SIGNALS = {"defect", "gap", "wrong-rule", "hidden-dependency"}
 DB_PATHS = ["db/changelog/**"]
+SPEC_PATHS = ["docs/specs/**", "customer/specs/deltas/**"]
+SPEC_FACTS = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
 
 
 # ------------------------------------------------------------------ paths
@@ -78,7 +80,9 @@ class Facts:
     def __init__(self, *, source: str, target: str, title: str, description: str, labels: list[str],
                  author: str, changed: list[str], approvers: list[str] | None = None,
                  teams: dict[str, list[str]] | None = None, rules: list[dict] | None = None,
-                 agent_team: str = "agents", pipeline_keys: list[str] | None = None):
+                 agent_team: str = "agents", pipeline_keys: list[str] | None = None,
+                 spec_owners: dict[str, str] | None = None):
+        self.spec_owners = dict(spec_owners or {})          # changed specification -> its decision owner
         self.source, self.target, self.title = source, target, title
         self.description, self.labels, self.author = description or "", list(labels), author
         self.changed = sorted(set(changed))
@@ -104,6 +108,19 @@ class Facts:
     def scoped(self, scope: str) -> list[str]:
         prefix = scope + "::"
         return sorted(label[len(prefix):] for label in self.labels if label.startswith(prefix))
+
+
+def spec_owner(text: str | None) -> str | None:
+    """The decision owner a specification names in its block of facts."""
+    found = SPEC_FACTS.match(text or "")
+    if not found:
+        return None
+    try:
+        facts = yaml.safe_load(found.group(1))
+    except yaml.YAMLError:
+        return None
+    owner = facts.get("owner") if isinstance(facts, dict) else None
+    return owner if isinstance(owner, str) and owner.strip() else None
 
 
 def parse_rules(text: str | None) -> list[dict]:
@@ -230,6 +247,18 @@ def check_approvals(f: Facts) -> list[tuple[str, bool, str]]:
         out.append((name, bool(by),
                     f"approved by {', '.join(by)}" if by else
                     f"{touched[0]} changed; needs approval from a member of {' or '.join(rule['approvers'])}"))
+
+    # A rule is changed only with its decision owner: the team or person the specification names.
+    for path, owner in sorted(f.spec_owners.items()):
+        owners = set(f.teams[owner]) if owner in f.teams else {owner}
+        able = {o for o in owners if o != f.author and not f.is_agent(o)}
+        name = f"{path} approved by its decision owner ({owner})"
+        if not able:
+            out.append((name, True, ""))       # the owner is the author: the protected path's approvers stand in
+            continue
+        by = sorted(set(people) & able)
+        out.append((name, bool(by), f"approved by {', '.join(by)}" if by else
+                    f"needs approval from {owner}" + (f" ({', '.join(sorted(able))})" if owner in f.teams else "")))
     return out
 
 
@@ -299,7 +328,16 @@ def load_facts(env: dict) -> Facts:
         pipeline = yaml.safe_load(pipeline_text) if pipeline_text else {}
     except yaml.YAMLError:
         pipeline = {}
+    # The owner of a specification that already exists is read from the target branch, so a
+    # merge request cannot name a friendlier owner for the rule it changes. A new one names its own.
+    owners = {}
+    for path in sorted(set(matching(changed, SPEC_PATHS))):
+        if path.endswith(".md") and not path.lower().endswith("readme.md"):
+            owner = spec_owner(file_at(path, mr["target_branch"])) or spec_owner(file_at(path, sha))
+            if owner:
+                owners[path] = owner
     return Facts(
+        spec_owners=owners,
         source=mr["source_branch"], target=mr["target_branch"], title=mr["title"],
         description=mr.get("description") or "", labels=mr.get("labels") or [],
         author=mr["author"]["username"], changed=changed,

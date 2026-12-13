@@ -10,6 +10,7 @@
     that:
       - ((matrix_settings | default({})).get('testmail') or {}).lab_only | default(false) | bool
       - matrix_versions.testmail is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+      - (matrix_image_digests | default({})).get('testmail', '') is match('^sha256:[0-9a-f]{64}$')
     fail_msg: >-
       The test mail server accepts mail from anybody with any password. Place it only in a
       disposable lab and say so with app_settings.testmail.lab_only: true.

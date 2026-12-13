@@ -226,6 +226,8 @@ applications:
       imap: 3143
     exposure: private
     image: greenmail/standalone
+    # The digest observed on the lab (12 December 2026).
+    observed_digest: sha256:d556b8c7df01ba04a0e0f67dacab2c5f75a61207a51774e0654c179b83a671e1
   zammad:
     # Support desk. Described for single-machine labs only so far: a self-contained Compose
     # project with its own PostgreSQL, Redis, memcached and (optionally) Elasticsearch,

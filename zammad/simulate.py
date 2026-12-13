@@ -528,7 +528,14 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"Configuration problem:\n{exc}", file=sys.stderr)
         return 1
-    except (structure.SupportError, FileNotFoundError, urllib.error.URLError) as exc:
+    except (smtplib.SMTPException, imaplib.IMAP4.error, OSError) as exc:
+        if isinstance(exc, (FileNotFoundError, urllib.error.URLError)):
+            print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
+        else:
+            print(f"\nThe simulation stopped: the mail server of tickets.email cannot be reached ({exc}). "
+                  "On a lab, scripts/lab/build.sh starts it.", file=sys.stderr)
+        return 1
+    except structure.SupportError as exc:
         print(f"\nThe simulation stopped: {exc}", file=sys.stderr)
         return 1
     finally:

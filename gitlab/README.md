@@ -83,10 +83,12 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   it, generated from `policy/`. Every product and customer repository is set to use that file
   as its pipeline configuration, so a merge request cannot remove or weaken the policy jobs.
   The central file then includes the repository's own `.gitlab-ci.yml`.
-- Two jobs run on every merge request:
+- Three jobs run on every merge request:
   - `merge-request-checks`: work item in branch and title, the merge request block, labels that
     agree with it, agents staying within their allowed paths, declared database changes, and an
     ADR accompanying any guardrail change.
+  - `spec-checks`: every specification the merge request adds or changes is complete (the form
+    is in `skeleton/docs/specs/README.md`); what is missing is listed by name in the job's log.
   - `approval-gate`: approval by a person who is not the author and not an agent, and by a member
     of the owning team for each protected path (`.gitlab/protected-paths.yml`, read from the
     target branch). Run it again after approving.

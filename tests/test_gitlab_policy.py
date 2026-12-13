@@ -27,6 +27,7 @@ def load(name, path):
 
 
 C = load("matrix_policy_check", GITLAB / "policy" / "policy_check.py")
+SPEC = load("matrix_spec_check", GITLAB / "policy" / "spec_check.py")
 sys.path.insert(0, str(GITLAB))
 S = load("matrix_simulate", GITLAB / "simulate.py")
 
@@ -157,6 +158,28 @@ class ApprovalGate(unittest.TestCase):
         own = facts(author="ari", approvers=["ari", "lee"], changed=["docs/adr/ADR-012-layers.md"])
         self.assertEqual(len(failures(C.check_approvals(own))), 1)
 
+    def test_a_changed_specification_needs_its_decision_owner(self):
+        teams = {**TEAMS, "security": ["sam"]}
+        spec = {"docs/specs/SPEC-017-idempotency.md": "security"}
+        name = "docs/specs/SPEC-017-idempotency.md approved by its decision owner (security)"
+        f = facts(changed=list(spec), spec_owners=spec, teams=teams, approvers=["ari"])
+        self.assertEqual(failures(C.check_approvals(f)), [name])             # the architect alone is not the owner
+        f = facts(changed=list(spec), spec_owners=spec, teams=teams, approvers=["ari", "sam"])
+        self.assertEqual(failures(C.check_approvals(f)), [])
+        # One person may own a rule; an agent or the author never counts as the owner's approval.
+        f = facts(changed=list(spec), spec_owners={list(spec)[0]: "lee"}, teams=teams, approvers=["ari", "agent-coder"])
+        self.assertEqual(len(failures(C.check_approvals(f))), 1)
+        f = facts(changed=list(spec), spec_owners={list(spec)[0]: "lee"}, teams=teams, approvers=["ari", "lee"])
+        self.assertEqual(failures(C.check_approvals(f)), [])
+        # The owner writes the change themselves: the architects' approval stands in.
+        f = facts(author="sam", changed=list(spec), spec_owners=spec, teams=teams, approvers=["ari"])
+        self.assertEqual(failures(C.check_approvals(f)), [])
+
+    def test_the_owner_is_read_from_a_specifications_block_of_facts(self):
+        self.assertEqual(C.spec_owner("---\nid: SPEC-001\nowner: security\n---\n# x\n"), "security")
+        for text in (None, "", "# no block", "---\nowner: [a\n---\n", "---\nid: SPEC-001\n---\n", "---\nowner: ''\n---\n"):
+            self.assertIsNone(C.spec_owner(text))
+
     def test_no_rules_file_means_only_the_basic_approval(self):
         self.assertEqual(C.parse_rules(None), [])
         bare = facts(rules=[], approvers=["lee"], changed=["docs/adr/x.md"])
@@ -204,6 +227,30 @@ class LoadingFromGitLab(unittest.TestCase):
         self.assertEqual(f.pipeline_keys, {"build"})
         self.assertEqual(failures(C.check_approvals(f)), [])
 
+    def test_the_owner_of_an_existing_specification_is_read_from_the_target_branch(self):
+        path = "/projects/7/repository/files/docs%2Fspecs%2FSPEC-017-idempotency.md/raw"
+        asked = []
+
+        class Fake(C.GitLab):
+            def __init__(self, base, ca_file=None):
+                pass
+
+            def get(inner, url, header, raw=False, missing_ok=False):
+                if url.startswith(path):
+                    asked.append(url.split("ref=")[1])
+                    # On main the rule belongs to security; the merge request renames the owner to developers.
+                    return "---\nowner: " + ("security" if url.endswith("ref=main") else "developers") + "\n---\n"
+                if url.split("?")[0].endswith("/diffs"):
+                    return [{"old_path": "docs/specs/SPEC-017-idempotency.md", "new_path": "docs/specs/SPEC-017-idempotency.md"},
+                            {"old_path": "docs/specs/README.md", "new_path": "docs/specs/README.md"}]
+                return self_get(url, header, raw, missing_ok)
+
+        self_get = C.GitLab(None).get
+        C.GitLab = Fake
+        f = C.load_facts(self.ENV)
+        self.assertEqual(f.spec_owners, {"docs/specs/SPEC-017-idempotency.md": "security"})
+        self.assertEqual(asked, ["main"])                      # found on the target branch: the commit is not asked
+
     def test_rules_are_read_from_the_target_branch_and_the_pipeline_file_from_the_commit(self):
         C.load_facts(self.ENV)
         paths = [path for path, _ in self.calls]
@@ -231,7 +278,9 @@ class GeneratedPipeline(unittest.TestCase):
         template = (GITLAB / "policy" / "pipeline.gitlab-ci.yml.tftpl").read_text()
         publish = (GITLAB / "policy" / "publish_documents.py").read_text().strip()
         announce = (GITLAB / "policy" / "announce_release.py").read_text().strip()
+        spec = (GITLAB / "policy" / "spec_check.py").read_text().strip()
         values = {"announce_script": announce.replace("\n", "\n" + " " * 6),
+                  "spec_script": spec.replace("\n", "\n" + " " * 6),
                   "image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
                   "script": source.replace("\n", "\n" + " " * 6),
                   "publish_script": publish.replace("\n", "\n" + " " * 6),
@@ -247,6 +296,20 @@ class GeneratedPipeline(unittest.TestCase):
         self.assertEqual([line.rstrip() for line in body.split("\n")], source.split("\n"))
         self.assertNotIn("MATRIX_POLICY_EOF", source)
         compile(body, "policy_check.py", "exec")
+
+    def test_the_specification_job_runs_on_every_merge_request_and_carries_its_script(self):
+        _, pipeline = self.render()
+        job = pipeline["spec-checks"]
+        self.assertEqual((job["stage"], job["allow_failure"]), (".pre", False))
+        self.assertEqual(job["rules"], [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}])
+        self.assertNotIn("GIT_STRATEGY", job["variables"])           # it reads the files, so it needs the checkout
+        body = job["script"][1].split("<<'MATRIX_SPEC_EOF'\n", 1)[1].rsplit("\nMATRIX_SPEC_EOF", 1)[0]
+        source = (GITLAB / "policy" / "spec_check.py").read_text().strip()
+        self.assertEqual([line.rstrip() for line in body.split("\n")], source.split("\n"))
+        compile(body, "spec_check.py", "exec")
+        self.assertIn("spec-checks", C.RESERVED_PIPELINE_KEYS)
+        self.assertIn('spec_script = indent(6, trimspace(file("${local.policy_dir}/spec_check.py")))',
+                      re.sub(r" +", " ", (REPO / "gitlab/opentofu/main.tf").read_text()))
 
     def test_the_documents_password_is_never_printed_by_a_preview(self):
         source = (REPO / "gitlab/opentofu/main.tf").read_text()
@@ -348,7 +411,7 @@ class FakeLab:
         self.teams = {team: spec["members"] for team, spec in cfg["teams"].items()}
         self.maintainers = set(self.teams["leads"]) | set(self.teams["release-managers"])
         self.mrs, self.job_ids, self.closed, self.revoked = {}, {}, [], []
-        self.files, self.deleted = {}, []
+        self.files, self.deleted, self.contents = {}, [], {}
         self.blind_for = 0  # how many more times a member's view of the product is "not found"
 
     def deny(self, status, method, path):
@@ -359,11 +422,21 @@ class FakeLab:
         mr = self.mrs[iid]
         f = C.Facts(source=mr["source_branch"], target="main", title=mr["title"], description=mr["description"],
                     labels=mr["labels"], author=mr["author"], changed=mr["changed"], approvers=mr["approvers"],
-                    teams=self.teams, rules=RULES)
+                    teams=self.teams, rules=RULES,
+                    spec_owners={path: C.spec_owner(text) for path, text in self.contents[mr["source_branch"]].items()
+                                 if SPEC.is_spec(path) and C.spec_owner(text)})
         if name == "build" or not self.enforce:
             return "success"
+        if name == S.SPECS:
+            return "failed" if self.spec_log(iid)[0] else "success"
         results = C.check_request(f) if name == S.CHECKS else C.check_approvals(f)
         return "failed" if failures(results) else "success"
+
+    def spec_log(self, iid):
+        files = self.contents[self.mrs[iid]["source_branch"]]
+        lines = []
+        code = SPEC.report(*SPEC.check_all(files, set(files), lambda path: path in files, self.teams), out=lines.append)
+        return code, "\n".join(lines)
 
     def api(self, user):
         lab = self
@@ -408,6 +481,7 @@ class FakeLab:
                     if body["branch"] == "main" or body["branch"].startswith("release/"):
                         lab.deny(403, method, path)
                     lab.files.setdefault(body["branch"], []).extend(a["file_path"] for a in body["actions"])
+                    lab.contents.setdefault(body["branch"], {}).update({a["file_path"]: a["content"] for a in body["actions"]})
                     return {"id": "sha"}
                 if method == "GET" and path == "/projects/1/repository/branches":
                     return [{"name": name} for name in ["main", *lab.files]]
@@ -451,11 +525,11 @@ class FakeLab:
                 if found:
                     iid = int(found.group(1))
                     return [{"id": iid * 10 + n, "name": name, "status": lab.job_status(iid, name)}
-                            for n, name in enumerate((S.CHECKS, S.GATE, "build"))]
+                            for n, name in enumerate((S.CHECKS, S.GATE, "build", S.SPECS))]
                 found = re.match(r"^/projects/1/jobs/(\d+)(/retry)?$", path)
                 if found:
                     job = int(found.group(1))
-                    name = (S.CHECKS, S.GATE, "build")[job % 10]
+                    name = (S.CHECKS, S.GATE, "build", S.SPECS)[job % 10]
                     return {"id": job, "status": lab.job_status(job // 10, name)}
                 raise AssertionError(f"unexpected request: {method} {path}")
 
@@ -466,7 +540,8 @@ class SimulationScenarios(unittest.TestCase):
     def run_simulation(self, enforce):
         cfg = yaml.safe_load(EXAMPLE.read_text())
         lab, lines = FakeLab(cfg, enforce), []
-        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None)
+        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
+                           job_log=lambda pid, job: lab.spec_log(job // 10)[1])
         return sim, sim.run(), lab, "\n".join(lines)
 
     def test_a_merge_request_that_names_a_work_package_is_looked_for_in_the_planning_tool(self):
@@ -520,7 +595,8 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 6)])
+        self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
         self.assertEqual(sorted(lab.deleted), sorted(lab.files))  # its work branches are removed; main is not

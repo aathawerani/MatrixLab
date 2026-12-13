@@ -446,6 +446,7 @@ resource "gitlab_repository_file" "ci_policy" {
     teams_json = jsonencode(local.gitlab_teams)
     script     = indent(6, trimspace(file("${local.policy_dir}/policy_check.py")))
 
+    spec_script     = indent(6, trimspace(file("${local.policy_dir}/spec_check.py")))
     publish_script  = indent(6, trimspace(file("${local.policy_dir}/publish_documents.py")))
     announce_script = indent(6, trimspace(file("${local.policy_dir}/announce_release.py")))
     products_group  = local.g.products

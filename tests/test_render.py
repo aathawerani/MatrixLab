@@ -786,7 +786,7 @@ class HyperVLab(unittest.TestCase):
         defaults = yaml.safe_load((REPO / "configuration/roles/testmail/defaults/main.yml").read_text())
         compose = yaml.safe_load(render_role_template("testmail/templates/compose.yaml.j2", {**defaults, **self.vm}))
         mail = compose["services"]["greenmail"]
-        self.assertRegex(mail["image"], r"^greenmail/standalone:\d+\.\d+\.\d+")
+        self.assertRegex(mail["image"], r"^greenmail/standalone:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
         self.assertEqual(sorted(mail["ports"]), ["10.250.10.11:3025:3025", "10.250.10.11:3143:3143",
                                                  "127.0.0.1:3025:3025", "127.0.0.1:3143:3143"])
         # The role refuses a topology that does not call itself a lab; no real environment places it.

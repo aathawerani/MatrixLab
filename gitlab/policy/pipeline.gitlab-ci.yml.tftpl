@@ -47,7 +47,8 @@ merge-request-checks:
     MATRIX_AGENT_TEAM: ${agent_team}
     MATRIX_TEAMS: '${teams_json}'
 
-# Approved by a person who is not the author, and by the owners of protected paths.
+# Approved by a person who is not the author, by the owners of protected paths, and by the
+# decision owner of every specification it changes.
 # Run this job again after the merge request has been approved.
 approval-gate:
   extends: .matrix-policy
@@ -56,6 +57,30 @@ approval-gate:
     MATRIX_CHECK: approvals
     MATRIX_AGENT_TEAM: ${agent_team}
     MATRIX_TEAMS: '${teams_json}'
+
+# Every specification the merge request adds or changes carries what a reviewer and an agent
+# need: owner, authority, origin, scope, its test if it is an invariant. What is missing is
+# listed by name in the job's log, and the merge request cannot merge until it is there.
+spec-checks:
+  stage: .pre
+  image: ${image}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  allow_failure: false
+  needs: []
+  cache: {}
+  before_script: []
+  after_script: []
+  variables:
+    GIT_DEPTH: "1"
+    MATRIX_TEAMS: '${teams_json}'
+  script:
+    - pip install --quiet --disable-pip-version-check --root-user-action=ignore pyyaml
+    - |
+      cat > /tmp/matrix_spec_check.py <<'MATRIX_SPEC_EOF'
+      ${spec_script}
+      MATRIX_SPEC_EOF
+    - python3 /tmp/matrix_spec_check.py
 
 # Publishes what goes out with a release to the documents system: the support pack and the
 # change log of a product version, or the delivery record of a customer build. Runs only on

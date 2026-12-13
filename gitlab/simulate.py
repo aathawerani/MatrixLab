@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -37,7 +38,7 @@ NOT_MERGEABLE = {405, 406, 422}   # the merge request is not in a state that can
 NOT_PERMITTED = {401, 403}        # this user may not merge it
 NOT_ALLOWED = {400, 403}          # seen, but refused
 FINISHED = {"success", "failed", "canceled", "skipped"}
-CHECKS, GATE = "merge-request-checks", "approval-gate"
+CHECKS, GATE, SPECS = "merge-request-checks", "approval-gate", "spec-checks"
 # Work packages 9000-9199 belong to the simulation.
 SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-work-item-.+)$")
 
@@ -45,7 +46,8 @@ SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-
 class Simulation:
     def __init__(self, admin, cfg: dict, user_api, out=print, run_id: str | None = None,
                  sleep=time.sleep, pipeline_timeout: int = 1200, releases=None, documents=None, chat=None,
-                 planning=None):
+                 planning=None, job_log=None):
+        self.job_log = job_log or self.read_job_log  # job_log(project id, job id) -> the job's log
         self.admin, self.cfg, self.user_api, self.out, self.sleep = admin, cfg, user_api, out, sleep
         self.releases = releases
         self.planning = planning  # work packages in the planning tool: .create(subject) -> number, .shows(number, text)
@@ -70,6 +72,13 @@ class Simulation:
         self.architect = cast.get("architect") or first("architects")
         self.agent = cast.get("agent") or first(agent_team)
         self.release_manager = cast.get("release_manager") or first("release-managers")
+        # A decision owner for a specification who is not an architect: the approval of the
+        # architects alone must then not be enough.
+        busy = {self.developer, self.architect, self.agent}
+        self.owner_team, self.owner = next(
+            ((team, member) for team, spec in teams.items()
+             if team not in ("developers", "architects", agent_team) and spec.get("gitlab", True)
+             for member in (spec.get("members") or []) if member not in busy), (None, None))
         self.product = sorted(cfg["products"])[0]
         self.project_path = f"{cfg['groups']['products']}/{self.product}"
         self.pid: int | None = None
@@ -189,6 +198,12 @@ class Simulation:
                 return job["status"]
             self.sleep(5)
         return "timed out"
+
+    def read_job_log(self, pid: int, job: int) -> str:
+        request = urllib.request.Request(f"{self.admin.base}/projects/{pid}/jobs/{job}/trace")
+        request.add_header("PRIVATE-TOKEN", self.admin.token)
+        with urllib.request.urlopen(request, context=self.admin.ctx, timeout=60) as response:
+            return response.read().decode(errors="replace")
 
     def approve(self, iid: int, user: str) -> None:
         try:
@@ -320,6 +335,47 @@ class Simulation:
             shown = self.planning.shows(item, f"merge_requests/{good}")
             self.record("P15", f"the merge request named work package OP#{item}: the planning tool shows it there",
                         "shown", "shown" if shown else "NOT SHOWN", shown)
+
+    def specification(self, number: int, **facts) -> str:
+        """A complete specification in the form of docs/specs/README.md; `facts` replace or remove (None)."""
+        block = {"id": f"SPEC-{number}", "title": "A debit without an answer is held, not retried", "type": "rule",
+                 "status": "draft", "authority": "product", "origin": f"Simulation {self.run_id}",
+                 "owner": self.owner_team or "architects", "scope": "product", "work_item": f"OP#{number}", **facts}
+        block = {key: value for key, value in block.items() if value is not None}
+        return ("---\n" + yaml.safe_dump(block, sort_keys=False) + "---\n\n"
+                "## What must be true\n1. A debit that receives no answer within 30 seconds is held.\n\n"
+                "## Within what bounds\nDebits to external partners.\n")
+
+    def specs(self) -> None:
+        self.out("\nSpecifications (each waits for a pipeline)")
+        rid, dev = self.run_id, self.developer
+        # An invariant with no owner, no origin, no test and no consequence.
+        incomplete = self.open_mr(dev, f"chore/WP-9021-spec-{rid}", "OP#9021 A specification with things missing",
+                                  self.block(9021), self.LABELS,
+                                  {f"docs/specs/SPEC-9021-sim-{rid}.md":
+                                   self.specification(9021, type="invariant", owner=None, origin=None)})
+        complete = self.open_mr(dev, f"chore/WP-9022-spec-{rid}", "OP#9022 A complete specification",
+                                self.block(9022), self.LABELS,
+                                {f"docs/specs/SPEC-9022-sim-{rid}.md": self.specification(9022)})
+        jobs = self.jobs(incomplete)
+        self.status("S1", "a specification with things missing", SPECS, "failed",
+                    jobs.get(SPECS, jobs.get("", {})).get("status", "missing"))
+        log = self.job_log(self.pid, jobs[SPECS]["id"]) if SPECS in jobs else ""
+        expected = ["owner:", "origin:", "verified_by:", "Violation consequence"]
+        named = [word for word in expected if word in log]
+        self.record("S2", "the job's log names each thing that is missing", "names " + ", ".join(expected),
+                    "names " + (", ".join(named) or "nothing"), named == expected)
+        self.status("S3", "a complete specification", SPECS, "success", self.job_status(complete, SPECS))
+        if not self.owner:
+            self.out("        no team other than developers and architects has a member to own a specification; "
+                     "the owner's approval is not simulated")
+            return
+        self.approve(complete, self.architect)
+        self.status("S4", f"it names {self.owner_team} as decision owner; approved only by the architect {self.architect}",
+                    GATE, "failed", self.rerun(complete, GATE, dev))
+        self.approve(complete, self.owner)
+        self.status("S5", f"after {self.owner} ({self.owner_team}) approves as well", GATE, "success",
+                    self.rerun(complete, GATE, dev))
 
     def release(self) -> None:
         """One release line from product to a customer's production: release, deliver, fix, patch."""
@@ -521,6 +577,8 @@ class Simulation:
                 self.access()
             if only in (None, "pipeline"):
                 self.pipeline()
+            if only in (None, "specs"):
+                self.specs()
             if only in (None, "release"):
                 self.release()
         finally:
@@ -715,7 +773,7 @@ def planning_view(cfg: dict):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--only", choices=["access", "pipeline", "release"], help="run one group of scenarios")
+    parser.add_argument("--only", choices=["access", "pipeline", "specs", "release"], help="run one group of scenarios")
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)

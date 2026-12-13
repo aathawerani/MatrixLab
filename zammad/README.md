@@ -208,8 +208,8 @@ Proven against a stand-in server in `tests/test_zammad_structure.py`, and on the
 | What | How it was proven |
 |---|---|
 | Structure, SLAs, notices, hand-over | Applied; a second run changes nothing |
-| Who sees which ticket; routing; notices of new tickets; ticket to work package | `simulate.py`, 33 of 33 |
-| Email in and out (T34 to T38) | Stand-in server only so far; not yet run on the lab |
+| Who sees which ticket; routing; notices of new tickets; ticket to work package | `simulate.py`, T1 to T33 |
+| Email in and out (T34 to T38) | `simulate.py`, 38 of 38 on 12 December 2026, with the lab's test mail server: mail became tickets in the right queues and the agent's answer arrived in the customer's mailbox |
 | Notice of a late ticket | Seen by hand: one ticket marked late, the line appeared in the customer's channel and in `escalations` |
 | The macro **Send to developers** in the browser | Clicked by hand: internal notes on the ticket, work package in the customer's project |
 
