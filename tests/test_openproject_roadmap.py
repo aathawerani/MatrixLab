@@ -31,9 +31,13 @@ R = load("openproject_roadmap", REPO / "openproject" / "roadmap.py")
 class FakeOpenProject:
     """Projects, types, versions, work packages and relations, as the importer uses them."""
 
-    def __init__(self, types=("Task", "Milestone", "Epic", "Feature", "User story")):
+    ALL_TYPES = ("Task", "Milestone", "Summary task", "Feature", "Epic", "User story", "Bug")
+
+    def __init__(self, types=("Task", "Milestone", "Epic", "Feature", "User story"), instance=ALL_TYPES, stuck=False):
         self.projects = {7: "payments", 8: "platform"}
-        self.types = {n: name for n, name in enumerate(types, 1)}
+        self.instance = {n: name for n, name in enumerate(instance, 1)}
+        self.types = {n: name for n, name in self.instance.items() if name in types}
+        self.stuck, self.inside = stuck, []
         self.priorities = {7: "Low", 8: "Normal", 9: "High"}
         self.statuses = {1: "New", 2: "In progress", 12: "Closed"}
         self.versions: dict[int, dict] = {}
@@ -89,6 +93,8 @@ class FakeOpenProject:
                 "version": self.number(links.get("version")), "priority": self.number(links.get("priority")) or 8,
                 "status": self.number(links.get("status")) or 1}
             return self.view(self.packages[self.next])
+        if path == "/types":
+            return self.page([{"id": n, "name": name} for n, name in self.instance.items()])
         if path in ("/priorities", "/statuses"):
             return self.page([{"id": n, "name": name} for n, name in getattr(self, path[1:]).items()])
         if path == "/versions":
@@ -125,6 +131,15 @@ class FakeOpenProject:
             return self.view(package)
         raise AssertionError(f"unexpected request: {method} {path}")
 
+    def server_side(self, request):
+        """The inside of the server: switches on types the instance has."""
+        self.inside.append(request)
+        wanted = request["project_types"]
+        if self.stuck:
+            return {"errors": [f"work package types of {wanted['project']}: not allowed"]}
+        self.types.update({n: name for n, name in self.instance.items() if name in wanted["types"]})
+        return {"errors": [], "project_types": list(self.types.values())}
+
     def get(self, path):
         return self.request("GET", path)
 
@@ -147,7 +162,7 @@ def example():
 
 def run(road, server, apply, **more):
     lines = []
-    roadmap = R.Roadmap(road, server, apply, out=lines.append, **more)
+    roadmap = R.Roadmap(road, server, apply, out=lines.append, **{"local": server, **more})
     roadmap.run()
     return roadmap, "\n".join(lines)
 
@@ -235,9 +250,28 @@ class LoadingARoadmap(unittest.TestCase):
             run(self.road, self.server, apply=True, project="fraud")
         self.assertIn("OpenProject has no project 'fraud'. Add the product to the platform file", str(stop.exception))
         with self.assertRaises(R.RoadmapError) as stop:
-            run(self.road, FakeOpenProject(types=("Task", "Feature")), apply=True)
-        self.assertIn("has no work package type Epic, User story. Switch them on", str(stop.exception))
+            run(self.road, FakeOpenProject(instance=("Task", "Feature", "Milestone")), apply=True)
+        self.assertIn("OpenProject has no work package type Epic, User story. An administrator creates them",
+                      str(stop.exception))
         self.assertEqual(self.server.packages, {})
+
+    def test_types_a_new_project_does_not_use_yet_are_switched_on(self):
+        new = ("Task", "Milestone", "Summary task")                 # what OpenProject gives a new project
+        server = FakeOpenProject(types=new)
+        preview, text = run(self.road, server, apply=False)
+        self.assertIn("would change: project payments: switch on the work package types Epic, Feature, User story", text)
+        self.assertEqual((preview.created, server.inside, sorted(server.types.values())), (8, [], sorted(new)))
+        done, _ = run(self.road, server, apply=True)
+        self.assertEqual(server.inside, [{"project_types": {"project": "payments", "types": ["Epic", "Feature", "User story"]}}])
+        self.assertEqual((len(server.packages), server.types[server.by_id("PAY-EP-01")["type"]]), (8, "Epic"))
+        self.assertEqual(run(self.road, server, apply=True)[0].changes, [])
+        # Where it cannot be done from here, the run stops before making anything and says what to do.
+        for stuck in (FakeOpenProject(types=new, stuck=True), None):
+            server = FakeOpenProject(types=new)
+            with self.assertRaises(R.RoadmapError) as stop:
+                run(self.road, stuck or server, apply=True, **({} if stuck else {"local": None}))
+            self.assertIn("project's settings (Work package types), then run this again", str(stop.exception))
+            self.assertEqual((stuck or server).packages, {})
         self.road["items"][0]["priority"] = "Urgent"
         roadmap, _ = run(self.road, self.server, apply=True)
         self.assertEqual(roadmap.warnings, ["OpenProject has no priority 'Urgent'; items that name it get OpenProject's default"])
@@ -316,6 +350,7 @@ class CommandLine(unittest.TestCase):
         server = FakeOpenProject()
         original = R.Api
         R.Api = lambda url, token: server
+        original_local, R.structure.Local = R.structure.Local, lambda run: server
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 token, index = Path(tmp) / "token", Path(tmp) / "work-items.yaml"
@@ -332,7 +367,7 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(len(yaml.safe_load(index.read_text())["items"]), 8)
                 self.assertNotIn("secret-token", index.read_text())
         finally:
-            R.Api = original
+            R.Api, R.structure.Local = original, original_local
 
 
 if __name__ == "__main__":

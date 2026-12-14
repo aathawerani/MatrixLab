@@ -131,8 +131,10 @@ sudo python3 openproject/roadmap.py apply --config gitlab/platform.example.yml -
   no secret and belongs in the product's repository as `docs/specs/work-items.yaml`, where
   the specification check will hold each specification to the roadmap item it names.
 
-The project must exist (add the product to the platform file and run `configure.py`), and the
-work package types the roadmap uses must be switched on in it; the tool says which are not.
+The project must exist (add the product to the platform file and run `configure.py`). A new
+project uses only some of OpenProject's work package types (Task, Milestone, Summary task);
+the tool switches on the others the roadmap needs. A type OpenProject does not have at all is
+for an administrator to create, and the tool says so.
 
 ## Status
 

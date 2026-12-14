@@ -26,8 +26,9 @@ belongs in the product's repository (docs/specs/work-items.yaml), where the spec
 check reads it.
 
 The project is the one the file names (`openproject_project`), or `--project`. It must exist:
-it is made by openproject/configure.py when the product is added to the platform file. The
-work package types the file uses must be switched on in that project.
+it is made by openproject/configure.py when the product is added to the platform file. A new
+project uses only some of OpenProject's work package types; the ones the file needs (Epic,
+Feature, User story) are switched on for it.
 
 Needs Python 3 and PyYAML, and the access token openproject/configure.py keeps for the tools.
 """
@@ -125,8 +126,9 @@ def same_text(a: str | None, b: str | None) -> bool:
 
 
 class Roadmap:
-    def __init__(self, road: dict, api, apply: bool, project: str | None = None, out=print):
+    def __init__(self, road: dict, api, apply: bool, project: str | None = None, out=print, local=None):
         self.road, self.api, self.apply, self.out = road, api, apply, out
+        self.local = local                       # inside the server: for switching on work package types
         self.identifier = project or road.get("openproject_project")
         if not self.identifier:
             raise RoadmapError("the roadmap names no project (`openproject_project`); give --project")
@@ -167,9 +169,7 @@ class Roadmap:
         used = sorted({item["type"] for item in self.items})
         off = [name for name in used if name not in self.types]
         if off:
-            raise RoadmapError(f"the project {self.identifier} has no work package type {', '.join(off)}. Switch "
-                               f"{'it' if len(off) == 1 else 'them'} on in OpenProject (the project's settings, "
-                               f"Work package types), then run this again. The project has: {', '.join(sorted(self.types))}.")
+            self.switch_on(off)
         self.priorities = {p["name"]: p["id"] for p in self.api.all("/priorities")}
         self.statuses = {s["name"]: s["id"] for s in self.api.all("/statuses")}
         for field, known in (("priority", self.priorities), ("status", self.statuses)):
@@ -192,6 +192,31 @@ class Roadmap:
             elif name and ITEM_ID.match(name):
                 self.strangers.append(package)
         self.numbers = {name: package["id"] for name, package in self.existing.items()}
+
+    def switch_on(self, off: list[str]) -> None:
+        """A new project uses only some of OpenProject's work package types. The ones the
+        roadmap needs are switched on for this project; a type OpenProject does not have at
+        all is for an administrator to make (it needs its own status rules)."""
+        everywhere = {t["name"]: t["id"] for t in self.api.all("/types")}
+        unknown = [name for name in off if name not in everywhere]
+        if unknown:
+            raise RoadmapError(f"OpenProject has no work package type {', '.join(unknown)}. An administrator creates "
+                               f"{'it' if len(unknown) == 1 else 'them'} (Administration, Work packages, Types), then run "
+                               f"this again. OpenProject has: {', '.join(sorted(everywhere))}.")
+        self.change(f"project {self.identifier}: switch on the work package type{'s' if len(off) > 1 else ''} {', '.join(off)}")
+        if not self.apply:
+            self.types.update({name: everywhere[name] for name in off})      # for the rest of the preview
+            return
+        if self.local is None:
+            raise RoadmapError(f"cannot switch on {', '.join(off)} in {self.identifier} from here; do it in the "
+                               "project's settings (Work package types), then run this again")
+        answer = self.local.server_side({"project_types": {"project": self.identifier, "types": off}})
+        self.types = {t["name"]: t["id"] for t in self.api.all(f"/projects/{self.project['id']}/types")}
+        still = [name for name in off if name not in self.types]
+        if still:
+            raise RoadmapError(f"could not switch on {', '.join(still)} in {self.identifier}: "
+                               + ("; ".join(answer.get("errors") or []) or "OpenProject gave no reason")
+                               + ". Do it in the project's settings (Work package types), then run this again")
 
     # ------------------------------------------------------------ making it agree
 
@@ -356,7 +381,8 @@ def main(argv: list[str] | None = None) -> int:
         token = os.environ.get("OPENPROJECT_TOKEN") or read_secret(Path(admin["token_file"]))
         if not token:
             raise RoadmapError(f"no access token in {admin['token_file']}; run openproject/configure.py apply first")
-        roadmap = Roadmap(road, Api(plan.get("url", "http://localhost:8085"), token), apply, args.project)
+        roadmap = Roadmap(road, Api(plan.get("url", "http://localhost:8085"), token), apply, args.project,
+                          local=structure.Local(plan["run"] if "run" in plan else structure.DEFAULT_RUN))
         roadmap.run()
         complete = len(roadmap.numbers) == len(roadmap.items)
         if args.index and complete:

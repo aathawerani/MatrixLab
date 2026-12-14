@@ -57,7 +57,8 @@ IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,99}$")
 MARK = "MATRIX-RESULT "
 
 # Runs inside OpenProject. It receives what to do as JSON and answers with one line of JSON.
-# Settings and access tokens are the two things OpenProject's API does not offer.
+# Settings, access tokens and which work package types a project uses are what OpenProject's
+# API does not offer.
 SERVER_SIDE = r'''
 require "json"
 require "securerandom"
@@ -117,6 +118,16 @@ begin
     end
   end
   Token::API.where(id: input["revoke"]).destroy_all if input["revoke"]
+  if (wanted = input["project_types"])
+    begin
+      project = Project.find_by!(identifier: wanted["project"])
+      add = Type.where(name: wanted["types"]).to_a - project.types.to_a
+      project.types << add unless add.empty?
+      out["project_types"] = project.reload.types.map(&:name)
+    rescue StandardError => e
+      out["errors"] << "work package types of #{wanted["project"]}: #{e.message[0, 200]}"
+    end
+  end
 rescue StandardError => e
   out["errors"] << "#{e.class}: #{e.message[0, 200]}"
 end
