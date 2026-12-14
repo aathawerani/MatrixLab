@@ -160,25 +160,44 @@ class ApprovalGate(unittest.TestCase):
 
     def test_a_changed_specification_needs_its_decision_owner(self):
         teams = {**TEAMS, "security": ["sam"]}
-        spec = {"docs/specs/SPEC-017-idempotency.md": "security"}
-        name = "docs/specs/SPEC-017-idempotency.md approved by its decision owner (security)"
+        spec = {"docs/specs/PAY-EP-01/PAY-F-01.01.md": ["security"]}
+        name = "docs/specs/PAY-EP-01/PAY-F-01.01.md approved by its decision owner (security)"
         f = facts(changed=list(spec), spec_owners=spec, teams=teams, approvers=["ari"])
         self.assertEqual(failures(C.check_approvals(f)), [name])             # the architect alone is not the owner
         f = facts(changed=list(spec), spec_owners=spec, teams=teams, approvers=["ari", "sam"])
         self.assertEqual(failures(C.check_approvals(f)), [])
         # One person may own a rule; an agent or the author never counts as the owner's approval.
-        f = facts(changed=list(spec), spec_owners={list(spec)[0]: "lee"}, teams=teams, approvers=["ari", "agent-coder"])
+        f = facts(changed=list(spec), spec_owners={list(spec)[0]: ["lee"]}, teams=teams, approvers=["ari", "agent-coder"])
         self.assertEqual(len(failures(C.check_approvals(f))), 1)
-        f = facts(changed=list(spec), spec_owners={list(spec)[0]: "lee"}, teams=teams, approvers=["ari", "lee"])
+        f = facts(changed=list(spec), spec_owners={list(spec)[0]: ["lee"]}, teams=teams, approvers=["ari", "lee"])
         self.assertEqual(failures(C.check_approvals(f)), [])
+        # A file of one owner with a rule of another: both are asked.
+        f = facts(changed=list(spec), spec_owners={list(spec)[0]: ["lee", "security"]}, teams=teams, approvers=["ari", "lee"])
+        self.assertEqual(failures(C.check_approvals(f)), [name])
         # The owner writes the change themselves: the architects' approval stands in.
         f = facts(author="sam", changed=list(spec), spec_owners=spec, teams=teams, approvers=["ari"])
         self.assertEqual(failures(C.check_approvals(f)), [])
 
-    def test_the_owner_is_read_from_a_specifications_block_of_facts(self):
-        self.assertEqual(C.spec_owner("---\nid: SPEC-001\nowner: security\n---\n# x\n"), "security")
-        for text in (None, "", "# no block", "---\nowner: [a\n---\n", "---\nid: SPEC-001\n---\n", "---\nowner: ''\n---\n"):
-            self.assertIsNone(C.spec_owner(text))
+    def test_a_change_needs_the_owner_of_the_file_and_of_every_rule_it_touches(self):
+        def text(file_owner, **rule_owners):
+            rules = [{"id": name.replace("_", "-"), "statement": "It MUST hold.", "decisionOwner": owner}
+                     for name, owner in rule_owners.items()]
+            return (f"---\nid: PAY-F-01.01\ndecisionOwner: {file_owner}\n---\n# x\n\n```yaml\n"
+                    + yaml.safe_dump({"rules": rules}) + "```\n")
+
+        before = text("architects", PAY_FR_0001="security", PAY_FR_0002="leads")
+        self.assertEqual(C.spec_owners(before, before + "\nA sentence of prose.\n"), ["architects"])
+        # One rule is reworded: its owner is asked, the other rule's owner is not.
+        after = before.replace("It MUST hold.", "It MUST hold at once.", 1)
+        self.assertEqual(C.spec_owners(before, after), ["architects", "security"])
+        # The owner asked is the one named before the change, whatever the change says.
+        self.assertEqual(C.spec_owners(before, text("developers", PAY_FR_0001="developers", PAY_FR_0002="leads")),
+                         ["architects", "security"])
+        self.assertEqual(C.spec_owners(before, text("architects", PAY_FR_0002="leads")), ["architects", "security"])   # removed
+        self.assertEqual(C.spec_owners(None, before), ["architects", "leads", "security"])                             # a new file
+        self.assertEqual(C.spec_owners(None, text("unassigned", PAY_FR_0001="unassigned")), [])    # nobody yet: architects stand in
+        for broken in (None, "", "# no block", "---\nid: [a\n---\n"):
+            self.assertEqual(C.spec_owners(None, broken), [])
 
     def test_no_rules_file_means_only_the_basic_approval(self):
         self.assertEqual(C.parse_rules(None), [])
@@ -228,7 +247,7 @@ class LoadingFromGitLab(unittest.TestCase):
         self.assertEqual(failures(C.check_approvals(f)), [])
 
     def test_the_owner_of_an_existing_specification_is_read_from_the_target_branch(self):
-        path = "/projects/7/repository/files/docs%2Fspecs%2FSPEC-017-idempotency.md/raw"
+        path = "/projects/7/repository/files/docs%2Fspecs%2FPAY-EP-01%2FPAY-F-01.01.md/raw"
         asked = []
 
         class Fake(C.GitLab):
@@ -239,17 +258,16 @@ class LoadingFromGitLab(unittest.TestCase):
                 if url.startswith(path):
                     asked.append(url.split("ref=")[1])
                     # On main the rule belongs to security; the merge request renames the owner to developers.
-                    return "---\nowner: " + ("security" if url.endswith("ref=main") else "developers") + "\n---\n"
+                    return "---\ndecisionOwner: " + ("security" if url.endswith("ref=main") else "developers") + "\n---\n"
                 if url.split("?")[0].endswith("/diffs"):
-                    return [{"old_path": "docs/specs/SPEC-017-idempotency.md", "new_path": "docs/specs/SPEC-017-idempotency.md"},
-                            {"old_path": "docs/specs/README.md", "new_path": "docs/specs/README.md"}]
+                    return [{"old_path": "docs/specs/PAY-EP-01/PAY-F-01.01.md", "new_path": "docs/specs/PAY-EP-01/PAY-F-01.01.md"}]
                 return self_get(url, header, raw, missing_ok)
 
         self_get = C.GitLab(None).get
         C.GitLab = Fake
         f = C.load_facts(self.ENV)
-        self.assertEqual(f.spec_owners, {"docs/specs/SPEC-017-idempotency.md": "security"})
-        self.assertEqual(asked, ["main"])                      # found on the target branch: the commit is not asked
+        self.assertEqual(f.spec_owners, {"docs/specs/PAY-EP-01/PAY-F-01.01.md": ["security"]})
+        self.assertEqual(asked, ["main", "abc"])               # before the change, and after it
 
     def test_rules_are_read_from_the_target_branch_and_the_pipeline_file_from_the_commit(self):
         C.load_facts(self.ENV)
@@ -412,6 +430,7 @@ class FakeLab:
         self.maintainers = set(self.teams["leads"]) | set(self.teams["release-managers"])
         self.mrs, self.job_ids, self.closed, self.revoked = {}, {}, [], []
         self.files, self.deleted, self.contents = {}, [], {}
+        self.has_index, self.actions = False, []          # is the roadmap's index already on main; (action, path) of commits
         self.blind_for = 0  # how many more times a member's view of the product is "not found"
 
     def deny(self, status, method, path):
@@ -423,8 +442,8 @@ class FakeLab:
         f = C.Facts(source=mr["source_branch"], target="main", title=mr["title"], description=mr["description"],
                     labels=mr["labels"], author=mr["author"], changed=mr["changed"], approvers=mr["approvers"],
                     teams=self.teams, rules=RULES,
-                    spec_owners={path: C.spec_owner(text) for path, text in self.contents[mr["source_branch"]].items()
-                                 if SPEC.is_spec(path) and C.spec_owner(text)})
+                    spec_owners={path: C.spec_owners(None, text) for path, text in self.contents[mr["source_branch"]].items()
+                                 if SPEC.is_spec(path) and C.spec_owners(None, text)})
         if name == "build" or not self.enforce:
             return "success"
         if name == S.SPECS:
@@ -435,7 +454,8 @@ class FakeLab:
     def spec_log(self, iid):
         files = self.contents[self.mrs[iid]["source_branch"]]
         lines = []
-        code = SPEC.report(*SPEC.check_all(files, set(files), lambda path: path in files, self.teams), out=lines.append)
+        changed = {path for path in files if SPEC.is_spec(path) or path == SPEC.INDEX}
+        code = SPEC.report(*SPEC.check_all(files, changed, lambda path: path in files, self.teams), out=lines.append)
         return code, "\n".join(lines)
 
     def api(self, user):
@@ -482,7 +502,10 @@ class FakeLab:
                         lab.deny(403, method, path)
                     lab.files.setdefault(body["branch"], []).extend(a["file_path"] for a in body["actions"])
                     lab.contents.setdefault(body["branch"], {}).update({a["file_path"]: a["content"] for a in body["actions"]})
+                    lab.actions += [(a["action"], a["file_path"]) for a in body["actions"]]
                     return {"id": "sha"}
+                if method == "GET" and path.startswith("/projects/1/repository/files/"):
+                    return {"file_path": "docs/specs/work-items.yaml"} if lab.has_index else None
                 if method == "GET" and path == "/projects/1/repository/branches":
                     return [{"name": name} for name in ["main", *lab.files]]
                 if method == "DELETE" and path.startswith("/projects/1/repository/branches/"):
@@ -595,11 +618,22 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 11)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 12)])
         self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
         self.assertEqual(sorted(lab.deleted), sorted(lab.files))  # its work branches are removed; main is not
+
+    def test_a_product_that_has_its_roadmap_index_gets_the_simulations_own_on_the_branch(self):
+        for has_index, action in ((False, "create"), (True, "update")):
+            cfg = yaml.safe_load(EXAMPLE.read_text())
+            lab, lines = FakeLab(cfg), []
+            lab.has_index = has_index
+            sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
+                               job_log=lambda pid, job: lab.spec_log(job // 10)[1])
+            self.assertEqual(sim.run(only="specs"), 0, "\n".join(lines))
+            self.assertEqual({a for a, path in lab.actions if path == "docs/specs/work-items.yaml"}, {action})
+            self.assertEqual({a for a, path in lab.actions if path != "docs/specs/work-items.yaml"}, {"create"})
 
     def test_it_waits_while_gitlab_works_out_who_may_see_the_product(self):
         cfg = yaml.safe_load(EXAMPLE.read_text())

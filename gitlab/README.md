@@ -87,8 +87,9 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   - `merge-request-checks`: work item in branch and title, the merge request block, labels that
     agree with it, agents staying within their allowed paths, declared database changes, and an
     ADR accompanying any guardrail change.
-  - `spec-checks`: every specification the merge request adds or changes is complete (the form
-    is in `skeleton/docs/specs/README.md`); what is missing is listed by name in the job's log.
+  - `spec-checks`: every specification the merge request adds or changes is complete, rule by
+    rule, fits the other rules, and names the roadmap items it is written for (the form is in
+    `skeleton/docs/specs/README.md`); what is missing is listed by name in the job's log.
   - `approval-gate`: approval by a person who is not the author and not an agent, and by a member
     of the owning team for each protected path (`.gitlab/protected-paths.yml`, read from the
     target branch). Run it again after approving.

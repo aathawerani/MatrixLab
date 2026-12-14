@@ -43,6 +43,7 @@ DB = {"none", "additive", "transformational", "destructive"}
 SIGNALS = {"defect", "gap", "wrong-rule", "hidden-dependency"}
 DB_PATHS = ["db/changelog/**"]
 SPEC_PATHS = ["docs/specs/**", "customer/specs/deltas/**"]
+SPEC_BLOCK = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 SPEC_FACTS = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
 
 
@@ -81,8 +82,8 @@ class Facts:
                  author: str, changed: list[str], approvers: list[str] | None = None,
                  teams: dict[str, list[str]] | None = None, rules: list[dict] | None = None,
                  agent_team: str = "agents", pipeline_keys: list[str] | None = None,
-                 spec_owners: dict[str, str] | None = None):
-        self.spec_owners = dict(spec_owners or {})          # changed specification -> its decision owner
+                 spec_owners: dict[str, list[str]] | None = None):
+        self.spec_owners = dict(spec_owners or {})          # changed specification -> the owners who must approve
         self.source, self.target, self.title = source, target, title
         self.description, self.labels, self.author = description or "", list(labels), author
         self.changed = sorted(set(changed))
@@ -110,17 +111,40 @@ class Facts:
         return sorted(label[len(prefix):] for label in self.labels if label.startswith(prefix))
 
 
-def spec_owner(text: str | None) -> str | None:
-    """The decision owner a specification names in its block of facts."""
+def spec_parts(text: str | None) -> tuple[str | None, dict[str, dict]]:
+    """A specification's own decision owner, and its rules and invariants by ID."""
     found = SPEC_FACTS.match(text or "")
     if not found:
-        return None
+        return None, {}
     try:
         facts = yaml.safe_load(found.group(1))
     except yaml.YAMLError:
-        return None
-    owner = facts.get("owner") if isinstance(facts, dict) else None
-    return owner if isinstance(owner, str) and owner.strip() else None
+        facts = None
+    entries: dict[str, dict] = {}
+    for block in SPEC_BLOCK.findall((text or "")[found.end():]):
+        try:
+            data = yaml.safe_load(block)
+        except yaml.YAMLError:
+            continue
+        for key in ("rules", "invariants"):
+            for entry in (data.get(key) or []) if isinstance(data, dict) and isinstance(data.get(key), list) else []:
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    entries[entry["id"]] = entry
+    return (facts.get("decisionOwner") if isinstance(facts, dict) else None), entries
+
+
+def spec_owners(before: str | None, after: str | None) -> list[str]:
+    """Whose approval a change to a specification needs: the decision owner of the file, and
+    of every rule the change adds, alters or removes. For what already exists the owner is the
+    one named before the change, so a merge request cannot hand a rule to a friendlier owner
+    and approve itself. `unassigned` is nobody: the protected path's approvers stand in."""
+    old_owner, old = spec_parts(before)
+    new_owner, new = spec_parts(after)
+    owners = {old_owner or new_owner}
+    for name in set(old) | set(new):
+        if old.get(name) != new.get(name):
+            owners.add((old.get(name) or new[name]).get("decisionOwner") or old_owner or new_owner)
+    return sorted(o for o in owners if isinstance(o, str) and o.strip() and o != "unassigned")
 
 
 def parse_rules(text: str | None) -> list[dict]:
@@ -249,7 +273,7 @@ def check_approvals(f: Facts) -> list[tuple[str, bool, str]]:
                     f"{touched[0]} changed; needs approval from a member of {' or '.join(rule['approvers'])}"))
 
     # A rule is changed only with its decision owner: the team or person the specification names.
-    for path, owner in sorted(f.spec_owners.items()):
+    for path, owner in sorted((path, owner) for path, owners in f.spec_owners.items() for owner in owners):
         owners = set(f.teams[owner]) if owner in f.teams else {owner}
         able = {o for o in owners if o != f.author and not f.is_agent(o)}
         name = f"{path} approved by its decision owner ({owner})"
@@ -328,14 +352,12 @@ def load_facts(env: dict) -> Facts:
         pipeline = yaml.safe_load(pipeline_text) if pipeline_text else {}
     except yaml.YAMLError:
         pipeline = {}
-    # The owner of a specification that already exists is read from the target branch, so a
-    # merge request cannot name a friendlier owner for the rule it changes. A new one names its own.
     owners = {}
     for path in sorted(set(matching(changed, SPEC_PATHS))):
-        if path.endswith(".md") and not path.lower().endswith("readme.md"):
-            owner = spec_owner(file_at(path, mr["target_branch"])) or spec_owner(file_at(path, sha))
-            if owner:
-                owners[path] = owner
+        if path.endswith(".md"):
+            needed = spec_owners(file_at(path, mr["target_branch"]), file_at(path, sha))
+            if needed:
+                owners[path] = needed
     return Facts(
         spec_owners=owners,
         source=mr["source_branch"], target=mr["target_branch"], title=mr["title"],

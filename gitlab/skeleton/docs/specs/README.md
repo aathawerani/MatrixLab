@@ -1,60 +1,149 @@
 # Specifications
 
-One file per rule set, `SPEC-nnn-short-name.md`: what must be true, who decided it, and the
-bounds it applies within. Code and tests are derived from these files, not the reverse.
+These files are the source of truth for what the product must do. Code, tests and work
+packages link to them; they are never copied elsewhere. Code and tests are derived from these
+files, not the reverse.
 
-## The form
+## The roadmap comes first
 
-Every specification starts with a block of facts between two `---` lines, followed by named
-sections. `SPEC-000-example.md` shows it filled in.
+A specification is written for a roadmap item. The roadmap is loaded into OpenProject
+(`openproject/roadmap.py` in the platform's repository), which gives every item a work package
+number and writes `work-items.yaml` into this folder: for each item its number, type, parent
+and the file the roadmap places it in. That file is generated; it changes only by loading the
+roadmap again.
+
+Two kinds of name, each with one job:
+
+- **IDs** (`PAY-F-01.02`, `PAY-FR-0012`) are the same in every installation. Tests, commits
+  and other specifications use them.
+- **Work package numbers** (`OP#52`) are for tracking and differ from one OpenProject to the
+  next. A feature specification, each of its user stories, a branch and a merge request carry
+  one. Rules and invariants carry none: they are not work, they are what stays true.
+
+## Three levels
+
+| File | Holds |
+|---|---|
+| `root/<PRODUCT>-ROOT-nn-<name>.md` | what holds for the whole product: its boundary, its structure and the **invariants** |
+| `<EPIC>/README.md` | a module of the product: its value, the conditions for that value, its features. An epic never closes; releases are tracked by version |
+| `<EPIC>/<FEATURE>.md` | one feature: its **user stories** with their **acceptance tests**, and its **rules** |
+
+A root specification outranks every feature specification. A feature that contradicts a root
+is a defect in the feature.
+
+## Identifiers
+
+| Item | Form | Where |
+|---|---|---|
+| Epic | `PAY-EP-01` | `PAY-EP-01/README.md` |
+| Feature | `PAY-F-01.02` | `PAY-EP-01/PAY-F-01.02.md` |
+| User story | `PAY-US-01.02.01` | a `###` section of the feature |
+| Rule | `PAY-FR-0012` | the `rules` block of a feature |
+| Invariant | `PAY-INV-003` | the `invariants` block of a root specification |
+| Acceptance test | `PAY-AT-0031` | named in the feature, implemented in `tests/acceptance/` |
+| Decision record | `PAY-ADR-...` | `docs/adr/` |
+| Fitness rule | `PAY-GR-07` | `docs/fitness/`, implemented in `tests/architecture/` |
+
+## A feature specification
+
+````markdown
+---
+id: PAY-F-01.01
+title: "Hold a debit that gets no answer"
+type: feature
+partOf: PAY-EP-01
+release: "1.0"
+priority: Must
+status: proposed
+decisionOwner: architects
+work_item: OP#52
+---
+
+# PAY-F-01.01: Hold a debit that gets no answer
+
+## User stories and acceptance tests
+
+### PAY-US-01.01.01 (OP#53)
+
+As an operations officer, I want a debit without an answer to be held, so that money is never sent twice.
+
+**PAY-AT-0001**
+
+- GIVEN a debit sent to a partner
+- WHEN no answer arrives within the time limit
+- THEN the debit is held and is not sent again
+
+## Rules
+
+```yaml
+rules:
+  - id: PAY-FR-0001
+    statement: "A debit that receives no answer from the partner within the time limit MUST be held. It MUST NOT be retried."
+    status: proposed
+    partOf: PAY-F-01.01
+    authority: product-invariant
+    origin: [PAY-ADR-003]
+    decisionOwner: architects
+    scope: product
+    variesBy:
+      setting: debit.answer_seconds
+      bounds: "10 to 120"
+    validatedBy: [PAY-AT-0001]
+    implementedBy: [payments-service]
+```
+````
+
+## Facts on a file
+
+`id`, `title`, `type` (`root`, `epic`, `feature`), `status` and `decisionOwner` on every file.
+A feature adds `partOf` (its epic) and `release`. An epic and a feature add `work_item`.
+
+## Facts on a rule
 
 | Fact | Meaning |
 |---|---|
-| `id` | `SPEC-nnn`, the same as in the file name |
-| `title` | one line saying what the rule is about |
-| `type` | `invariant` (must never be broken), `rule`, `feature` or `quality` |
-| `status` | `draft`, `accepted`, `superseded` or `retired` |
-| `authority` | where its force comes from: `regulation`, `scheme`, `contract`, `product` or `customer`. When two rules meet, the higher one in this order wins |
-| `origin` | why the rule exists: the regulation, contract clause, incident or request behind it |
-| `owner` | who decides when this rule meets another: a team, or one person's username |
-| `scope` | `product` (every customer) or `customer` (one customer) |
-| `work_item` | the work package it belongs to, `OP#<number>` |
+| `id`, `statement` | The rule. Statements say MUST, MUST NOT or MAY; a statement with none of them obliges nobody and is refused |
+| `status` | `proposed` until its decision owner approves it, then `accepted`. A replaced rule becomes `superseded`; one that simply ends, `retired`. Rules are marked, never deleted |
+| `partOf` | The feature the rule belongs to |
+| `authority` | `regulation`, `scheme`, `contract`, `product-invariant`, `product-default` or `customer`. This is precedence, in that order: when two rules meet in one transaction, the higher wins |
+| `origin` | Why the rule exists: a regulation clause, a decision record, an agreement |
+| `decisionOwner` | Who may resolve a conflict or approve a change: a team or a username. `unassigned` only while the rule is `proposed` |
+| `scope` | `product`, or something narrower such as a channel |
+| `validatedBy` | The acceptance tests, invariants or fitness rules that prove it |
+| `supersedes` | A rule this one replaces. A later rule wins only through this link, and the replaced rule is marked `superseded` in the same merge request |
+| `dependsOn` | Rules or invariants this rule relies on; they must be in force |
+| `conflictsWith` | A known conflict: what with (`id`), how it was resolved (`resolution`) and by whom (`decidedBy`) |
+| `variesBy` | The `setting` a customer may vary and its `bounds`. A rule without it does not vary |
+| `implementedBy` | The components that implement it |
 
-Asked for by the kind of specification:
+An invariant carries `id`, `statement`, `authority`, `origin` and `validatedBy`.
 
-- An **invariant** names its test in `verified_by` (the file must exist) and has a section
-  `## Violation consequence`.
-- A specification that **replaces** another names it in `supersedes`. A newer rule overrides
-  an older one only this way, never by being newer. The replaced one is set to `status:
-  superseded` in the same merge request, so its owner approves the replacement.
-- A specification that **adds to** another names it in `extends`. Both stay in force.
-- A **customer's delta** lives in `customer/specs/deltas/DELTA-nnn-short-name.md` in the
-  customer's repository. It names the `customer`, the `product_version` it is a delta to, and
-  under `delta` what it `adds`, `changes` or `removes`. It does not restate the product.
+Priority (what is built first) is not on the rule: it is the feature's release and its Must,
+Should or Could. Priority never decides which rule wins.
 
-Sections every specification has: `## What must be true` (numbered statements, so tests and
-reviews can cite each one) and `## Within what bounds`.
+## A customer's differences
 
-Good to have, and reported as "not filled" until they are: `subject`, `bounds`, `depends_on`,
-`value`, `cost_of_delay`, `evidence`, `review`.
+A customer's differences are deltas in that customer's repository, under
+`customer/specs/deltas/<PRODUCT>-DELTA-nn-<name>.md`. A delta names the `customer`, the product
+`release` it is a delta to, and under `delta` the rules it `modifies`, `removes` or `adds`. It
+may modify a rule only inside that rule's `variesBy` bounds. It may not touch an invariant, nor
+remove a rule whose authority is `regulation` or `product-invariant`.
 
-## How specifications relate
+## Open points
 
-- Two accepted specifications on the same `subject` are not a conflict: one may extend the
-  other. If neither names the other (`extends`, `supersedes`, `depends_on`), the check asks
-  which it is, in a note. Whether what they say contradicts is for their owners.
-- A customer's delta may `change` a product rule only if that rule declares `bounds`, and may
-  never change or remove an `invariant`. Otherwise the rule's owner is asked first.
-- `extends` and `depends_on` point at rules in force (`draft` or `accepted`), and links never
-  run in a circle.
-- An invariant keeps its test: a merge request that deletes the file named in `verified_by`
-  is refused, even if it does not touch the specification.
+`[NEEDS CLARIFICATION D-<number>: ...]` marks a point a decision owner must settle. The number
+names the entry of `docs/decisions.md` that holds the default until it is settled.
 
 ## What happens in a merge request
 
 - The `spec-checks` job reads every specification the merge request adds or changes and lists
-  by name what is missing or does not fit the other specifications. The merge request cannot
-  merge until nothing is.
-- The `approval-gate` job asks for the approval of the specification's `owner`, in addition
-  to the architects team (`.gitlab/protected-paths.yml`). For a specification that already
-  exists, the owner is the one named on the target branch.
+  by name what is missing or does not fit: a fact on a file or on a rule, a work package that
+  is not that item's, a user story that belongs to another feature, an acceptance test nobody
+  defines, a rule replaced without being marked, a delta outside a rule's bounds. The merge
+  request cannot merge until nothing is missing. Things only an owner can judge are notes.
+- The `approval-gate` job asks for the approval of the architects team
+  (`.gitlab/protected-paths.yml`), of the file's decision owner, and of the decision owner of
+  every rule the change adds, alters or removes. For what already exists, the owner is the
+  one named before the change.
+- When a test derived from a specification fails, the code is wrong until the rule's owner
+  says the rule must change. Protected tests are never edited to pass.

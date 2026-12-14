@@ -119,7 +119,8 @@ class Simulation:
 
     def commit(self, api, branch: str, files: dict[str, str], message: str, start: str | None = None):
         body = {"branch": branch, "commit_message": message,
-                "actions": [{"action": "create", "file_path": p, "content": c} for p, c in files.items()]}
+                "actions": [{"action": "update" if p in getattr(self, "replaces", ()) else "create", "file_path": p, "content": c}
+                            for p, c in files.items()]}
         if start:
             body["start_branch"] = start
         return api.request("POST", self.project() + "/repository/commits", body)
@@ -336,88 +337,115 @@ class Simulation:
             self.record("P15", f"the merge request named work package OP#{item}: the planning tool shows it there",
                         "shown", "shown" if shown else "NOT SHOWN", shown)
 
-    def specification(self, number: int, consequence: bool = False, **facts) -> str:
-        """A complete specification in the form of docs/specs/README.md; `facts` replace or remove (None)."""
-        block = {"id": f"SPEC-{number}", "title": "A debit without an answer is held, not retried", "type": "rule",
-                 "status": "draft", "authority": "product", "origin": f"Simulation {self.run_id}",
-                 "owner": self.owner_team or "architects", "scope": "product", "work_item": f"OP#{number}", **facts}
-        block = {key: value for key, value in block.items() if value is not None}
-        return ("---\n" + yaml.safe_dump(block, sort_keys=False) + "---\n\n"
-                "## What must be true\n1. A debit that receives no answer within 30 seconds is held.\n\n"
-                "## Within what bounds\nDebits to external partners.\n"
-                + ("\n## Violation consequence\nA customer is charged twice.\n" if consequence else ""))
+    def spec_files(self, number: int, rules: list[dict] | None = None, story_parent: str | None = None,
+                   work_item: bool = True, extra: dict | None = None) -> dict[str, str]:
+        """A feature specification in the form of docs/specs/README.md, with the roadmap index
+        that goes with it: one epic, one feature, one user story with one acceptance test."""
+        epic, feature, story, test = f"SIM-EP-{number}", f"SIM-F-{number}.01", f"SIM-US-{number}.01.01", f"SIM-AT-{number}"
+        path = f"docs/specs/{epic}/{feature}.md"
+        index = {
+            epic: {"work_item": number * 10, "type": "Epic"},
+            feature: {"work_item": number * 10 + 1, "type": "Feature", "parent": epic, "spec": path},
+            story: {"work_item": number * 10 + 2, "type": "User story", "parent": story_parent or feature,
+                    "spec": f"{path}#{story}"},
+        }
+        facts = {"id": feature, "title": "Hold a debit that gets no answer", "type": "feature", "partOf": epic,
+                 "release": "1.0", "status": "proposed", "decisionOwner": "architects"}
+        if work_item:
+            facts["work_item"] = f"OP#{number * 10 + 1}"
+        rules = [self.spec_rule(number)] if rules is None else rules
+        text = ("---\n" + yaml.safe_dump(facts, sort_keys=False) + "---\n\n"
+                f"# {feature}\n\n## User stories and acceptance tests\n\n### {story} (OP#{number * 10 + 2})\n\n"
+                "As an operations officer, I want a debit without an answer to be held.\n\n"
+                f"**{test}**\n\n- GIVEN a debit sent to a partner\n- WHEN no answer arrives in time\n"
+                "- THEN the debit is held and is not sent again\n\n## Rules\n\n```yaml\n"
+                + yaml.safe_dump({"rules": rules}, sort_keys=False) + "```\n")
+        return {"docs/specs/work-items.yaml": yaml.safe_dump({"product": "Simulation", "project": "simulation", "items": index},
+                                                             sort_keys=False),
+                path: text, **(extra or {})}
+
+    def spec_rule(self, number: int, **facts) -> dict:
+        rule = {"id": f"SIM-FR-{number}", "statement": "A debit that receives no answer in time MUST be held. It MUST NOT be retried.",
+                "status": "proposed", "partOf": f"SIM-F-{number}.01", "authority": "product-default",
+                "origin": [f"Simulation {self.run_id}"], "decisionOwner": self.owner_team or "architects", "scope": "product",
+                "validatedBy": [f"SIM-AT-{number}"], **facts}
+        return {key: value for key, value in rule.items() if value is not None}
+
+    def spec_request(self, number: int, title: str, files: dict) -> int:
+        # A product that already has its roadmap index gets the simulation's own in its place, on the branch only.
+        self.replaces = {path for path in files if path == "docs/specs/work-items.yaml" and self.admin.find(
+            self.project() + "/repository/files/" + quote(path), {"ref": "main"})}
+        try:
+            return self.spec_open(number, title, files)
+        finally:
+            self.replaces = set()
+
+    def spec_open(self, number: int, title: str, files: dict) -> int:
+        return self.open_mr(self.developer, f"chore/WP-{number}-spec-{self.run_id}", f"OP#{number} {title}",
+                            self.block(number), self.LABELS, files)
 
     def specs(self) -> None:
         self.out("\nSpecifications (each waits for a pipeline)")
-        rid, dev = self.run_id, self.developer
-        # An invariant with no owner, no origin, no test and no consequence.
-        incomplete = self.open_mr(dev, f"chore/WP-9021-spec-{rid}", "OP#9021 A specification with things missing",
-                                  self.block(9021), self.LABELS,
-                                  {f"docs/specs/SPEC-9021-sim-{rid}.md":
-                                   self.specification(9021, type="invariant", owner=None, origin=None)})
-        complete = self.open_mr(dev, f"chore/WP-9022-spec-{rid}", "OP#9022 A complete specification",
-                                self.block(9022), self.LABELS,
-                                {f"docs/specs/SPEC-9022-sim-{rid}.md": self.specification(9022)})
+        dev = self.developer
+        # No work package on the feature; a rule with no owner and no proof, whose statement obliges nobody.
+        incomplete = self.spec_request(9021, "A specification with things missing", self.spec_files(
+            9021, work_item=False, rules=[self.spec_rule(9021, decisionOwner=None, validatedBy=None,
+                                                         statement="A debit without an answer is held.")]))
+        complete = self.spec_request(9022, "A complete specification", self.spec_files(9022))
+        stray = self.spec_request(9023, "A user story the roadmap places in another feature",
+                                  self.spec_files(9023, story_parent="SIM-F-9023.02"))
         jobs = self.jobs(incomplete)
         self.status("S1", "a specification with things missing", SPECS, "failed",
                     jobs.get(SPECS, jobs.get("", {})).get("status", "missing"))
         log = self.job_log(self.pid, jobs[SPECS]["id"]) if SPECS in jobs else ""
-        expected = ["owner:", "origin:", "verified_by:", "Violation consequence"]
+        expected = ["work_item:", "decisionOwner:", "validatedBy:", "says no MUST"]
         named = [word for word in expected if word in log]
         self.record("S2", "the job's log names each thing that is missing", "names " + ", ".join(expected),
                     "names " + (", ".join(named) or "nothing"), named == expected)
-        self.status("S3", "a complete specification", SPECS, "success", self.job_status(complete, SPECS))
-        if not self.owner:
-            self.out("        no team other than developers and architects has a member to own a specification; "
+        self.status("S3", "a complete specification, held to its roadmap items", SPECS, "success", self.job_status(complete, SPECS))
+        if self.owner:
+            self.approve(complete, self.architect)
+            self.status("S4", f"its rule names {self.owner_team} as decision owner; approved only by the architect {self.architect}",
+                        GATE, "failed", self.rerun(complete, GATE, dev))
+            self.approve(complete, self.owner)
+            self.status("S5", f"after {self.owner} ({self.owner_team}) approves as well", GATE, "success",
+                        self.rerun(complete, GATE, dev))
+        else:
+            self.out("        no team other than developers and architects has a member to own a rule; "
                      "the owner's approval is not simulated")
-            return
-        self.approve(complete, self.architect)
-        self.status("S4", f"it names {self.owner_team} as decision owner; approved only by the architect {self.architect}",
-                    GATE, "failed", self.rerun(complete, GATE, dev))
-        self.approve(complete, self.owner)
-        self.status("S5", f"after {self.owner} ({self.owner_team}) approves as well", GATE, "success",
-                    self.rerun(complete, GATE, dev))
-
-    def spec_relations(self) -> None:
-        self.out("\nHow specifications relate (each waits for a pipeline)")
-        rid, dev = self.run_id, self.developer
-
-        def path(number: int, kind: str = "SPEC") -> str:
-            folder = "docs/specs" if kind == "SPEC" else "customer/specs/deltas"
-            return f"{folder}/{kind}-{number}-sim-{rid}.md"
-
-        def request(number: int, title: str, files: dict) -> int:
-            return self.open_mr(dev, f"chore/WP-{number}-spec-{rid}", f"OP#{number} {title}", self.block(number),
-                                self.LABELS, files)
-
-        accepted = {"status": "accepted", "subject": f"sim.debits.{rid}"}
-        both = request(9023, "A rule replaced, the old one left in force", {
-            path(9023): self.specification(9023, **accepted),
-            path(9024): self.specification(9024, **accepted, supersedes=["SPEC-9023"])})
-        replaced = request(9025, "A rule replaced, the old one marked", {
-            path(9025): self.specification(9025, **{**accepted, "status": "superseded"}),
-            path(9026): self.specification(9026, **accepted, supersedes=["SPEC-9025"])})
-        extended = request(9027, "A rule extended by another on the same subject", {
-            path(9027): self.specification(9027, **accepted),
-            path(9028): self.specification(9028, **accepted, extends=["SPEC-9027"])})
-        test = f"tests/acceptance/sim-{rid}-spec-9029.txt"
-        varied = request(9029, "A customer's delta that changes an invariant", {
-            test: "stands for the test of the invariant\n",
-            path(9029): self.specification(9029, consequence=True, **accepted, type="invariant", verified_by=[test]),
-            path(9030, "DELTA"): self.specification(9030, id="DELTA-9030", scope="customer", authority="customer",
-                                                    customer="sim-bank", product_version="1.0",
-                                                    delta={"changes": ["SPEC-9029"]})})
-        self.status("S6", "a rule is replaced while the old one stays accepted", SPECS, "failed", self.job_status(both, SPECS))
-        self.status("S7", "a rule is replaced and the old one is marked superseded", SPECS, "success",
-                    self.job_status(replaced, SPECS))
-        self.status("S8", "a rule extends another on the same subject; both stay in force", SPECS, "success",
-                    self.job_status(extended, SPECS))
-        jobs = self.jobs(varied)
-        self.status("S9", "a customer's delta changes an invariant of the product", SPECS, "failed",
+        jobs = self.jobs(stray)
+        self.status("S6", "a user story with a real work package, which the roadmap places in another feature", SPECS, "failed",
                     jobs.get(SPECS, {}).get("status", "missing"))
         log = self.job_log(self.pid, jobs[SPECS]["id"]) if SPECS in jobs else ""
-        said = "is an invariant; no customer's delta may change it" in log
-        self.record("S10", "the job's log says why, and whom to ask", "names the invariant and its owner",
+        said = "belongs to SIM-F-9023.02 in the roadmap, not to SIM-F-9023.01" in log
+        self.record("S7", "the job's log says where the story belongs", "names both features", "named" if said else "not named", said)
+
+    def spec_relations(self) -> None:
+        self.out("\nHow rules relate (each waits for a pipeline)")
+        accepted = {"status": "accepted"}
+
+        def pair(number: int, old_status: str) -> dict:
+            return self.spec_files(number, rules=[
+                self.spec_rule(number, **accepted, supersedes=[f"SIM-FR-{number}9"]),
+                self.spec_rule(number, id=f"SIM-FR-{number}9", status=old_status)])
+
+        both = self.spec_request(9024, "A rule replaced, the old one left in force", pair(9024, "accepted"))
+        replaced = self.spec_request(9025, "A rule replaced, the old one marked", pair(9025, "superseded"))
+        delta = ("---\n" + yaml.safe_dump({
+            "id": "SIM-DELTA-9026", "title": "A customer's own time limit", "type": "delta", "status": "proposed",
+            "decisionOwner": "architects", "customer": "sim-bank", "release": "1.0",
+            "delta": {"modifies": ["SIM-FR-9026"]}}, sort_keys=False) + "---\n\n# A customer's own time limit\n")
+        varied = self.spec_request(9026, "A customer's delta that changes a rule which does not vary", self.spec_files(
+            9026, extra={f"customer/specs/deltas/SIM-DELTA-9026-sim-{self.run_id}.md": delta}))
+        self.status("S8", "a rule is replaced while the old one stays accepted", SPECS, "failed", self.job_status(both, SPECS))
+        self.status("S9", "a rule is replaced and the old one is marked superseded", SPECS, "success",
+                    self.job_status(replaced, SPECS))
+        jobs = self.jobs(varied)
+        self.status("S10", "a customer's delta changes a rule that names nothing a customer may vary", SPECS, "failed",
+                    jobs.get(SPECS, {}).get("status", "missing"))
+        log = self.job_log(self.pid, jobs[SPECS]["id"]) if SPECS in jobs else ""
+        said = "names nothing a customer may vary" in log and "Its owner" in log
+        self.record("S11", "the job's log says why, and whom to ask", "names the rule and its owner",
                     "named" if said else "not named", said)
 
     def release(self) -> None:

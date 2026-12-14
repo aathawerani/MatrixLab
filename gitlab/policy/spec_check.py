@@ -3,22 +3,32 @@
 
     python3 spec_check.py        inside a merge request pipeline, in a checkout of the repository
 
-A specification is a markdown file with a block of facts at its top (between two `---` lines)
-and a few named sections below it. This job reads every specification the merge request adds
-or changes and says, by name, what is missing or malformed. Anything missing fails the job, so
-the merge request cannot merge until the specification is complete. Things worth a look but
-not required (the value fields, wording that no test could fail) are listed as notes.
+Specifications live in `docs/specs/` and are written at three levels:
 
-What it checks is the *form* (is everything there that a reviewer and an agent need) and the
-*relations* between specifications: a rule is replaced only by naming it, and the replaced one
-is then marked so; an extension builds on a rule that is in force; a customer's delta changes
-only what the product allows to vary and never an invariant; links do not run in circles or
-into retired rules; an invariant keeps its test. A merge request that breaks one of these in a
-specification it does not itself touch (it deletes a test, say) is refused as well.
+    root/<ID>-<name>.md      what holds for the whole product; carries the invariants
+    <EPIC>/README.md         a module of the product: its value, its conditions, its features
+    <EPIC>/<FEATURE>.md      one feature: its user stories, their acceptance tests, its rules
 
-Whether two rules contradict each other in what they *say* cannot be decided by a rule like
-these. Two specifications on the same subject with no declared relation are pointed out, and
-their owner decides.
+The unit is the rule, not the file. Every rule and invariant has an ID of its own and says
+where its force comes from (`authority`), why it exists (`origin`), who decides when it
+meets another rule (`decisionOwner`) and what proves it (`validatedBy`).
+
+This job reads every specification the merge request adds or changes and says, by name,
+what is missing or does not fit:
+
+  - the facts each file and each rule must carry;
+  - the roadmap: a feature and each of its user stories name their work package, and
+    `docs/specs/work-items.yaml` (written by openproject/roadmap.py) must agree that the
+    number is that item's and that the story belongs to that feature;
+  - the relations between rules: one replaces another only by naming it, what a rule relies
+    on is in force, links do not run in circles, every acceptance test a rule names exists;
+  - a customer's delta changes only what a rule lets vary.
+
+Anything missing fails the job, so the merge request cannot merge. Things only an owner can
+judge are listed as notes. A merge request that breaks a specification it does not itself
+touch (it removes an acceptance test a rule relies on) is refused as well.
+
+Whether two rules contradict each other in what they say is not decided here.
 
 The job cannot be edited from a product repository: the pipeline that runs it lives in the
 platform's policy project. Which files changed is asked from GitLab with the job's own token.
@@ -27,7 +37,6 @@ Needs Python 3 and PyYAML.
 """
 from __future__ import annotations
 
-import datetime
 import json
 import os
 import re
@@ -39,90 +48,52 @@ from pathlib import Path
 
 import yaml
 
-PRODUCT_DIR, DELTA_DIR = "docs/specs/", "customer/specs/deltas/"
-FILE_NAME = re.compile(r"^((?:SPEC|DELTA)-\d{3,})(-[a-z0-9]+)*\.md$")
+SPEC_DIR, DELTA_DIR = "docs/specs/", "customer/specs/deltas/"
+INDEX, DECISIONS, SUPERSEDED = "docs/specs/work-items.yaml", "docs/decisions.md", "docs/adr/SUPERSEDED.md"
 FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", re.S)
-SECTION = re.compile(r"^##[ \t]+(.+?)[ \t]*$", re.M)
-NUMBERED = re.compile(r"^[ \t]*\d+[.)][ \t]+(\S.*)$", re.M)
-WORK_ITEM = re.compile(r"^OP#\d+$")
-SPEC_ID = re.compile(r"^(SPEC|DELTA)-\d{3,}$")
+YAML_BLOCK = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
+STORY = re.compile(r"^###[ \t]+([A-Z][A-Z0-9]*-US-[\d.]+)\b(.*)$", re.M)
+HEADING = re.compile(r"^#{1,3}[ \t]+\S", re.M)
+TEST = re.compile(r"^\*\*([A-Z][A-Z0-9]*-AT-\d+)\*\*", re.M)
+WORK_ITEM = re.compile(r"\bOP#(\d+)\b")
+MARKER = re.compile(r"\[NEEDS CLARIFICATION\b([^\]]*)\]")
+DECISION = re.compile(r"\bD-\d+\b")
+ID = re.compile(r"^[A-Z][A-Z0-9]*-(EP|F|US|FR|INV|AT|GR|QA|ROOT|ADR|DELTA|CON)-[A-Z0-9.-]+$")
+OBLIGATION = re.compile(r"\bMUST(?: NOT)?\b|\bMAY\b")
 
-TYPES = ("invariant", "rule", "feature", "quality")
-STATUSES = ("draft", "accepted", "superseded", "retired")
-# Highest first: when two rules meet, the higher authority wins (a regulation outranks a request).
-AUTHORITIES = ("regulation", "scheme", "contract", "product", "customer")
-SCOPES = ("product", "customer")
+KINDS = {"root": "ROOT", "epic": "EP", "feature": "F", "delta": "DELTA"}
+STATUSES = ("proposed", "accepted", "superseded", "retired")
+IN_FORCE = ("proposed", "accepted")
+# Highest first: when two rules meet in one transaction, the higher authority wins.
+AUTHORITIES = ("regulation", "scheme", "contract", "product-invariant", "product-default", "customer")
+FIXED = ("regulation", "product-invariant")        # a customer's delta never changes these unless they say how
+UNASSIGNED = "unassigned"
 
-REQUIRED = {
-    "id": "its number, the same as in the file name (SPEC-017)",
-    "title": "one line saying what the rule is about",
-    "type": "one of " + ", ".join(TYPES),
+FILE_FACTS = {
+    "id": "its ID, the same as in the file's name",
+    "title": "one line saying what it is about",
+    "type": "one of " + ", ".join(KINDS),
     "status": "one of " + ", ".join(STATUSES),
+    "decisionOwner": f"who decides: a team or a username ({UNASSIGNED} only while it is proposed)",
+}
+FEATURE_FACTS = {"partOf": "the epic it belongs to", "release": "the release it is planned for"}
+DELTA_FACTS = {"customer": "which customer the delta is for", "release": "the product release it is a delta to"}
+RULE_FACTS = {
+    "id": "its ID (PAY-FR-0012)",
+    "statement": "the rule, with MUST, MUST NOT or MAY",
+    "status": "one of " + ", ".join(STATUSES),
+    "partOf": "the feature it belongs to",
     "authority": "where its force comes from, one of " + ", ".join(AUTHORITIES),
-    "origin": "why the rule exists: the regulation, contract clause, incident or request behind it",
-    "owner": "who decides when this rule meets another: a team, or one person's username",
-    "scope": "product (every customer) or customer (one customer)",
-    "work_item": "the work package it belongs to, as OP#<number>",
+    "origin": "why it exists: a regulation clause, a decision record, an agreement",
+    "decisionOwner": f"who decides when it meets another rule ({UNASSIGNED} only while it is proposed)",
+    "scope": "product, or something narrower such as a channel",
+    "validatedBy": "the acceptance tests, invariants or fitness rules that prove it",
 }
-OPTIONAL = {
-    "subject": "what it governs, in a few dotted words (payments.idempotency), so related rules find each other",
-    "bounds": "what a customer may vary, and within which limits",
-    "depends_on": "other specifications this one relies on",
-    "value": "what it is worth, and to whom",
-    "cost_of_delay": "what waiting costs",
-    "evidence": "what shows that the problem is real, and that this solves it",
-    "review": "when it is looked at again, by whom, and what is expected by then",
-}
-CONDITIONAL = ("verified_by", "supersedes", "extends", "customer", "product_version", "delta")
-LINKS = ("supersedes", "extends", "depends_on")
-IN_FORCE = ("draft", "accepted")
-SECTIONS = {
-    "what must be true": "the rule itself, as numbered statements",
-    "within what bounds": "where it applies and where it does not",
-}
-CONSEQUENCE = "violation consequence"
+INVARIANT_FACTS = {key: RULE_FACTS[key] for key in ("id", "statement", "authority", "origin", "validatedBy")}
+RULE_OPTIONAL = ("dependsOn", "supersedes", "conflictsWith", "variesBy", "implementedBy")
 # Wording that no test can fail. Reported, not refused: a person decides whether it matters.
 VAGUE = ("appropriate", "as needed", "as required", "easy", "easily", "efficient", "etc", "fast", "flexible",
          "intuitive", "quickly", "reasonable", "robust", "seamless", "simple", "user-friendly", "where possible")
-
-
-class Spec:
-    def __init__(self, path: str, text: str):
-        self.path, self.text = path, text
-        self.name = path.rsplit("/", 1)[-1]
-        self.delta = path.startswith(DELTA_DIR)
-        self.facts: dict | None = None
-        self.sections: dict[str, str] = {}
-        self.problem: str | None = None
-        found = FRONT.match(text)
-        if not found:
-            self.problem = "the file does not start with a block of facts between two --- lines"
-            return
-        try:
-            facts = yaml.safe_load(found.group(1))
-        except yaml.YAMLError as exc:
-            mark = getattr(exc, "problem_mark", None)
-            self.problem = "the block of facts is not valid YAML" + (f" (line {mark.line + 2})" if mark else "")
-            return
-        if not isinstance(facts, dict):
-            self.problem = "the block of facts is empty"
-            return
-        self.facts = facts
-        body = found.group(2)
-        heads = list(SECTION.finditer(body))
-        for index, head in enumerate(heads):
-            end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
-            self.sections[head.group(1).strip().lower()] = body[head.end():end].strip()
-
-    @property
-    def id(self) -> str | None:
-        value = (self.facts or {}).get("id")
-        return value if isinstance(value, str) else None
-
-
-def is_spec(path: str) -> bool:
-    return (path.startswith(PRODUCT_DIR) or path.startswith(DELTA_DIR)) and path.endswith(".md") \
-        and path.rsplit("/", 1)[-1].lower() != "readme.md"
 
 
 def filled(value) -> bool:
@@ -133,243 +104,447 @@ def as_list(value) -> list:
     return value if isinstance(value, list) else ([] if value is None else [value])
 
 
-def check_spec(spec: Spec, ids: dict[str, list[str]], exists, teams: dict[str, list[str]]) -> tuple[list[str], list[str]]:
-    """(missing, notes) for one specification. `ids`: id -> paths that carry it, in the whole
-    repository. `exists(path)`: is this file in the repository. `teams`: team -> members."""
-    missing: list[str] = []
-    notes: list[str] = []
-    if not FILE_NAME.match(spec.name):
-        missing.append(f"file name: '{spec.name}' is not SPEC-<number>-<short-name>.md "
-                       "(DELTA-<number>-... for a customer's delta; lowercase, hyphens)")
-    if spec.facts is None:
-        missing.append(spec.problem)
-        return missing, notes
-    facts = spec.facts
+def is_spec(path: str) -> bool:
+    """A file this job judges: under docs/specs/ in root/ or an epic's folder, or a customer's delta."""
+    if not path.endswith(".md"):
+        return False
+    if path.startswith(DELTA_DIR):
+        return path.rsplit("/", 1)[-1].lower() != "readme.md"
+    return path.startswith(SPEC_DIR) and path.count("/") == 3
 
-    for field, meaning in REQUIRED.items():
+
+class Spec:
+    """One specification file: its facts, and the rules, invariants, stories and tests in it."""
+
+    def __init__(self, path: str, text: str):
+        self.path, self.text = path, text
+        self.folder, self.name = path.split("/")[-2], path.rsplit("/", 1)[-1]
+        self.facts: dict | None = None
+        self.problems: list[str] = []
+        self.rules: list[dict] = []
+        self.invariants: list[dict] = []
+        self.stories: dict[str, dict] = {}       # story ID -> {"work_item": number or None, "tests": [...]}
+        self.tests: list[str] = []
+        found = FRONT.match(text)
+        if not found:
+            self.problems.append("the file does not start with a block of facts between two --- lines")
+            return
+        try:
+            facts = yaml.safe_load(found.group(1))
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            self.problems.append("the block of facts is not valid YAML" + (f" (line {mark.line + 2})" if mark else ""))
+            return
+        if not isinstance(facts, dict):
+            self.problems.append("the block of facts is empty")
+            return
+        self.facts, body = facts, found.group(2)
+        for number, block in enumerate(YAML_BLOCK.findall(body), 1):
+            try:
+                data = yaml.safe_load(block)
+            except yaml.YAMLError:
+                self.problems.append(f"yaml block {number} is not valid YAML")
+                continue
+            if isinstance(data, dict):
+                self.rules += [r for r in as_list(data.get("rules")) if isinstance(r, dict)]
+                self.invariants += [r for r in as_list(data.get("invariants")) if isinstance(r, dict)]
+        self.tests = TEST.findall(body)
+        heads = list(STORY.finditer(body))
+        for index, head in enumerate(heads):
+            nxt = HEADING.search(body, head.end())
+            end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
+            end = min(end, nxt.start()) if nxt else end
+            number = WORK_ITEM.search(head.group(2))
+            self.stories[head.group(1)] = {"work_item": int(number.group(1)) if number else None,
+                                           "tests": TEST.findall(body[head.end():end])}
+
+    @property
+    def id(self) -> str | None:
+        value = (self.facts or {}).get("id")
+        return value if isinstance(value, str) else None
+
+    @property
+    def kind(self) -> str | None:
+        value = (self.facts or {}).get("type")
+        return value if value in KINDS else None
+
+    def markers(self) -> list[str]:
+        return MARKER.findall(self.text)
+
+
+class Repository:
+    """Everything the specifications of one repository say, looked up by ID."""
+
+    def __init__(self, files: dict[str, str], exists=lambda path: False):
+        self.exists = exists
+        self.specs = {path: Spec(path, text) for path, text in sorted(files.items()) if is_spec(path)}
+        self.items: dict[str, tuple[Spec, dict, str]] = {}       # rule or invariant ID -> (file, facts, "rule"|"invariant")
+        self.places: dict[str, list[str]] = {}                   # any ID -> the files that define it
+        for spec in self.specs.values():
+            if spec.id:
+                self.places.setdefault(spec.id, []).append(spec.path)
+            for kind, entries in (("rule", spec.rules), ("invariant", spec.invariants)):
+                for entry in entries:
+                    name = entry.get("id")
+                    if isinstance(name, str):
+                        self.places.setdefault(name, []).append(spec.path)
+                        self.items.setdefault(name, (spec, entry, kind))
+            for name in [*spec.stories, *spec.tests]:
+                self.places.setdefault(name, []).append(spec.path)
+        index = files.get(INDEX)
+        self.index: dict | None = None
+        self.index_problem: str | None = None
+        if index is not None:
+            try:
+                data = yaml.safe_load(index)
+                self.index = data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), dict) else None
+            except yaml.YAMLError:
+                data = None
+            if self.index is None:
+                self.index_problem = f"{INDEX} is not a roadmap index (it is written by openproject/roadmap.py)"
+        self.decisions = set(DECISION.findall(files.get(DECISIONS, "")))
+        # Decision records an earlier design made and a later one changed: ID -> what became of it.
+        self.changed_records = {m.group(1): m.group(2).strip() for m in re.finditer(
+            r"^\|[ \t]*([A-Z][A-Z0-9]*-ADR-[A-Z0-9-]+)[ \t]*\|.*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*$", files.get(SUPERSEDED, ""), re.M)}
+        self.used_tests = {str(name) for _, entry, _ in self.items.values() for name in as_list(entry.get("validatedBy"))}
+
+    def status(self, name: str) -> str | None:
+        found = self.items.get(name)
+        if not found:
+            return None
+        spec, entry, kind = found
+        return str(entry.get("status") or (spec.facts or {}).get("status") or "accepted") if kind == "rule" else "accepted"
+
+
+# ------------------------------------------------------------------ one file
+
+def check_roadmap(repo: Repository, spec: Spec, missing: list[str], notes: list[str]) -> None:
+    """A feature (or an epic) names its work package, and the index agrees it is that item's."""
+    facts, kind = spec.facts, spec.kind
+    wanted = "Epic" if kind == "epic" else "Feature"
+    if repo.index is None:
+        missing.append(repo.index_problem or
+                       f"{INDEX} is not in the repository. The roadmap comes first: load it into OpenProject "
+                       "(openproject/roadmap.py) and add the index it writes, then the specification")
+        return
+    cited = WORK_ITEM.fullmatch(str(facts.get("work_item") or "").strip())
+    entry = repo.index.get(spec.id) if spec.id else None
+    if not cited:
+        missing.append("work_item: the work package of this " + kind + ", as OP#<number>"
+                       + (f" (the roadmap says OP#{entry['work_item']})" if isinstance(entry, dict) and entry.get("work_item") else ""))
+    if not isinstance(entry, dict):
+        if spec.id:
+            missing.append(f"roadmap: {spec.id} is not an item of the roadmap ({INDEX}). A specification is written "
+                           "for a roadmap item; add the item to the roadmap first")
+        return
+    if entry.get("type") != wanted:
+        missing.append(f"roadmap: {spec.id} is a {entry.get('type')} in the roadmap, and this file is {'an' if kind == 'epic' else 'a'} {kind}")
+    if cited and int(cited.group(1)) != entry.get("work_item"):
+        missing.append(f"work_item: OP#{cited.group(1)} is not the work package of {spec.id}; the roadmap says OP#{entry.get('work_item')}")
+    placed = str(entry.get("spec") or "").split("#")[0]
+    if placed and placed != spec.path:
+        missing.append(f"roadmap: the roadmap places {spec.id} in {placed}, not in this file")
+    if kind == "feature" and filled(facts.get("partOf")) and entry.get("parent") != facts.get("partOf"):
+        missing.append(f"partOf: is {facts.get('partOf')}, but in the roadmap {spec.id} belongs to {entry.get('parent')}")
+    if kind != "feature":
+        return
+    for story, found in spec.stories.items():
+        item = repo.index.get(story)
+        if not isinstance(item, dict):
+            missing.append(f"{story}: is not an item of the roadmap; a user story is added to the roadmap first")
+            continue
+        if item.get("type") != "User story":
+            missing.append(f"{story}: is a {item.get('type')} in the roadmap, not a user story")
+        if item.get("parent") != spec.id:
+            missing.append(f"{story}: belongs to {item.get('parent')} in the roadmap, not to {spec.id}; "
+                           "it is specified in that feature's file")
+        if found["work_item"] is None:
+            missing.append(f"{story}: its heading names no work package; write ### {story} (OP#{item.get('work_item')})")
+        elif found["work_item"] != item.get("work_item"):
+            missing.append(f"{story}: OP#{found['work_item']} is not its work package; the roadmap says OP#{item.get('work_item')}")
+    absent = sorted(name for name, item in repo.index.items() if isinstance(item, dict)
+                    and item.get("type") == "User story" and item.get("parent") == spec.id and name not in spec.stories)
+    if absent:
+        notes.append(f"the roadmap has user stories of {spec.id} that this file does not specify yet: {', '.join(absent)}")
+
+
+def check_file(repo: Repository, spec: Spec, teams: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    """(missing, notes) for what the file itself must carry. Rules are judged one by one elsewhere."""
+    missing, notes = list(spec.problems), []
+    if spec.facts is None:
+        return missing, notes
+    facts, kind = spec.facts, spec.kind
+    for field, meaning in FILE_FACTS.items():
         if not filled(facts.get(field)):
             missing.append(f"{field}: {meaning}")
-    for field, allowed in (("type", TYPES), ("status", STATUSES), ("authority", AUTHORITIES), ("scope", SCOPES)):
-        value = facts.get(field)
-        if filled(value) and value not in allowed:
-            missing.append(f"{field}: is {value!r}; use one of {', '.join(allowed)}")
-
-    spec_id = facts.get("id")
-    if filled(spec_id):
-        if not (isinstance(spec_id, str) and SPEC_ID.match(spec_id)):
-            missing.append(f"id: is {spec_id!r}; use SPEC-<number> (DELTA-<number> for a customer's delta)")
-        else:
-            if not spec.name.startswith(spec_id + "-") and spec.name != spec_id + ".md":
-                missing.append(f"id: the file is named {spec.name} but says id: {spec_id}")
-            if spec_id.startswith("DELTA") != spec.delta:
-                missing.append(f"id: {spec_id} in {spec.path}; a product's specifications are SPEC-<number> in "
-                               f"{PRODUCT_DIR}, a customer's deltas are DELTA-<number> in {DELTA_DIR}")
-            others = [p for p in ids.get(spec_id, []) if p != spec.path]
-            if others:
-                missing.append(f"id: {spec_id} is already the id of {', '.join(others)}")
-    work_item = facts.get("work_item")
-    if filled(work_item) and not (isinstance(work_item, str) and WORK_ITEM.match(work_item)):
-        missing.append(f"work_item: is {work_item!r}; write it as OP#<number>")
-    owner = facts.get("owner")
-    if filled(owner) and teams:
-        people = {member for members in teams.values() for member in members}
-        if owner not in teams and owner not in people:
-            missing.append(f"owner: {owner!r} is neither a team nor a person in the platform file "
-                           f"(teams: {', '.join(sorted(teams))})")
-
-    # What the kind of specification asks for.
-    if facts.get("type") == "invariant":
-        tests = as_list(facts.get("verified_by"))
-        if not tests:
-            missing.append("verified_by: an invariant names the test file that fails when it is broken")
-        for test in tests:
-            if not (isinstance(test, str) and exists(test)):
-                missing.append(f"verified_by: {test!r} is not a file in this repository")
-        if not spec.sections.get(CONSEQUENCE):
-            missing.append("section '## Violation consequence': what happens, and to whom, when the invariant is broken")
-    for link in LINKS:
-        for other in as_list(facts.get(link)):
-            if other == spec_id:
-                missing.append(f"{link}: {other} names itself")
-
-    if spec.delta:
-        if facts.get("scope") == "product":
-            missing.append("scope: a delta belongs to one customer; write scope: customer")
-        for field, meaning in (("customer", "which customer the delta is for"),
-                               ("product_version", "the product version it is a delta to, for example \"1.8\"")):
-            if not filled(facts.get(field)):
-                missing.append(f"{field}: {meaning}")
-        delta = facts.get("delta")
-        named = {k: as_list((delta or {}).get(k)) for k in ("adds", "changes", "removes")} if isinstance(delta, dict) else {}
-        if not any(named.values()):
-            missing.append("delta: what it does to the product's rules: adds, changes or removes (a list of each)")
-        if isinstance(delta, dict) and set(delta) - {"adds", "changes", "removes"}:
-            missing.append(f"delta: only adds, changes and removes are understood, not "
-                           f"{', '.join(sorted(set(delta) - {'adds', 'changes', 'removes'}))}")
-    elif facts.get("scope") == "customer":
-        missing.append(f"scope: customer, but the file is in {PRODUCT_DIR}; a customer's rules are deltas in {DELTA_DIR}")
-
-    for section, meaning in SECTIONS.items():
-        if not spec.sections.get(section):
-            missing.append(f"section '## {section.capitalize()}': {meaning}")
-    statements = NUMBERED.findall(spec.sections.get("what must be true", ""))
-    if spec.sections.get("what must be true") and not statements:
-        missing.append("section '## What must be true': write the rule as numbered statements (1. ...), "
-                       "so that tests and reviews can cite each one")
-
-    # Worth a look, not required.
-    unknown = sorted(set(facts) - set(REQUIRED) - set(OPTIONAL) - set(CONDITIONAL))
-    if unknown:
-        notes.append(f"not understood and ignored: {', '.join(unknown)} (a typing mistake?)")
-    empty = [field for field in OPTIONAL if not filled(facts.get(field))]
-    if empty:
-        notes.append("not filled: " + ", ".join(empty))
-    review = facts.get("review")
-    if isinstance(review, dict) and isinstance(review.get("date"), datetime.date) and review["date"] < datetime.date.today():
-        notes.append(f"review: the review date {review['date']} has passed")
-    for number, statement in enumerate(statements, 1):
-        words = [w for w in VAGUE if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", statement, re.I)]
-        if words:
-            notes.append(f"statement {number} says {', '.join(repr(w) for w in words)}: could a test fail it?")
+    if filled(facts.get("type")) and kind is None:
+        missing.append(f"type: is {facts.get('type')!r}; use one of {', '.join(KINDS)}")
+    if filled(facts.get("status")) and facts.get("status") not in STATUSES:
+        missing.append(f"status: is {facts.get('status')!r}; use one of {', '.join(STATUSES)}")
+    check_owner(facts, teams, "", missing)
+    name = spec.id
+    if name and kind:
+        found = ID.match(name)
+        if not found or found.group(1) != KINDS[kind]:
+            missing.append(f"id: {name!r} is not the ID of {'an' if kind == 'epic' else 'a'} {kind} (<PRODUCT>-{KINDS[kind]}-...)")
+        others = [p for p in repo.places.get(name, []) if p != spec.path]
+        if others:
+            missing.append(f"id: {name} is already used in {', '.join(sorted(set(others)))}")
+        in_delta = spec.path.startswith(DELTA_DIR)
+        if (kind == "delta") != in_delta:
+            missing.append(f"type: a delta lives in {DELTA_DIR} of the customer's repository, and only deltas do")
+        elif kind == "epic" and (spec.name != "README.md" or spec.folder != name):
+            missing.append(f"file: an epic is specified in {SPEC_DIR}{name}/README.md")
+        elif kind == "feature" and spec.name != name + ".md":
+            missing.append(f"file: the feature {name} is specified in a file named {name}.md")
+        elif kind == "feature" and filled(facts.get("partOf")) and spec.folder != facts.get("partOf"):
+            missing.append(f"file: {name} is part of {facts.get('partOf')}, so it lives in {SPEC_DIR}{facts.get('partOf')}/")
+        elif kind in ("root", "delta") and not spec.name.startswith(name):
+            missing.append(f"file: the file's name starts with its ID ({name}-<short-name>.md)")
+        elif kind == "root" and spec.folder != "root":
+            missing.append(f"file: a root specification lives in {SPEC_DIR}root/")
+    for field, meaning in {"feature": FEATURE_FACTS, "delta": DELTA_FACTS}.get(kind, {}).items():
+        if not filled(facts.get(field)):
+            missing.append(f"{field}: {meaning}")
+    if kind in ("epic", "feature"):
+        check_roadmap(repo, spec, missing, notes)
+    if kind == "feature":
+        for story, found in spec.stories.items():
+            if not found["tests"]:
+                missing.append(f"{story}: has no acceptance test (**<PRODUCT>-AT-<number>** with GIVEN, WHEN, THEN)")
+        if not spec.rules:
+            notes.append("no rules yet: a feature's rules go in a yaml block under `rules:`")
+        if not spec.stories:
+            notes.append("no user stories yet (### <PRODUCT>-US-... (OP#<number>))")
+    if spec.invariants and kind != "root":
+        missing.append("invariants belong in a root specification")
+    if spec.rules and kind != "feature":
+        missing.append("rules belong in a feature's specification")
+    for test in sorted(set(spec.tests)):
+        if len([p for p in repo.places.get(test, []) if p != spec.path]) or spec.tests.count(test) > 1:
+            missing.append(f"{test}: is the name of two acceptance tests")
+        elif test not in repo.used_tests:
+            notes.append(f"{test}: no rule names it under validatedBy")
+    for marker in spec.markers():
+        cited = DECISION.findall(marker)
+        if not cited:
+            missing.append(f"[NEEDS CLARIFICATION{marker[:50]}...]: names no entry of {DECISIONS} (write "
+                           "[NEEDS CLARIFICATION D-<number>: ...]); every open point has a default there")
+        for name in cited:
+            if name not in repo.decisions:
+                missing.append(f"[NEEDS CLARIFICATION {name}]: {DECISIONS} has no entry {name}")
     return missing, notes
 
 
-def links(spec: Spec, kind: str) -> list[str]:
-    return [other for other in as_list((spec.facts or {}).get(kind)) if isinstance(other, str)]
+def check_owner(facts: dict, teams: dict[str, list[str]], label: str, missing: list[str]) -> None:
+    owner = facts.get("decisionOwner")
+    if not filled(owner):
+        return
+    if owner == UNASSIGNED:
+        if facts.get("status") == "accepted":
+            missing.append(f"{label}decisionOwner: is {UNASSIGNED}, and the status is accepted. Somebody accepted it: name them")
+        return
+    people = {member for members in teams.values() for member in members}
+    if teams and owner not in teams and owner not in people:
+        missing.append(f"{label}decisionOwner: {owner!r} is neither a team nor a person in the platform file "
+                       f"(teams: {', '.join(sorted(teams))})")
 
 
-def check_relations(spec: Spec, by_id: dict[str, Spec], exists) -> tuple[list[tuple[str, set[str]]], list[str]]:
-    """What is wrong between this specification and others: ([(message, files it involves)], notes).
-    The files let a merge request be held to what it broke in a specification it did not touch."""
+# ------------------------------------------------------------------ one rule
+
+def check_entry(repo: Repository, spec: Spec, entry: dict, kind: str, teams: dict[str, list[str]]):
+    """One rule or invariant: ([(message, files it involves)], notes). The files let a merge
+    request be held to what it broke in a specification it did not touch."""
     wrong: list[tuple[str, set[str]]] = []
     notes: list[str] = []
-    if spec.facts is None or not spec.id:
+    name = entry.get("id") if isinstance(entry.get("id"), str) else None
+    label = f"{name or 'a ' + kind + ' without an id'}: "
+    mine = {spec.path}
+
+    def say(message: str, involved: set[str] | None = None) -> None:
+        wrong.append((label + message, involved if involved is not None else mine))
+
+    for field, meaning in (RULE_FACTS if kind == "rule" else INVARIANT_FACTS).items():
+        if not filled(entry.get(field)):
+            say(f"{field}: {meaning}")
+    if name:
+        found = ID.match(name)
+        if not found or found.group(1) != ("FR" if kind == "rule" else "INV"):
+            say(f"id: is not the ID of {'a rule (<PRODUCT>-FR-<number>)' if kind == 'rule' else 'an invariant (<PRODUCT>-INV-<number>)'}")
+        places = repo.places.get(name, [])
+        if len(places) > 1:
+            say(f"id: is used {len(places)} times ({', '.join(sorted(set(places)))})", set(places))
+    if filled(entry.get("authority")) and entry["authority"] not in AUTHORITIES:
+        say(f"authority: is {entry['authority']!r}; use one of {', '.join(AUTHORITIES)}")
+    statement = str(entry.get("statement") or "")
+    if statement.strip():
+        obligations = OBLIGATION.findall(statement)
+        if not obligations:
+            say("statement: says no MUST, MUST NOT or MAY, so it describes and obliges nobody")
+        elif len(obligations) > 2:
+            notes.append(f"{label}statement: carries {len(obligations)} obligations; one rule each is easier to test and to own")
+        words = [w for w in VAGUE if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", statement, re.I)]
+        if words:
+            notes.append(f"{label}statement: says {', '.join(repr(w) for w in words)}: could a test fail it?")
+    for proof in as_list(entry.get("validatedBy")):
+        proof = str(proof)
+        if "to be written" in proof:
+            notes.append(f"{label}validatedBy: {proof}")
+        elif re.match(r"^[A-Z][A-Z0-9]*-AT-\d+$", proof) and proof not in repo.places:
+            say(f"validatedBy: no specification defines the acceptance test {proof}", {"(gone)"})
+        elif re.match(r"^[A-Z][A-Z0-9]*-INV-\d+$", proof) and proof not in repo.items:
+            say(f"validatedBy: {proof} is not an invariant of this product", {"(gone)"})
+    for origin in as_list(entry.get("origin")):
+        fate = repo.changed_records.get(str(origin))
+        if fate:
+            notes.append(f"{label}origin: {origin} was changed by a later decision ({fate}); cite the later record as well")
+    if kind == "invariant":
         return wrong, notes
-    facts, status = spec.facts, spec.facts.get("status")
 
-    def other_spec(kind: str, name) -> Spec | None:
-        found = by_id.get(name) if isinstance(name, str) else None
-        if found is None and name != spec.id:
-            wrong.append((f"{kind}: {name!r} is not a specification in this repository", {"(deleted)"}))
-        return None if found is spec else found
+    if filled(entry.get("status")) and entry["status"] not in STATUSES:
+        say(f"status: is {entry['status']!r}; use one of {', '.join(STATUSES)}")
+    if filled(entry.get("partOf")) and spec.id and entry["partOf"] != spec.id:
+        say(f"partOf: is {entry['partOf']}, but the rule is written in the specification of {spec.id}")
+    check = []
+    check_owner(entry, teams, "", check)
+    for message in check:
+        say(message)
+    status = entry.get("status")
+    varies = entry.get("variesBy")
+    if varies is not None:
+        if not (isinstance(varies, dict) and filled(varies.get("setting")) and filled(varies.get("bounds"))):
+            say("variesBy: names the setting a customer may vary and its bounds (setting: ..., bounds: ...)")
+        elif entry.get("authority") in FIXED:
+            notes.append(f"{label}variesBy: the rule's authority is {entry['authority']}, and it varies by "
+                         f"{varies.get('setting')}. Say in the statement what is fixed and what may vary; its owner decides")
+    for conflict in as_list(entry.get("conflictsWith")):
+        if not (isinstance(conflict, dict) and filled(conflict.get("id")) and filled(conflict.get("resolution"))):
+            say("conflictsWith: each known conflict names what it is with (id) and how it was resolved (resolution)")
+        elif not filled(conflict.get("decidedBy")) or conflict.get("decidedBy") == UNASSIGNED:
+            notes.append(f"{label}conflictsWith: the conflict with {str(conflict['id'])[:50]!r} is resolved by nobody yet (decidedBy)")
+    unknown = sorted(set(entry) - set(RULE_FACTS) - set(RULE_OPTIONAL))
+    if unknown:
+        notes.append(f"{label}not understood and ignored: {', '.join(unknown)} (a typing mistake?)")
 
-    def state(other: Spec) -> str:
-        return str((other.facts or {}).get("status"))
+    # How it stands to other rules.
+    def other(link: str, target) -> tuple[Spec, dict, str] | None:
+        if target == name:
+            say(f"{link}: names itself")
+            return None
+        found = repo.items.get(target) if isinstance(target, str) else None
+        if found is None:
+            say(f"{link}: {target!r} is not a rule or invariant of this product", {"(gone)"})
+        return found
 
-    for name in as_list(facts.get("supersedes")):
-        other = other_spec("supersedes", name)
-        if other is None:
+    for target in as_list(entry.get("supersedes")):
+        found = other("supersedes", target)
+        if found is None:
             continue
-        if status == "accepted" and state(other) == "accepted":
-            wrong.append((f"supersedes: {name} is still accepted. Two rules would be in force; mark {name} "
-                          "as superseded in the same merge request", {other.path}))
-        rank = {authority: index for index, authority in enumerate(AUTHORITIES)}
-        mine, theirs = rank.get(facts.get("authority")), rank.get((other.facts or {}).get("authority"))
-        if mine is not None and theirs is not None and mine > theirs:
-            notes.append(f"supersedes: {name} has the higher authority ({AUTHORITIES[theirs]} over "
-                         f"{AUTHORITIES[mine]}); its owner decides whether it can be replaced")
-    if status == "superseded" and not any(spec.id in links(other, "supersedes") and state(other) in IN_FORCE
-                                          for other in by_id.values() if other is not spec):
-        wrong.append(("status: superseded, but no specification in force names it under supersedes. "
-                      "A rule is replaced by another rule, or it is retired",
-                      {other.path for other in by_id.values() if spec.id in links(other, "supersedes")} | {"(deleted)"}))
-    for kind in ("extends", "depends_on"):
-        for name in as_list(facts.get(kind)):
-            other = other_spec(kind, name)
-            if other is not None and status in IN_FORCE and state(other) not in IN_FORCE:
-                wrong.append((f"{kind}: {name} is {state(other)}; "
-                              + ("extend" if kind == "extends" else "depend on") + " the rule that is in force", {other.path}))
-
-    # Following supersedes, extends and depends_on from here must never lead back here.
-    trail, seen = [(spec.id, [spec.id])], set()
-    while trail:
+        their_spec, theirs, their_kind = found
+        if their_kind == "invariant":
+            say(f"supersedes: {target} is an invariant. An invariant is changed in the root specification by its "
+                "owner, not replaced by a rule", {their_spec.path})
+            continue
+        if status == "accepted" and repo.status(target) == "accepted":
+            say(f"supersedes: {target} is still accepted. Two rules would be in force; mark {target} as "
+                "superseded in the same merge request", {their_spec.path})
+        rank = {authority: place for place, authority in enumerate(AUTHORITIES)}
+        ours, their_rank = rank.get(entry.get("authority")), rank.get(theirs.get("authority"))
+        if ours is not None and their_rank is not None and ours > their_rank:
+            notes.append(f"{label}supersedes: {target} has the higher authority ({theirs.get('authority')} over "
+                         f"{entry.get('authority')}); its owner decides whether it can be replaced")
+    if status == "superseded":
+        by = [(s, e) for s, e, k in repo.items.values() if k == "rule" and name in as_list(e.get("supersedes"))]
+        if not any(repo.status(e.get("id")) in IN_FORCE for _, e in by):
+            say("status: superseded, but no rule in force names it under supersedes. A rule is replaced by "
+                "another rule, or it is retired", {s.path for s, _ in by} | {"(gone)"})
+    for target in as_list(entry.get("dependsOn")):
+        found = other("dependsOn", target)
+        if found is not None and status in IN_FORCE and repo.status(target) not in IN_FORCE:
+            say(f"dependsOn: {target} is {repo.status(target)}; depend on the rule that is in force", {found[0].path})
+    # Following supersedes and dependsOn from here must never lead back here.
+    trail, seen = [(name, [name])], set()
+    while trail and name:
         current, way = trail.pop()
-        for kind in LINKS:
-            for name in links(by_id[current], kind) if current in by_id else []:
-                if name == spec.id and len(way) == 1:
-                    continue                      # naming itself is already said by the form check
-                if name == spec.id:
-                    wrong.append((f"a circle of links: {' -> '.join([*way, name])}",
-                                  {by_id[step].path for step in way if step in by_id}))
-                    trail = []
-                    break
-                if name not in seen and name in by_id:
-                    seen.add(name)
-                    trail.append((name, [*way, name]))
-            else:
-                continue
-            break
-
-    if spec.delta:
-        delta = facts.get("delta") if isinstance(facts.get("delta"), dict) else {}
-        for kind in ("changes", "removes"):
-            for name in as_list(delta.get(kind)):
-                other = by_id.get(name) if isinstance(name, str) and name.startswith("SPEC-") else None
-                if other is None:
-                    wrong.append((f"delta.{kind}: {name!r} is not a product specification in this repository", {"(deleted)"}))
-                    continue
-                theirs = other.facts or {}
-                if theirs.get("type") == "invariant":
-                    wrong.append((f"delta.{kind}: {name} is an invariant; no customer's delta may "
-                                  f"{kind[:-1]} it. Raise it with its owner ({theirs.get('owner')})", {other.path}))
-                elif state(other) not in IN_FORCE:
-                    wrong.append((f"delta.{kind}: {name} is {state(other)}; a delta refers to the rule in force", {other.path}))
-                elif kind == "changes" and not filled(theirs.get("bounds")):
-                    wrong.append((f"delta.changes: {name} declares no bounds, so nothing in it may vary by customer. "
-                                  f"Its owner ({theirs.get('owner')}) adds bounds to {name} first", {other.path}))
-
-    if facts.get("type") == "invariant" and status in IN_FORCE:
-        for test in as_list(facts.get("verified_by")):
-            if isinstance(test, str) and not exists(test):
-                wrong.append((f"verified_by: {test} is not in this repository any more; "
-                              f"the invariant {spec.id} has lost its test", {test}))
-
-    subject = facts.get("subject")
-    if filled(subject) and status == "accepted":
-        related = set(links(spec, "supersedes")) | set(links(spec, "extends")) | set(links(spec, "depends_on"))
-        for other in by_id.values():
-            theirs = other.facts or {}
-            if other is spec or theirs.get("subject") != subject or theirs.get("status") != "accepted" \
-                    or theirs.get("scope") != facts.get("scope") or theirs.get("customer") != facts.get("customer"):
-                continue
-            if other.id not in related and spec.id not in {n for kind in LINKS for n in links(other, kind)}:
-                notes.append(f"subject: {other.id} is accepted on the same subject ({subject}) and no relation is "
-                             "declared. Does this extend it, replace it, or stand beside it? Their owners decide")
+        links = [t for key in ("supersedes", "dependsOn") for t in as_list((repo.items.get(current) or (0, {}, 0))[1].get(key))]
+        for target in links:
+            if target == name and len(way) > 1:
+                say(f"a circle of links: {' -> '.join([*way, target])}", {repo.items[s][0].path for s in way if s in repo.items})
+                trail = []
+                break
+            if isinstance(target, str) and target not in seen and target in repo.items and target != name:
+                seen.add(target)
+                trail.append((target, [*way, target]))
     return wrong, notes
 
+
+def check_delta(repo: Repository, spec: Spec) -> list[tuple[str, set[str]]]:
+    """A customer's delta changes only what a rule lets vary, and removes nothing that is fixed."""
+    wrong: list[tuple[str, set[str]]] = []
+    delta = (spec.facts or {}).get("delta")
+    named = {key: as_list(delta.get(key)) for key in ("adds", "modifies", "removes")} if isinstance(delta, dict) else {}
+    if not any(named.values()):
+        wrong.append(("delta: what it does to the product's rules: adds, modifies or removes (a list of each)", {spec.path}))
+    if isinstance(delta, dict) and set(delta) - {"adds", "modifies", "removes"}:
+        wrong.append((f"delta: only adds, modifies and removes are understood, not "
+                      f"{', '.join(sorted(set(delta) - {'adds', 'modifies', 'removes'}))}", {spec.path}))
+    for kind in ("modifies", "removes"):
+        for target in named.get(kind, []):
+            found = repo.items.get(target) if isinstance(target, str) else None
+            if found is None:
+                wrong.append((f"delta.{kind}: {target!r} is not a rule of the product in this repository", {"(gone)"}))
+                continue
+            their_spec, theirs, their_kind = found
+            owner = theirs.get("decisionOwner") or (their_spec.facts or {}).get("decisionOwner")
+            if their_kind == "invariant":
+                wrong.append((f"delta.{kind}: {target} is an invariant; no customer's delta may {'modify' if kind == 'modifies' else 'remove'} it. "
+                              f"Raise it with its owner ({owner})", {their_spec.path}))
+            elif repo.status(target) not in IN_FORCE:
+                wrong.append((f"delta.{kind}: {target} is {repo.status(target)}; a delta refers to the rule in force", {their_spec.path}))
+            elif kind == "modifies" and not filled(theirs.get("variesBy")):
+                wrong.append((f"delta.modifies: {target} names nothing a customer may vary (no variesBy). "
+                              f"Its owner ({owner}) decides whether it may, and adds the bounds to the rule first", {their_spec.path}))
+            elif kind == "removes" and theirs.get("authority") in FIXED:
+                wrong.append((f"delta.removes: the authority of {target} is {theirs.get('authority')}; a customer cannot do "
+                              f"without it. Raise it with its owner ({owner})", {their_spec.path}))
+    return wrong
+
+
+# ------------------------------------------------------------------ the whole repository
 
 def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str, list[str]],
               deleted: set[str] | frozenset = frozenset()):
     """Every specification in the repository is read; the ones this merge request touches are
     judged in full. One it does not touch is judged only for what this merge request did to
-    it: a test it deleted, a specification it changed or removed that the other relies on.
+    it: an acceptance test it removed, a rule it changed or took away that another relies on.
     Returns [(path, missing, notes)] for those and [(path, count)] for untouched ones that
     were already incomplete."""
-    specs = {path: Spec(path, text) for path, text in sorted(files.items()) if is_spec(path)}
-    ids: dict[str, list[str]] = {}
-    by_id: dict[str, Spec] = {}
-    for spec in specs.values():
-        if spec.id:
-            ids.setdefault(spec.id, []).append(spec.path)
-            by_id.setdefault(spec.id, spec)
+    repo = Repository(files, exists)
     touched = set(changed) | set(deleted)
     spec_deleted = any(is_spec(path) for path in deleted)
+    index_changed = INDEX in touched
     judged, old = [], []
-    for path, spec in specs.items():
-        missing, notes = check_spec(spec, ids, exists, teams)
-        wrong, more = check_relations(spec, by_id, exists)
+    for path, spec in repo.specs.items():
+        missing, notes = check_file(repo, spec, teams)
+        wrong: list[tuple[str, set[str]]] = []
+        for kind, entries in (("rule", spec.rules), ("invariant", spec.invariants)):
+            for entry in entries:
+                found, more = check_entry(repo, spec, entry, kind, teams)
+                wrong += found
+                notes += more
+        if spec.kind == "delta":
+            wrong += check_delta(repo, spec)
         if path in changed:
-            # verified_by of a changed invariant is already named by the form check.
-            seen = set(missing)
-            relations = [message for message, _ in wrong if not message.startswith("verified_by:")]
-            judged.append((path, missing + [m for m in relations if m not in seen], notes + more))
+            judged.append((path, missing + [message for message, _ in wrong], notes))
             continue
         caused = [message for message, involved in wrong
-                  if involved & touched or ("(deleted)" in involved and spec_deleted)]
+                  if (involved - {path}) & touched or ("(gone)" in involved and spec_deleted)]
+        if index_changed:      # the roadmap moved under a specification nobody touched
+            caused += [message for message in missing if "roadmap" in message or message.startswith("work_item") or "OP#" in message]
         if caused:
             judged.append((path, [f"(not changed here, but this merge request breaks it) {m}" for m in caused], []))
         elif missing or wrong:
-            old.append((path, len(missing) + len([m for m, _ in wrong if not m.startswith("verified_by:")])))
+            old.append((path, len(missing) + len(wrong)))
     return judged, old
 
 
@@ -441,11 +616,15 @@ def changed_paths(env: dict, get=api_get) -> tuple[set[str], set[str]]:
         page += 1
 
 
-def read_specs(root: Path) -> dict[str, str]:
+def read_files(root: Path) -> dict[str, str]:
     files = {}
-    for folder in (PRODUCT_DIR, DELTA_DIR):
-        for path in sorted((root / folder).rglob("*.md")) if (root / folder).is_dir() else []:
-            files[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    for folder in (SPEC_DIR, DELTA_DIR):
+        for path in sorted((root / folder).rglob("*")) if (root / folder).is_dir() else []:
+            if path.is_file() and path.suffix in (".md", ".yaml"):
+                files[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    for single in (DECISIONS, SUPERSEDED):
+        if (root / single).is_file():
+            files[single] = (root / single).read_text(encoding="utf-8", errors="replace")
     return files
 
 
@@ -458,7 +637,8 @@ def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
     def exists(path: str) -> bool:
         return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
 
-    judged, old = check_all(read_specs(root), {p for p in changed if is_spec(p)}, exists, teams, deleted)
+    wanted = {p for p in changed if is_spec(p) or p == INDEX}
+    judged, old = check_all(read_files(root), wanted, exists, teams, deleted)
     return report(judged, old, out)
 
 
