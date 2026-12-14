@@ -34,6 +34,7 @@ from configure import ConfigError, load_config  # noqa: E402
 DEFAULT_RUN = ["docker", "exec", "-i", "-e", "NC_PASS", "-e", "OC_PASS", "-u", "www-data", "nextcloud-app-1"]
 BITS = {"read": 1, "write": 2, "create": 4, "delete": 8, "share": 16}
 READ_ONLY = {"read": True, "write": False, "create": False, "delete": False, "share": False}
+EDIT = {"read": True, "write": True, "create": True, "delete": True}
 HIDDEN = {"read": False, "write": False, "create": False, "delete": False, "share": False}
 VISIBLE = {"read": True}
 DELIVER = {"read": True, "write": True, "create": True}
@@ -166,7 +167,14 @@ class Structure:
         return paths
 
     def rules(self) -> dict[tuple[str, str], dict[str, bool]]:
-        """(path, group) -> rule. Every group can do everything unless a rule says otherwise."""
+        """(path, group) -> rule. Every group can do everything unless a rule says otherwise.
+
+        Nextcloud combines the rules of all of a person's groups at one folder, and there an allow
+        wins over a deny. A group WITHOUT a rule at that folder says nothing, so it cannot win:
+        a lead who is also a release manager would be read-only wherever release managers are.
+        So wherever some team is restricted, the teams that keep their rights get them spelled
+        out (EDIT), and "a person in two teams gets the more generous of the two" holds.
+        """
         wanted: dict[tuple[str, str], dict[str, bool]] = {}
         isolated = self.isolated()
         everyone = self.teams + list(isolated)
@@ -175,8 +183,8 @@ class Structure:
         for area, spec in self.areas.items():
             edit = (spec or {}).get("edit", [])
             for group in everyone:
-                if edit != "all" and group not in edit:
-                    wanted[(area, group)] = dict(READ_ONLY)
+                if edit != "all":
+                    wanted[(area, group)] = dict(EDIT if group in edit else READ_ONLY)
             # The release pipeline's account writes under Products and nowhere else at this level.
             if self.publish and area != products_area:
                 wanted[(area, self.publish_group)] = dict(READ_ONLY)
@@ -186,6 +194,7 @@ class Structure:
         if customers_area in self.areas:
             # Who sees every customer: the teams GitLab invites into the customers group.
             sees_all = set((self.cfg.get("access") or {}).get("customers") or {})
+            edit = (self.areas[customers_area] or {}).get("edit", [])
             for customer in isolated:
                 path = f"{customers_area}/{customer}"
                 for group in everyone:
@@ -193,6 +202,9 @@ class Structure:
                         wanted[(path, group)] = dict(VISIBLE)
                     elif group not in sees_all:
                         wanted[(path, group)] = dict(HIDDEN)
+                    else:
+                        # Said again here, so that it wins over a HIDDEN from another team of the same person.
+                        wanted[(path, group)] = dict(EDIT if edit == "all" or group in edit else READ_ONLY)
         return wanted
 
     # ------------------------------------------------------------ doing it

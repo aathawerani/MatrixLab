@@ -307,6 +307,53 @@ SIM = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SIM)
 
 
+class PersonInTwoTeams(unittest.TestCase):
+    """Somebody in a team that may edit an area and in one that may not gets the more generous of the two."""
+
+    def setUp(self):
+        self.cfg = example_cfg()
+        self.fake = FakeNextcloud()
+        run(self.fake, self.cfg, apply=True)
+
+    def join(self, user, *teams):
+        for team in teams:
+            self.fake.groups[team] = [*self.fake.groups[team], user]
+
+    def test_a_lead_who_is_also_a_release_manager_can_still_edit_the_handbook(self):
+        self.join("both", "leads", "release-managers")
+        for permission in ("read", "write", "create", "delete"):
+            self.assertTrue(self.fake.can("both", "Handbook", permission), permission)
+            self.assertTrue(self.fake.can("both", "Policies", permission), permission)
+
+    def test_being_in_a_second_team_never_gives_what_neither_team_has(self):
+        self.join("both", "developers", "security")
+        self.assertTrue(self.fake.can("both", "Handbook", "read"))
+        for permission in ("write", "create", "delete"):
+            self.assertFalse(self.fake.can("both", "Handbook", permission), permission)
+
+    def test_every_team_has_its_rights_spelled_out_wherever_another_team_is_restricted(self):
+        structure = N.Structure(self.cfg, self.fake, False, out=lambda line: None)
+        rules = structure.rules()
+        self.assertEqual(rules[("Handbook", "leads")], N.EDIT)
+        self.assertEqual(rules[("Handbook", "architects")], N.EDIT)
+        self.assertEqual(rules[("Handbook", "developers")], N.READ_ONLY)
+        self.assertNotIn(("Projects", "developers"), rules)  # everybody edits there: nothing to spell out
+        teams = set(structure.teams)
+        for area, spec in structure.areas.items():
+            if (spec or {}).get("edit") != "all":
+                self.assertEqual({group for path, group in rules if path == area} & teams, teams, area)
+
+    def test_a_lead_who_is_also_a_developer_still_sees_and_edits_an_isolated_customer(self):
+        self.join("both", "leads", "developers")
+        self.assertFalse(self.fake.can("pete", "Customers/bank-b", "read"))  # a developer who is not assigned
+        for permission in ("read", "write", "create"):
+            self.assertTrue(self.fake.can("both", "Customers/bank-b", permission), permission)
+
+    def test_a_second_run_changes_nothing(self):
+        again = run(self.fake, self.cfg, apply=False)
+        self.assertEqual(again.changes, [])
+
+
 class FakeDav:
     """What one person experiences, judged by the stand-in's rules."""
 

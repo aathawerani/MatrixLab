@@ -76,7 +76,9 @@ Nextcloud refers to GitLab's inventory; it does not keep its own copy.
 - **Permissions** use the app's advanced permissions. Every team can do everything in the
   Team folder, and rules take rights away where the file says so: read-only for teams not
   named under `edit`, hidden for an isolated customer. A person in two teams gets the more
-  generous of the two.
+  generous of the two. Nextcloud only does that between teams that both have a rule at the
+  folder, so wherever one team is restricted the tool also writes out the rights of the
+  teams that keep them.
 
 ## Prove it (lab only)
 
