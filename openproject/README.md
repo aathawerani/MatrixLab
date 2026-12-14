@@ -114,6 +114,9 @@ sudo python3 openproject/roadmap.py apply --config gitlab/platform.example.yml -
 
 - **The roadmap comes first.** A specification is written against a roadmap item, and a merge
   request names a task's work package, so the items have to exist before either.
+- **The version is set where this OpenProject keeps it**: `targetVersions` from OpenProject 17
+  on, `version` before. The tool asks, because OpenProject drops a field it does not know
+  without saying so.
 - **Epics are modules, versions are releases.** An epic is a lasting part of the product and
   never closes. Every item belongs to a version; progress and "what is left for 1.0" are read
   per version, across all epics.

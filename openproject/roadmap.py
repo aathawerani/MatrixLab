@@ -119,6 +119,12 @@ def description(item: dict) -> str:
     return "\n\n".join(part for part in (text, "\n".join(lines)) if part)
 
 
+def numbers(link) -> list[int]:
+    """The numbers a link, or a list of links, points at."""
+    links = link if isinstance(link, list) else [link]
+    return sorted(n for n in (ident(one) for one in links) if n is not None)
+
+
 def same_text(a: str | None, b: str | None) -> bool:
     def tidy(text):
         return "\n".join(line.rstrip() for line in (text or "").replace("\r\n", "\n").strip().split("\n"))
@@ -176,6 +182,17 @@ class Roadmap:
             for name in sorted({str(item.get(field)) for item in self.items if item.get(field)} - set(known)):
                 self.warn(f"OpenProject has no {field} {name!r}; items that name it get OpenProject's default")
         self.versions = {v["name"]: v["id"] for v in self.api.all(f"/projects/{pid}/versions")}
+        # Where a work package keeps its release differs by OpenProject version: one `version`
+        # in older ones, a list of `targetVersions` from 17 on. OpenProject drops a field it
+        # does not know without a word, so the right one is asked for, not assumed.
+        try:
+            schema = self.api.get(f"/work_packages/schemas/{pid}-{self.types[used[0]]}")
+        except ApiError:
+            # The same answer from the form OpenProject fills in before a work package is made; nothing is saved.
+            schema = (self.api.post(f"/projects/{pid}/work_packages/form", {}).get("_embedded") or {}).get("schema") or {}
+        self.version_field = next((name for name in ("version", "targetVersions") if name in schema), None)
+        if self.version_field is None and any(item.get("version") for item in self.items):
+            self.warn("this OpenProject has no field for a work package's version; items are loaded without one")
         # filters=[] : every work package, the closed ones too (OpenProject shows only open ones otherwise).
         self.existing: dict[str, dict] = {}
         self.strangers: list[dict] = []
@@ -236,7 +253,11 @@ class Roadmap:
         links["parent"] = self.href("work_packages", self.numbers[parent]) if parent and parent in self.numbers \
             else {"href": None}
         version = str(item.get("version") or "")
-        links["version"] = self.href("versions", self.versions[version]) if version in self.versions else {"href": None}
+        release = self.href("versions", self.versions[version]) if version in self.versions else None
+        if self.version_field == "targetVersions":
+            links["targetVersions"] = [release] if release else []
+        elif self.version_field:
+            links[self.version_field] = release or {"href": None}
         if item.get("priority") in self.priorities:
             links["priority"] = self.href("priorities", self.priorities[item["priority"]])
         return links
@@ -257,7 +278,7 @@ class Roadmap:
                 self.created += 1
                 if not self.apply:
                     continue
-                links = {key: link for key, link in self.wanted_links(item).items() if link.get("href")}
+                links = {key: link for key, link in self.wanted_links(item).items() if numbers(link)}
                 if item.get("status") in self.statuses:
                     links["status"] = self.href("statuses", self.statuses[item["status"]])
                 made = self.api.post(f"/projects/{self.project['id']}/work_packages?notify=false", {
@@ -279,8 +300,8 @@ class Roadmap:
             for key, link in self.wanted_links(item).items():
                 if key == "parent" and parent_planned:
                     continue                      # its parent is only planned: decided once it exists
-                if ident(have.get(key)) != ident(link):
-                    differs.append(key)
+                if numbers(have.get(key)) != numbers(link):
+                    differs.append("version" if key == self.version_field else key)
                     body["_links"][key] = link
             if not differs:
                 continue

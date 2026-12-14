@@ -33,7 +33,8 @@ class FakeOpenProject:
 
     ALL_TYPES = ("Task", "Milestone", "Summary task", "Feature", "Epic", "User story", "Bug")
 
-    def __init__(self, types=("Task", "Milestone", "Epic", "Feature", "User story"), instance=ALL_TYPES, stuck=False):
+    def __init__(self, types=("Task", "Milestone", "Epic", "Feature", "User story"), instance=ALL_TYPES, stuck=False, release="targetVersions"):
+        self.release = release              # the field a work package keeps its version in: OpenProject 17, or older
         self.projects = {7: "payments", 8: "platform"}
         self.instance = {n: name for n, name in enumerate(instance, 1)}
         self.types = {n: name for n, name in self.instance.items() if name in types}
@@ -56,9 +57,19 @@ class FakeOpenProject:
     def view(self, package):
         return {"id": package["id"], "subject": package["subject"], "lockVersion": package["lock"],
                 "description": {"raw": package["description"]},
-                "_links": {key: self.link(kind, package[key]) for key, kind in (
-                    ("type", "types"), ("parent", "work_packages"), ("version", "versions"),
-                    ("priority", "priorities"), ("status", "statuses"), ("project", "projects"))}}
+                "_links": {
+                    **{key: self.link(kind, package[key]) for key, kind in (
+                        ("type", "types"), ("parent", "work_packages"),
+                        ("priority", "priorities"), ("status", "statuses"), ("project", "projects"))},
+                    **({"targetVersions": [self.link("versions", package["version"])] if package["version"] else []}
+                       if self.release == "targetVersions" else {"version": self.link("versions", package["version"])})}}
+
+    def release_of(self, links, before=None):
+        """A field this OpenProject does not have is dropped without a word, as the real one does."""
+        if self.release not in links:
+            return before
+        value = links[self.release]
+        return self.number(value[0]) if isinstance(value, list) and value else (None if isinstance(value, list) else self.number(value))
 
     def page(self, elements):
         return {"total": len(elements), "_embedded": {"elements": elements}}
@@ -90,9 +101,15 @@ class FakeOpenProject:
             self.packages[self.next] = {
                 "id": self.next, "project": pid, "subject": body["subject"], "description": body["description"]["raw"],
                 "lock": 0, "type": self.number(links["type"]), "parent": self.number(links.get("parent")),
-                "version": self.number(links.get("version")), "priority": self.number(links.get("priority")) or 8,
+                "version": self.release_of(links), "priority": self.number(links.get("priority")) or 8,
                 "status": self.number(links.get("status")) or 1}
             return self.view(self.packages[self.next])
+        if re.match(r"^/work_packages/schemas/\d+-\d+$", path):
+            if self.release == "version":            # this stand-in's older OpenProject answers only through the form
+                raise R.ApiError(404, method, path, "not found")
+            return {"subject": {}, "lockVersion": {}, self.release: {}}
+        if re.match(r"^/projects/\d+/work_packages/form$", path):
+            return {"_embedded": {"schema": {"subject": {}, self.release: {}}}}
         if path == "/types":
             return self.page([{"id": n, "name": name} for n, name in self.instance.items()])
         if path in ("/priorities", "/statuses"):
@@ -126,8 +143,11 @@ class FakeOpenProject:
                     package[key] = body[key]
             if "description" in body:
                 package["description"] = body["description"]["raw"]
-            for key, link in (body.get("_links") or {}).items():
-                package[key] = self.number(link)
+            links = body.get("_links") or {}
+            package["version"] = self.release_of(links, package["version"])
+            for key, link in links.items():
+                if key not in ("version", "targetVersions"):
+                    package[key] = self.number(link)
             return self.view(package)
         raise AssertionError(f"unexpected request: {method} {path}")
 
@@ -200,6 +220,18 @@ class LoadingARoadmap(unittest.TestCase):
                          [("requires", feature["id"], self.server.by_id("PAY-F-01.01")["id"])])
         again, text = run(self.road, self.server, apply=True)
         self.assertEqual((again.changes, again.warnings, len(self.server.packages), len(self.server.relations)), ([], [], 8, 1))
+
+    def test_the_version_goes_where_this_openproject_keeps_it(self):
+        for release in ("targetVersions", "version"):
+            server = FakeOpenProject(release=release)
+            run(self.road, server, apply=True)
+            self.assertEqual({server.versions[p["version"]]["name"] for p in server.packages.values()}, {"1.0", "1.1"}, release)
+            self.assertEqual(run(self.road, server, apply=True)[0].changes, [], release)
+        server = FakeOpenProject(release="sprint")                      # neither field: said once, loaded without
+        roadmap, _ = run(self.road, server, apply=True)
+        self.assertEqual(roadmap.warnings, ["this OpenProject has no field for a work package's version; "
+                                            "items are loaded without one"])
+        self.assertEqual((len(server.packages), run(self.road, server, apply=True)[0].changes), (8, []))
 
     def test_what_the_roadmap_owns_is_brought_back_and_what_people_did_is_left(self):
         run(self.road, self.server, apply=True)
