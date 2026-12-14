@@ -120,10 +120,16 @@ begin
   Token::API.where(id: input["revoke"]).destroy_all if input["revoke"]
   if (wanted = input["project_types"])
     begin
+      # OpenProject 17 keeps, per project, which types it uses and in which variant of each.
+      # A type is switched on in its default variant, as OpenProject does for a new project.
       project = Project.find_by!(identifier: wanted["project"])
-      add = Type.where(name: wanted["types"]).to_a - project.types.to_a
-      project.types << add unless add.empty?
-      out["project_types"] = project.reload.types.map(&:name)
+      Type.where(name: wanted["types"]).each do |type|
+        next if ProjectType.exists?(project_id: project.id, type_id: type.id)
+        variant = type.variants.find_by(is_default_variant: true) || type.variants.find_by(project_id: nil)
+        raise "#{type.name} has no default variant" if variant.nil?
+        ProjectType.create!(project_id: project.id, type_id: type.id, variant_id: variant.id)
+      end
+      out["project_types"] = Type.joins(:project_types).where(project_types: { project_id: project.id }).pluck(:name)
     rescue StandardError => e
       out["errors"] << "work package types of #{wanted["project"]}: #{e.message[0, 200]}"
     end
