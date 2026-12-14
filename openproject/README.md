@@ -101,6 +101,39 @@ customer's work package links to a roadmap item; that a project created by hand 
 customer's people once the tool has run; and that somebody added by hand is reported. What it
 creates is deleted at the end. It takes about three minutes.
 
+## Loading a roadmap
+
+`roadmap.py` loads a product's roadmap (epics, features, user stories and tasks in one JSON
+file) into the product's project, and keeps it loaded. `roadmap.example.json` shows the format
+with a made-up product.
+
+```bash
+sudo python3 openproject/roadmap.py plan  --config gitlab/platform.example.yml --roadmap openproject/roadmap.example.json
+sudo python3 openproject/roadmap.py apply --config gitlab/platform.example.yml --roadmap openproject/roadmap.example.json --index work-items.yaml
+```
+
+- **The roadmap comes first.** A specification is written against a roadmap item, and a merge
+  request names a task's work package, so the items have to exist before either.
+- **Epics are modules, versions are releases.** An epic is a lasting part of the product and
+  never closes. Every item belongs to a version; progress and "what is left for 1.0" are read
+  per version, across all epics.
+- **Every item has an ID of its own** (`PAY-US-01.01.01`), the first word of its subject. The
+  ID is the same in every OpenProject; the work package number is not. A second run finds
+  each item by its ID and creates nothing twice.
+- **The file owns** subject, description, type, parent, version and priority, and brings them
+  back when they differ. **People own** status, assignee, dates, progress and comments; the
+  tool never touches those. Nothing is deleted: an item gone from the file is reported.
+- **`requires`** becomes OpenProject's relation of that name. It may name an item of another
+  product; the relation is made once that product's roadmap is loaded (run again).
+- **No mail** is sent for a bulk load.
+- **`--index`** writes, for each ID, the number OpenProject gave it, with its type, parent,
+  version and specification file. It is written only when every item has a number. It holds
+  no secret and belongs in the product's repository as `docs/specs/work-items.yaml`, where
+  the specification check will hold each specification to the roadmap item it names.
+
+The project must exist (add the product to the platform file and run `configure.py`), and the
+work package types the roadmap uses must be switched on in it; the tool says which are not.
+
 ## Status
 
 Proven against a stand-in server in `tests/test_openproject_structure.py`, and on the lab
