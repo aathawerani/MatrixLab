@@ -32,7 +32,7 @@ see an isolated customer, list the person under that customer's `members`.
 
 ```
 Engineering
-  Handbook      how we work: access, the GitLab manual, tool guides
+  Handbook      how we work: access, the GitLab manual, writing specifications, tool guides
   Policies      approved policies
   Products/<product>/Overview, Roadmap, v2.3
   Customers/<customer>/Profile, Deliverables, Evidence, Support

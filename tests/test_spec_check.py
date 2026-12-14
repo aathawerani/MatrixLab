@@ -398,6 +398,17 @@ class TheGuideAndTheJob(unittest.TestCase):
         self.assertEqual(K.check_all(K.read_files(SKELETON), set(), lambda p: False, {}), ([], []))
         self.assertRegex((SKELETON / "docs/decisions.md").read_text(), r"\| # \|")
 
+    def test_the_handbook_people_read_says_what_the_check_enforces(self):
+        handbook = (REPO / "nextcloud/content/common/Handbook/Writing specifications.md").read_text()
+        example = re.search(r"````markdown\n(.*?)````", handbook, re.S).group(1)
+        self.assertEqual(missing(repo(**{FEATURE: example})), [])
+        for word in (*K.AUTHORITIES, "decisionOwner", "validatedBy", "variesBy", "supersedes", "conflictsWith",
+                     "NEEDS CLARIFICATION D-", "modifies", "removes"):
+            self.assertIn(word, handbook, word)
+        template = (REPO / "nextcloud/content/common/Templates/Feature specification.md").read_text()
+        for word in (*K.FILE_FACTS, *K.FEATURE_FACTS, *K.RULE_FACTS, "work_item", "GIVEN", "WHEN", "THEN"):
+            self.assertIn(word, template, word)
+
     def test_the_changed_files_come_from_gitlab_and_the_job_reads_the_checkout(self):
         calls = []
 
