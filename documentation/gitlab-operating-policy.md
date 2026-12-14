@@ -20,7 +20,7 @@ The examples use a fictional company and customers (`acme`, `bank-a`, `bank-b`).
 |---|---|
 | Structure, teams and access, instance settings, projects, customer forks, protected branches and tags, merge settings, labels, customer inventory, drift detection (sections 2, 4, 6.1, 8, 13) | **Implemented** in `gitlab/opentofu/`, with `gitlab/configure.py` as an independent check; being exercised on the local lab |
 | Repository skeleton, merge request templates, `approval-gate`, work-item and merge-request-block checks, protected paths, agent path check (sections 3.3, 4.4, 6.2, 7, 11) | **Implemented** in `gitlab/policy/` and `gitlab/skeleton/`; being exercised on the local lab |
-| Specification form and its check: required facts by kind of specification, what is missing named in the `spec-checks` job, approval by the specification's decision owner (sections 3.3, 7.2) | **Implemented** in `gitlab/policy/spec_check.py`, `gitlab/policy/policy_check.py` and `gitlab/skeleton/docs/specs/`; simulated by `gitlab/simulate.py --only specs`. Conflicts between specifications are not checked yet |
+| Specification form and its check: required facts by kind of specification, what is missing named in the `spec-checks` job, approval by the specification's decision owner (sections 3.3, 7.2) | **Implemented** in `gitlab/policy/spec_check.py`, `gitlab/policy/policy_check.py` and `gitlab/skeleton/docs/specs/`; simulated by `gitlab/simulate.py --only specs` (form and owner approval passed on the lab on 14 Dec 2026). Relations between specifications (replacing, extending, a customer's delta within bounds, circles, an invariant keeping its test) are checked by the same job. Whether two rules contradict each other in what they say is not decided by a rule: it is pointed out and left to their owners |
 | Scenario simulations for access rules and merge request rules | **Implemented** in `gitlab/simulate.py`; being exercised on the local lab |
 | Release flow: release lines and versions, carrying them into customer repositories, customer branches, patches, the generated inventory, and their simulation (sections 4, 5.1, 13) | **Implemented** in `gitlab/release.py` and `gitlab/simulate.py`; being exercised on the local lab |
 | Upgrades and retiring a release line, customer-specific changes, propagation to other release lines and customers (sections 4.3, 5.1 step 3, 5.2) | Designed; rules in place, flow not simulated |
@@ -337,7 +337,12 @@ A specification is complete before it is reviewed: the `spec-checks` job reads e
 specification a merge request adds or changes and lists what is missing by name (owner,
 authority, origin, scope, work item; an invariant's test and consequence; what a customer's
 delta adds, changes or removes). The form is in `docs/specs/README.md` of every product. A
-specification's decision owner then approves the change in `approval-gate`; for a
+same job holds specifications to each other: a rule is replaced only by naming it under
+`supersedes`, and the replaced rule is marked superseded in the same merge request; an
+extension (`extends`) builds on a rule in force and both stay; a customer's delta changes only
+a rule that declares bounds, and never an invariant; an invariant keeps its test. Two accepted
+rules on the same subject are not a conflict in themselves; when neither names the other, the
+job asks which relation is meant. A specification's decision owner then approves the change in `approval-gate`; for a
 specification that already exists the owner is read from the target branch, so a merge
 request cannot hand the rule to a friendlier owner and approve itself.
 

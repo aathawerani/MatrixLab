@@ -595,7 +595,7 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 6)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 11)])
         self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))

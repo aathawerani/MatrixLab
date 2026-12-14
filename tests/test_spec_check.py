@@ -33,8 +33,8 @@ def spec(body=BODY, **facts):
     return "---\n" + yaml.safe_dump(block, sort_keys=False) + "---\n\n" + body
 
 
-def judge(files, changed=None, exists=lambda path: False, teams=TEAMS):
-    return K.check_all(files, set(files) if changed is None else set(changed), exists, teams)
+def judge(files, changed=None, exists=lambda path: False, teams=TEAMS, deleted=frozenset()):
+    return K.check_all(files, set(files) if changed is None else set(changed), exists, teams, deleted)
 
 
 def missing(text, path=PATH, **more):
@@ -50,8 +50,9 @@ def notes(text, path=PATH):
 class RequiredFacts(unittest.TestCase):
     def test_a_complete_specification_passes_and_says_what_is_not_filled(self):
         self.assertEqual(missing(spec()), [])
-        self.assertEqual(notes(spec()), ["not filled: bounds, depends_on, value, cost_of_delay, evidence, review"])
-        full = spec(bounds="none", depends_on=[], value="x", cost_of_delay="x", evidence="x", review={"owner": "lee"})
+        self.assertEqual(notes(spec()), ["not filled: subject, bounds, depends_on, value, cost_of_delay, evidence, review"])
+        full = spec(subject="payments.idempotency", bounds="none", depends_on=[], value="x", cost_of_delay="x",
+                    evidence="x", review={"owner": "lee"})
         self.assertEqual(notes(full), ["not filled: depends_on"])
 
     def test_every_required_fact_is_named_when_it_is_missing_or_empty(self):
@@ -102,16 +103,17 @@ class ByKind(unittest.TestCase):
     def test_a_rule_is_replaced_only_by_naming_it(self):
         self.assertIn("supersedes: 'SPEC-003' is not a specification in this repository", missing(spec(supersedes=["SPEC-003"])))
         self.assertIn("supersedes: SPEC-017 names itself", missing(spec(supersedes=["SPEC-017"])))
-        files = {PATH: spec(supersedes=["SPEC-003"], depends_on=["SPEC-003"]),
+        files = {PATH: spec(supersedes=["SPEC-003"]),
                  "docs/specs/SPEC-003-old.md": spec(id="SPEC-003", status="superseded")}
-        self.assertEqual(judge(files, changed=[PATH])[0][0][1], [])
+        self.assertEqual(judge(files)[0][0][1], [])
 
     def test_a_customers_delta_says_what_it_does_to_the_product(self):
         path = "customer/specs/deltas/DELTA-001-limits.md"
         delta = dict(id="DELTA-001", scope="customer", authority="customer", customer="bank-a", product_version="1.8")
         found = missing(spec(**{**delta, "customer": None, "product_version": None}), path=path)
         self.assertEqual([line.split(":")[0] for line in found], ["customer", "product_version", "delta"])
-        files = {PATH: spec(), path: spec(**delta, delta={"changes": ["SPEC-017"], "adds": ["a daily limit per branch"]})}
+        files = {PATH: spec(bounds="the retry window, 1 to 24 hours"),
+                 path: spec(**delta, delta={"changes": ["SPEC-017"], "adds": ["a daily limit per branch"]})}
         self.assertEqual(judge(files, changed=[path])[0][0][1], [])
         files[path] = spec(**delta, delta={"removes": ["SPEC-099"], "replaces": ["SPEC-017"]})
         self.assertEqual(judge(files, changed=[path])[0][0][1], [
@@ -124,6 +126,124 @@ class ByKind(unittest.TestCase):
                             for line in missing(spec(**{**delta, "id": "SPEC-017"}), path="customer/specs/deltas/SPEC-017-x.md")))
         self.assertIn("scope: a delta belongs to one customer; write scope: customer",
                       missing(spec(**{**delta, "scope": "product"}, delta={"adds": ["x"]}), path=path))
+
+
+class Relations(unittest.TestCase):
+    OLD = "docs/specs/SPEC-003-old.md"
+
+    def both(self, new=None, old=None, **more):
+        files = {PATH: spec(**(new or {})), self.OLD: spec(**{"id": "SPEC-003", **(old or {})})}
+        return {path: lines for path, lines, _ in judge(files, **more)[0]}, files
+
+    def test_replacing_a_rule_marks_the_old_one_in_the_same_merge_request(self):
+        found, _ = self.both(new={"supersedes": ["SPEC-003"]})
+        self.assertEqual(found[PATH], ["supersedes: SPEC-003 is still accepted. Two rules would be in force; "
+                                       "mark SPEC-003 as superseded in the same merge request"])
+        found, _ = self.both(new={"supersedes": ["SPEC-003"]}, old={"status": "superseded"})
+        self.assertEqual((found[PATH], found[self.OLD]), ([], []))
+        # A draft may name what it will replace: the old rule stays in force until the draft is accepted.
+        found, _ = self.both(new={"supersedes": ["SPEC-003"], "status": "draft"})
+        self.assertEqual(found[PATH], [])
+        # Superseded by nothing, or by a rule that was itself retired, is not a state.
+        found, _ = self.both(old={"status": "superseded"})
+        self.assertTrue(found[self.OLD][0].startswith("status: superseded, but no specification in force names it"))
+        found, _ = self.both(new={"supersedes": ["SPEC-003"], "status": "retired"}, old={"status": "superseded"})
+        self.assertEqual(len(found[self.OLD]), 1)
+
+    def test_replacing_a_rule_of_higher_authority_is_pointed_out_to_its_owner(self):
+        files = {PATH: spec(authority="product", supersedes=["SPEC-003"]),
+                 self.OLD: spec(id="SPEC-003", authority="regulation", status="superseded")}
+        judged = {path: (lines, more) for path, lines, more in judge(files)[0]}
+        self.assertEqual(judged[PATH][0], [])
+        self.assertIn("supersedes: SPEC-003 has the higher authority (regulation over product); "
+                      "its owner decides whether it can be replaced", judged[PATH][1])
+
+    def test_an_extension_builds_on_a_rule_in_force_and_both_stay(self):
+        found, _ = self.both(new={"extends": ["SPEC-003"]})
+        self.assertEqual((found[PATH], found[self.OLD]), ([], []))
+        found, _ = self.both(new={"extends": ["SPEC-003"]}, old={"status": "retired"})
+        self.assertEqual(found[PATH], ["extends: SPEC-003 is retired; extend the rule that is in force"])
+        found, _ = self.both(new={"depends_on": ["SPEC-003"]}, old={"status": "retired"})
+        self.assertEqual(found[PATH], ["depends_on: SPEC-003 is retired; depend on the rule that is in force"])
+        self.assertEqual(missing(spec(extends=["SPEC-099"])), ["extends: 'SPEC-099' is not a specification in this repository"])
+        self.assertEqual(missing(spec(extends=["SPEC-017"])), ["extends: SPEC-017 names itself"])
+
+    def test_links_do_not_run_in_a_circle(self):
+        found, _ = self.both(new={"extends": ["SPEC-003"]}, old={"depends_on": ["SPEC-017"]})
+        self.assertEqual(found[PATH], ["a circle of links: SPEC-017 -> SPEC-003 -> SPEC-017"])
+        self.assertEqual(found[self.OLD], ["a circle of links: SPEC-003 -> SPEC-017 -> SPEC-003"])
+        third = "docs/specs/SPEC-020-more.md"
+        files = {PATH: spec(extends=["SPEC-003"]), self.OLD: spec(id="SPEC-003", extends=["SPEC-020"]),
+                 third: spec(id="SPEC-020", depends_on=["SPEC-017"])}
+        judged = {path: lines for path, lines, _ in judge(files, changed=[third])[0]}
+        self.assertEqual(judged[third], ["a circle of links: SPEC-020 -> SPEC-017 -> SPEC-003 -> SPEC-020"])
+        self.assertEqual(sorted(judged), sorted(files))        # the two it closes the circle with are named as well
+
+    def test_the_same_subject_is_not_a_conflict_but_an_undeclared_relation_is_asked_about(self):
+        subject = {"subject": "payments.idempotency"}
+        note = ("subject: SPEC-003 is accepted on the same subject (payments.idempotency) and no relation is declared. "
+                "Does this extend it, replace it, or stand beside it? Their owners decide")
+        files = {PATH: spec(**subject), self.OLD: spec(id="SPEC-003", **subject)}
+        judged = {path: (lines, more) for path, lines, more in judge(files)[0]}
+        self.assertEqual(judged[PATH][0], [])                               # never refused for it
+        self.assertIn(note, judged[PATH][1])
+        for relation in ({"extends": ["SPEC-003"]}, {"depends_on": ["SPEC-003"]}):
+            files[PATH] = spec(**subject, **relation)
+            judged = {path: more for path, _, more in judge(files)[0]}
+            self.assertFalse(any(line.startswith("subject:") for line in judged[PATH] + judged[self.OLD]))
+        for other in ({"status": "draft"}, {"subject": "payments.limits"}):
+            files = {PATH: spec(**subject), self.OLD: spec(**{"id": "SPEC-003", **subject, **other})}
+            self.assertFalse(any(line.startswith("subject:") for line in judge(files, changed=[PATH])[0][0][2]))
+
+    def test_a_delta_changes_only_what_the_product_lets_vary_and_never_an_invariant(self):
+        path = "customer/specs/deltas/DELTA-001-limits.md"
+        delta = dict(id="DELTA-001", scope="customer", authority="customer", customer="bank-a", product_version="1.8")
+        body = BODY + "\n## Violation consequence\nA customer is charged twice.\n"
+        product = {
+            "no bounds": spec(),
+            "invariant": spec(body, type="invariant", verified_by=["tests/t.py"], bounds="retry window"),
+            "retired": spec(status="retired", bounds="retry window"),
+        }
+        expected = {
+            "no bounds": "delta.changes: SPEC-017 declares no bounds, so nothing in it may vary by customer. "
+                         "Its owner (security) adds bounds to SPEC-017 first",
+            "invariant": "delta.changes: SPEC-017 is an invariant; no customer's delta may change it. "
+                         "Raise it with its owner (security)",
+            "retired": "delta.changes: SPEC-017 is retired; a delta refers to the rule in force",
+        }
+        for kind, text in product.items():
+            files = {PATH: text, path: spec(**delta, delta={"changes": ["SPEC-017"]})}
+            self.assertEqual(judge(files, changed=[path], exists=lambda p: True)[0][0][1], [expected[kind]], kind)
+        files = {PATH: product["invariant"], path: spec(**delta, delta={"removes": ["SPEC-017"]})}
+        self.assertEqual(judge(files, changed=[path], exists=lambda p: True)[0][0][1],
+                         ["delta.removes: SPEC-017 is an invariant; no customer's delta may remove it. "
+                          "Raise it with its owner (security)"])
+        files = {PATH: product["no bounds"], path: spec(**delta, delta={"removes": ["SPEC-017"]})}
+        self.assertEqual(judge(files, changed=[path])[0][0][1], [])          # a customer may do without a plain rule
+
+    def test_a_merge_request_is_held_to_what_it_breaks_in_specifications_it_does_not_touch(self):
+        body = BODY + "\n## Violation consequence\nA customer is charged twice.\n"
+        test = "tests/acceptance/test_spec_017.py"
+        files = {PATH: spec(body, type="invariant", verified_by=[test])}
+        # The test of an invariant is deleted; the specification itself is not part of the merge request.
+        judged, old = judge(files, changed=[], exists=lambda p: False, deleted={test})
+        self.assertEqual(judged, [(PATH, ["(not changed here, but this merge request breaks it) verified_by: "
+                                          f"{test} is not in this repository any more; the invariant SPEC-017 has lost its test"], [])])
+        lines = []
+        self.assertEqual(K.report(judged, old, lines.append), 1)
+        # The same hole, already there before this merge request, is not this merge request's doing.
+        judged, old = judge(files, changed=[], exists=lambda p: False)
+        self.assertEqual((judged, old), ([], [(PATH, 1)]))
+        # A specification is deleted while another still extends it.
+        files = {PATH: spec(extends=["SPEC-003"])}
+        judged, _ = judge(files, changed=[], deleted={self.OLD})
+        self.assertEqual(judged[0][1], ["(not changed here, but this merge request breaks it) "
+                                        "extends: 'SPEC-003' is not a specification in this repository"])
+        # A rule is retired in this merge request while another, untouched, still depends on it.
+        files = {PATH: spec(depends_on=["SPEC-003"]), self.OLD: spec(id="SPEC-003", status="retired")}
+        judged = {path: lines for path, lines, _ in judge(files, changed=[self.OLD])[0]}
+        self.assertEqual(judged[PATH], ["(not changed here, but this merge request breaks it) "
+                                        "depends_on: SPEC-003 is retired; depend on the rule that is in force"])
 
 
 class Sections(unittest.TestCase):
@@ -165,10 +285,10 @@ class WholeRepository(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"FAIL  {PATH}", text)
         self.assertIn("      missing  owner: who decides", text)
-        self.assertIn("2 thing(s) missing in 1 specification(s).", text)
+        self.assertIn("2 thing(s) missing or wrong in 1 specification(s).", text)
         lines = []
         self.assertEqual(K.report([], [], lines.append), 0)
-        self.assertEqual(lines[0], "No specification is added or changed by this merge request.")
+        self.assertEqual(lines[0], "No specification is added, changed or broken by this merge request.")
 
     def test_the_skeletons_example_and_guide_agree_with_the_check(self):
         files = K.read_specs(SKELETON)
@@ -176,7 +296,7 @@ class WholeRepository(unittest.TestCase):
         judged, old = judge(files, teams={"architects": ["ari"]})
         self.assertEqual([(path, lines) for path, lines, _ in judged], [("docs/specs/SPEC-000-example.md", [])])
         guide = files["docs/specs/README.md"]
-        for word in (*K.REQUIRED, *K.OPTIONAL, *K.TYPES, *K.STATUSES, *K.AUTHORITIES, "verified_by", "supersedes",
+        for word in (*K.REQUIRED, *K.OPTIONAL, *K.TYPES, *K.STATUSES, *K.AUTHORITIES, "verified_by", "supersedes", "extends",
                      "product_version", "customer/specs/deltas/"):
             self.assertIn(f"`{word}`" if word not in ("customer/specs/deltas/",) else word, guide, word)
 
@@ -191,12 +311,13 @@ class InsideTheJob(unittest.TestCase):
             calls.append((path.split("?")[0], header[0]))
             if path == "/job":
                 return {"pipeline": {"project_id": 7, "ref": "refs/merge-requests/12/head", "sha": "abc"}}
-            return [{"new_path": PATH}, {"new_path": "docs/specs/SPEC-001-gone.md", "deleted_file": True},
+            return [{"new_path": PATH}, {"new_path": "docs/specs/SPEC-001-gone.md", "old_path": "docs/specs/SPEC-001-gone.md",
+                                         "deleted_file": True},
                     {"new_path": "src/Main.java"}]
 
-        self.assertEqual(K.changed_paths(self.ENV, get), {PATH, "src/Main.java"})
+        self.assertEqual(K.changed_paths(self.ENV, get), ({PATH, "src/Main.java"}, {"docs/specs/SPEC-001-gone.md"}))
         self.assertEqual(calls, [("/job", "JOB-TOKEN"), ("/projects/7/merge_requests/12/diffs", "PRIVATE-TOKEN")])
-        original, K.changed_paths = K.changed_paths, lambda env: {PATH, "src/Main.java"}
+        original, K.changed_paths = K.changed_paths, lambda env: ({PATH, "src/Main.java"}, set())
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)

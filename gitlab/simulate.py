@@ -336,7 +336,7 @@ class Simulation:
             self.record("P15", f"the merge request named work package OP#{item}: the planning tool shows it there",
                         "shown", "shown" if shown else "NOT SHOWN", shown)
 
-    def specification(self, number: int, **facts) -> str:
+    def specification(self, number: int, consequence: bool = False, **facts) -> str:
         """A complete specification in the form of docs/specs/README.md; `facts` replace or remove (None)."""
         block = {"id": f"SPEC-{number}", "title": "A debit without an answer is held, not retried", "type": "rule",
                  "status": "draft", "authority": "product", "origin": f"Simulation {self.run_id}",
@@ -344,7 +344,8 @@ class Simulation:
         block = {key: value for key, value in block.items() if value is not None}
         return ("---\n" + yaml.safe_dump(block, sort_keys=False) + "---\n\n"
                 "## What must be true\n1. A debit that receives no answer within 30 seconds is held.\n\n"
-                "## Within what bounds\nDebits to external partners.\n")
+                "## Within what bounds\nDebits to external partners.\n"
+                + ("\n## Violation consequence\nA customer is charged twice.\n" if consequence else ""))
 
     def specs(self) -> None:
         self.out("\nSpecifications (each waits for a pipeline)")
@@ -376,6 +377,48 @@ class Simulation:
         self.approve(complete, self.owner)
         self.status("S5", f"after {self.owner} ({self.owner_team}) approves as well", GATE, "success",
                     self.rerun(complete, GATE, dev))
+
+    def spec_relations(self) -> None:
+        self.out("\nHow specifications relate (each waits for a pipeline)")
+        rid, dev = self.run_id, self.developer
+
+        def path(number: int, kind: str = "SPEC") -> str:
+            folder = "docs/specs" if kind == "SPEC" else "customer/specs/deltas"
+            return f"{folder}/{kind}-{number}-sim-{rid}.md"
+
+        def request(number: int, title: str, files: dict) -> int:
+            return self.open_mr(dev, f"chore/WP-{number}-spec-{rid}", f"OP#{number} {title}", self.block(number),
+                                self.LABELS, files)
+
+        accepted = {"status": "accepted", "subject": f"sim.debits.{rid}"}
+        both = request(9023, "A rule replaced, the old one left in force", {
+            path(9023): self.specification(9023, **accepted),
+            path(9024): self.specification(9024, **accepted, supersedes=["SPEC-9023"])})
+        replaced = request(9025, "A rule replaced, the old one marked", {
+            path(9025): self.specification(9025, **{**accepted, "status": "superseded"}),
+            path(9026): self.specification(9026, **accepted, supersedes=["SPEC-9025"])})
+        extended = request(9027, "A rule extended by another on the same subject", {
+            path(9027): self.specification(9027, **accepted),
+            path(9028): self.specification(9028, **accepted, extends=["SPEC-9027"])})
+        test = f"tests/acceptance/sim-{rid}-spec-9029.txt"
+        varied = request(9029, "A customer's delta that changes an invariant", {
+            test: "stands for the test of the invariant\n",
+            path(9029): self.specification(9029, consequence=True, **accepted, type="invariant", verified_by=[test]),
+            path(9030, "DELTA"): self.specification(9030, id="DELTA-9030", scope="customer", authority="customer",
+                                                    customer="sim-bank", product_version="1.0",
+                                                    delta={"changes": ["SPEC-9029"]})})
+        self.status("S6", "a rule is replaced while the old one stays accepted", SPECS, "failed", self.job_status(both, SPECS))
+        self.status("S7", "a rule is replaced and the old one is marked superseded", SPECS, "success",
+                    self.job_status(replaced, SPECS))
+        self.status("S8", "a rule extends another on the same subject; both stay in force", SPECS, "success",
+                    self.job_status(extended, SPECS))
+        jobs = self.jobs(varied)
+        self.status("S9", "a customer's delta changes an invariant of the product", SPECS, "failed",
+                    jobs.get(SPECS, {}).get("status", "missing"))
+        log = self.job_log(self.pid, jobs[SPECS]["id"]) if SPECS in jobs else ""
+        said = "is an invariant; no customer's delta may change it" in log
+        self.record("S10", "the job's log says why, and whom to ask", "names the invariant and its owner",
+                    "named" if said else "not named", said)
 
     def release(self) -> None:
         """One release line from product to a customer's production: release, deliver, fix, patch."""
@@ -579,6 +622,7 @@ class Simulation:
                 self.pipeline()
             if only in (None, "specs"):
                 self.specs()
+                self.spec_relations()
             if only in (None, "release"):
                 self.release()
         finally:

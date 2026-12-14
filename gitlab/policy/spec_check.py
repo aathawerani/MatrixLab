@@ -9,9 +9,16 @@ or changes and says, by name, what is missing or malformed. Anything missing fai
 the merge request cannot merge until the specification is complete. Things worth a look but
 not required (the value fields, wording that no test could fail) are listed as notes.
 
-What it checks is the *form*: is everything there that a reviewer and an agent need. Whether
-two rules contradict each other is a later check, and whether the rule is right is decided by
-its owner.
+What it checks is the *form* (is everything there that a reviewer and an agent need) and the
+*relations* between specifications: a rule is replaced only by naming it, and the replaced one
+is then marked so; an extension builds on a rule that is in force; a customer's delta changes
+only what the product allows to vary and never an invariant; links do not run in circles or
+into retired rules; an invariant keeps its test. A merge request that breaks one of these in a
+specification it does not itself touch (it deletes a test, say) is refused as well.
+
+Whether two rules contradict each other in what they *say* cannot be decided by a rule like
+these. Two specifications on the same subject with no declared relation are pointed out, and
+their owner decides.
 
 The job cannot be edited from a product repository: the pipeline that runs it lives in the
 platform's policy project. Which files changed is asked from GitLab with the job's own token.
@@ -58,6 +65,7 @@ REQUIRED = {
     "work_item": "the work package it belongs to, as OP#<number>",
 }
 OPTIONAL = {
+    "subject": "what it governs, in a few dotted words (payments.idempotency), so related rules find each other",
     "bounds": "what a customer may vary, and within which limits",
     "depends_on": "other specifications this one relies on",
     "value": "what it is worth, and to whom",
@@ -65,7 +73,9 @@ OPTIONAL = {
     "evidence": "what shows that the problem is real, and that this solves it",
     "review": "when it is looked at again, by whom, and what is expected by then",
 }
-CONDITIONAL = ("verified_by", "supersedes", "customer", "product_version", "delta")
+CONDITIONAL = ("verified_by", "supersedes", "extends", "customer", "product_version", "delta")
+LINKS = ("supersedes", "extends", "depends_on")
+IN_FORCE = ("draft", "accepted")
 SECTIONS = {
     "what must be true": "the rule itself, as numbered statements",
     "within what bounds": "where it applies and where it does not",
@@ -177,14 +187,10 @@ def check_spec(spec: Spec, ids: dict[str, list[str]], exists, teams: dict[str, l
                 missing.append(f"verified_by: {test!r} is not a file in this repository")
         if not spec.sections.get(CONSEQUENCE):
             missing.append("section '## Violation consequence': what happens, and to whom, when the invariant is broken")
-    for other in as_list(facts.get("supersedes")):
-        if other == spec_id:
-            missing.append(f"supersedes: {other} names itself")
-        elif other not in ids:
-            missing.append(f"supersedes: {other!r} is not a specification in this repository")
-    for other in as_list(facts.get("depends_on")):
-        if other not in ids:
-            missing.append(f"depends_on: {other!r} is not a specification in this repository")
+    for link in LINKS:
+        for other in as_list(facts.get(link)):
+            if other == spec_id:
+                missing.append(f"{link}: {other} names itself")
 
     if spec.delta:
         if facts.get("scope") == "product":
@@ -200,10 +206,6 @@ def check_spec(spec: Spec, ids: dict[str, list[str]], exists, teams: dict[str, l
         if isinstance(delta, dict) and set(delta) - {"adds", "changes", "removes"}:
             missing.append(f"delta: only adds, changes and removes are understood, not "
                            f"{', '.join(sorted(set(delta) - {'adds', 'changes', 'removes'}))}")
-        for kind in ("changes", "removes"):
-            for other in named.get(kind, []):
-                if not (isinstance(other, str) and other.startswith("SPEC-") and other in ids):
-                    missing.append(f"delta.{kind}: {other!r} is not a product specification in this repository")
     elif facts.get("scope") == "customer":
         missing.append(f"scope: customer, but the file is in {PRODUCT_DIR}; a customer's rules are deltas in {DELTA_DIR}")
 
@@ -232,28 +234,148 @@ def check_spec(spec: Spec, ids: dict[str, list[str]], exists, teams: dict[str, l
     return missing, notes
 
 
-def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str, list[str]]):
-    """Every specification in the repository is read (ids must be unique across all of them);
-    the ones this merge request touches are judged. Returns [(path, missing, notes)] for the
-    touched ones and [(path, count)] for untouched ones that are incomplete."""
+def links(spec: Spec, kind: str) -> list[str]:
+    return [other for other in as_list((spec.facts or {}).get(kind)) if isinstance(other, str)]
+
+
+def check_relations(spec: Spec, by_id: dict[str, Spec], exists) -> tuple[list[tuple[str, set[str]]], list[str]]:
+    """What is wrong between this specification and others: ([(message, files it involves)], notes).
+    The files let a merge request be held to what it broke in a specification it did not touch."""
+    wrong: list[tuple[str, set[str]]] = []
+    notes: list[str] = []
+    if spec.facts is None or not spec.id:
+        return wrong, notes
+    facts, status = spec.facts, spec.facts.get("status")
+
+    def other_spec(kind: str, name) -> Spec | None:
+        found = by_id.get(name) if isinstance(name, str) else None
+        if found is None and name != spec.id:
+            wrong.append((f"{kind}: {name!r} is not a specification in this repository", {"(deleted)"}))
+        return None if found is spec else found
+
+    def state(other: Spec) -> str:
+        return str((other.facts or {}).get("status"))
+
+    for name in as_list(facts.get("supersedes")):
+        other = other_spec("supersedes", name)
+        if other is None:
+            continue
+        if status == "accepted" and state(other) == "accepted":
+            wrong.append((f"supersedes: {name} is still accepted. Two rules would be in force; mark {name} "
+                          "as superseded in the same merge request", {other.path}))
+        rank = {authority: index for index, authority in enumerate(AUTHORITIES)}
+        mine, theirs = rank.get(facts.get("authority")), rank.get((other.facts or {}).get("authority"))
+        if mine is not None and theirs is not None and mine > theirs:
+            notes.append(f"supersedes: {name} has the higher authority ({AUTHORITIES[theirs]} over "
+                         f"{AUTHORITIES[mine]}); its owner decides whether it can be replaced")
+    if status == "superseded" and not any(spec.id in links(other, "supersedes") and state(other) in IN_FORCE
+                                          for other in by_id.values() if other is not spec):
+        wrong.append(("status: superseded, but no specification in force names it under supersedes. "
+                      "A rule is replaced by another rule, or it is retired",
+                      {other.path for other in by_id.values() if spec.id in links(other, "supersedes")} | {"(deleted)"}))
+    for kind in ("extends", "depends_on"):
+        for name in as_list(facts.get(kind)):
+            other = other_spec(kind, name)
+            if other is not None and status in IN_FORCE and state(other) not in IN_FORCE:
+                wrong.append((f"{kind}: {name} is {state(other)}; "
+                              + ("extend" if kind == "extends" else "depend on") + " the rule that is in force", {other.path}))
+
+    # Following supersedes, extends and depends_on from here must never lead back here.
+    trail, seen = [(spec.id, [spec.id])], set()
+    while trail:
+        current, way = trail.pop()
+        for kind in LINKS:
+            for name in links(by_id[current], kind) if current in by_id else []:
+                if name == spec.id and len(way) == 1:
+                    continue                      # naming itself is already said by the form check
+                if name == spec.id:
+                    wrong.append((f"a circle of links: {' -> '.join([*way, name])}",
+                                  {by_id[step].path for step in way if step in by_id}))
+                    trail = []
+                    break
+                if name not in seen and name in by_id:
+                    seen.add(name)
+                    trail.append((name, [*way, name]))
+            else:
+                continue
+            break
+
+    if spec.delta:
+        delta = facts.get("delta") if isinstance(facts.get("delta"), dict) else {}
+        for kind in ("changes", "removes"):
+            for name in as_list(delta.get(kind)):
+                other = by_id.get(name) if isinstance(name, str) and name.startswith("SPEC-") else None
+                if other is None:
+                    wrong.append((f"delta.{kind}: {name!r} is not a product specification in this repository", {"(deleted)"}))
+                    continue
+                theirs = other.facts or {}
+                if theirs.get("type") == "invariant":
+                    wrong.append((f"delta.{kind}: {name} is an invariant; no customer's delta may "
+                                  f"{kind[:-1]} it. Raise it with its owner ({theirs.get('owner')})", {other.path}))
+                elif state(other) not in IN_FORCE:
+                    wrong.append((f"delta.{kind}: {name} is {state(other)}; a delta refers to the rule in force", {other.path}))
+                elif kind == "changes" and not filled(theirs.get("bounds")):
+                    wrong.append((f"delta.changes: {name} declares no bounds, so nothing in it may vary by customer. "
+                                  f"Its owner ({theirs.get('owner')}) adds bounds to {name} first", {other.path}))
+
+    if facts.get("type") == "invariant" and status in IN_FORCE:
+        for test in as_list(facts.get("verified_by")):
+            if isinstance(test, str) and not exists(test):
+                wrong.append((f"verified_by: {test} is not in this repository any more; "
+                              f"the invariant {spec.id} has lost its test", {test}))
+
+    subject = facts.get("subject")
+    if filled(subject) and status == "accepted":
+        related = set(links(spec, "supersedes")) | set(links(spec, "extends")) | set(links(spec, "depends_on"))
+        for other in by_id.values():
+            theirs = other.facts or {}
+            if other is spec or theirs.get("subject") != subject or theirs.get("status") != "accepted" \
+                    or theirs.get("scope") != facts.get("scope") or theirs.get("customer") != facts.get("customer"):
+                continue
+            if other.id not in related and spec.id not in {n for kind in LINKS for n in links(other, kind)}:
+                notes.append(f"subject: {other.id} is accepted on the same subject ({subject}) and no relation is "
+                             "declared. Does this extend it, replace it, or stand beside it? Their owners decide")
+    return wrong, notes
+
+
+def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str, list[str]],
+              deleted: set[str] | frozenset = frozenset()):
+    """Every specification in the repository is read; the ones this merge request touches are
+    judged in full. One it does not touch is judged only for what this merge request did to
+    it: a test it deleted, a specification it changed or removed that the other relies on.
+    Returns [(path, missing, notes)] for those and [(path, count)] for untouched ones that
+    were already incomplete."""
     specs = {path: Spec(path, text) for path, text in sorted(files.items()) if is_spec(path)}
     ids: dict[str, list[str]] = {}
+    by_id: dict[str, Spec] = {}
     for spec in specs.values():
         if spec.id:
             ids.setdefault(spec.id, []).append(spec.path)
+            by_id.setdefault(spec.id, spec)
+    touched = set(changed) | set(deleted)
+    spec_deleted = any(is_spec(path) for path in deleted)
     judged, old = [], []
     for path, spec in specs.items():
         missing, notes = check_spec(spec, ids, exists, teams)
+        wrong, more = check_relations(spec, by_id, exists)
         if path in changed:
-            judged.append((path, missing, notes))
-        elif missing:
-            old.append((path, len(missing)))
+            # verified_by of a changed invariant is already named by the form check.
+            seen = set(missing)
+            relations = [message for message, _ in wrong if not message.startswith("verified_by:")]
+            judged.append((path, missing + [m for m in relations if m not in seen], notes + more))
+            continue
+        caused = [message for message, involved in wrong
+                  if involved & touched or ("(deleted)" in involved and spec_deleted)]
+        if caused:
+            judged.append((path, [f"(not changed here, but this merge request breaks it) {m}" for m in caused], []))
+        elif missing or wrong:
+            old.append((path, len(missing) + len([m for m, _ in wrong if not m.startswith("verified_by:")])))
     return judged, old
 
 
 def report(judged, old, out=print) -> int:
     if not judged:
-        out("No specification is added or changed by this merge request.")
+        out("No specification is added, changed or broken by this merge request.")
     total = 0
     for path, missing, notes in judged:
         out(f"{'FAIL' if missing else 'PASS'}  {path}")
@@ -267,11 +389,11 @@ def report(judged, old, out=print) -> int:
             "it is judged when a merge request changes it")
     out("")
     if total:
-        out(f"{total} thing(s) missing in {sum(1 for _, m, _ in judged if m)} specification(s). "
-            "Complete them, then push again. The form is described in docs/specs/README.md.")
+        out(f"{total} thing(s) missing or wrong in {sum(1 for _, m, _ in judged if m)} specification(s). "
+            "Put them right, then push again. The form is described in docs/specs/README.md.")
         return 1
     if judged:
-        out("Every specification in this merge request is complete.")
+        out("Every specification in this merge request is complete and fits the others.")
     return 0
 
 
@@ -287,8 +409,9 @@ def api_get(base: str, path: str, header: tuple[str, str], ctx):
         raise SystemExit(f"specification check: GET {path.split('?')[0]} -> HTTP {exc.code}") from None
 
 
-def changed_paths(env: dict, get=api_get) -> set[str]:
-    """The files this merge request changes. Asked from GitLab, not taken from variables."""
+def changed_paths(env: dict, get=api_get) -> tuple[set[str], set[str]]:
+    """The files this merge request changes, and the ones it deletes. Asked from GitLab, not
+    taken from variables."""
     for name in ("CI_API_V4_URL", "CI_JOB_TOKEN"):
         if not env.get(name):
             raise SystemExit(f"specification check: {name} is not set; this runs inside a GitLab pipeline job")
@@ -307,13 +430,14 @@ def changed_paths(env: dict, get=api_get) -> set[str]:
     if not found:
         raise SystemExit(f"specification check: this pipeline is for {ref}, not for a merge request")
     path = f"/projects/{job['pipeline']['project_id']}/merge_requests/{found.group(1)}/diffs"
-    changed, page = set(), 1
+    changed, deleted, page = set(), set(), 1
     while True:
         chunk = get(base, f"{path}?per_page=100&page={page}", ("PRIVATE-TOKEN", gate), ctx)
-        # A deleted specification has nothing left to judge.
+        # A deleted specification has nothing left to judge; what relied on it has.
         changed |= {d["new_path"] for d in chunk if d.get("new_path") and not d.get("deleted_file")}
+        deleted |= {d["old_path"] for d in chunk if d.get("old_path") and (d.get("deleted_file") or d.get("renamed_file"))}
         if len(chunk) < 100:
-            return changed
+            return changed, deleted - changed
         page += 1
 
 
@@ -328,9 +452,13 @@ def read_specs(root: Path) -> dict[str, str]:
 def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
     env = dict(os.environ) if env is None else env
     root = Path(env.get("CI_PROJECT_DIR") or ".") if root is None else root
-    changed = {p for p in changed_paths(env) if is_spec(p)}
+    changed, deleted = changed_paths(env)
     teams = json.loads(env.get("MATRIX_TEAMS") or "{}")
-    judged, old = check_all(read_specs(root), changed, lambda path: not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file(), teams)
+
+    def exists(path: str) -> bool:
+        return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
+
+    judged, old = check_all(read_specs(root), {p for p in changed if is_spec(p)}, exists, teams, deleted)
     return report(judged, old, out)
 
 
