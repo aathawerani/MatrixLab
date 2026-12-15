@@ -221,15 +221,19 @@ chat:
 planning:
   url: http://localhost:8085           # where OpenProject answers, from the machine it runs on
   teams: [developers, leads, architects, security, release-managers, project-managers, support]
-  # Team: role. The roles are OpenProject's own: Reader, Member, Project admin.
+  # Team: role. Reader, Member and Project admin are OpenProject's own. The others are roles by
+  # responsibility that the tool creates and keeps as openproject/configure.py defines them:
+  # Product owner, Scrum master, Developer, Tester, Reviewer, Release manager. Each may give a
+  # work package only the statuses that are its own to give, and only Product owner and Scrum
+  # master may rewrite a work package or rearrange the roadmap. Nobody among them may delete.
   roles:
     products:
-      developers: Member
+      developers: Developer
       leads: Project admin             # they keep the roadmap: versions and what goes into them
-      architects: Member
+      architects: Reviewer
       security: Reader
-      release-managers: Member
-      project-managers: Member
+      release-managers: Release manager
+      project-managers: Scrum master
       support: Reader                  # they see what is planned and when
     # Teams with a role in GitLab's customers group see every customer; a team named only here
     # (project managers) sees every customer that is not isolated.
@@ -241,6 +245,12 @@ planning:
       project-managers: Project admin  # they create the engagement projects
       support: Member                  # they follow and add to a customer's work
     customer_team: Member              # customer_default_team, and the people of an isolated customer
+  # What ties work to the roadmap, in the products' projects. A task or a bug is not saved
+  # without the number of the user story it belongs to; an epic, feature or user story is not
+  # saved without its roadmap ID. `openproject/roadmap.py link` then puts each where it belongs.
+  tracking:
+    belongs_to: [Task, Bug]
+    roadmap_id: [Epic, Feature, User story]
   # true: nobody signs in without two-factor authentication.
   require_two_factor: true
   # The link from GitLab: a merge request that names a work package (OP#123 in its title or

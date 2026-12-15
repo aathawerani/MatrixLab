@@ -40,6 +40,8 @@ class FakeOpenProject:
         self.roles = {3: "Member", 4: "Reader", 5: "Project admin", 8: "Staff and projects manager"}
         self.fields: dict[str, dict] = {}      # compulsory fields, as the inside of the server holds them
         self.no_form: set = set()              # types whose form will not take a field
+        self.role_specs: dict[str, dict] = {}  # the roles the tool keeps: what each may do and its status rules
+        self.unknown_permissions: set = set()  # permissions this OpenProject's version does not have
         self.types = ["Task", "Milestone", "Summary task", "Feature", "Epic", "User story", "Bug"]
         self.project_types: dict[str, set] = {}        # identifier -> the types switched on; a new project has three
         self.settings = {"self_registration": 2, "default_projects_modules": ["work_package_tracking", "gantt"],
@@ -70,6 +72,21 @@ class FakeOpenProject:
             value = f"secret-token-{len(self.valid) + 1}"
             self.valid[value] = user["login"]
             out["tokens"][account["login"]] = {"id": len(self.valid), "value": value}
+        for role in request.get("roles") or []:
+            spec = {"permissions": sorted(p for p in role["permissions"] if p not in self.unknown_permissions),
+                    "rules": sorted((kind, old, new) for kind, rule in role["workflow"].items()
+                                    for old in rule["from"] for new in rule["to"] if old != new)}
+            have = self.role_specs.get(role["name"])
+            if request.get("set_roles"):
+                if have is None:
+                    self.roles[max(self.roles) + 1] = role["name"]
+                have = self.role_specs[role["name"]] = copy.deepcopy(spec)
+            out.setdefault("roles", {})[role["name"]] = None if have is None else {
+                "permissions_missing": sorted(set(spec["permissions"]) - set(have["permissions"])),
+                "permissions_extra": sorted(set(have["permissions"]) - set(spec["permissions"])),
+                "rules_missing": len(set(spec["rules"]) - set(have["rules"])),
+                "rules_extra": len(set(have["rules"]) - set(spec["rules"])),
+                "unknown_permissions": sorted(set(role["permissions"]) & self.unknown_permissions), "unknown": []}
         if request.get("project_types"):
             wanted = request["project_types"]
             self.project_types.setdefault(wanted["project"], {"Task", "Milestone", "Summary task"}).update(
@@ -239,7 +256,8 @@ class ExampleCompany(Base):
         self.assertEqual(sorted(self.server.settings["gitlab_tab_roles"]), ["Member", "Project admin", "Reader"])
         # One to look and make the accounts, one to set; one per product to switch on its types; then one to look
         # at the compulsory fields and one to make them.
-        self.assertEqual(len(self.server.visits), 4 + len(self.cfg["products"]))
+        # ... and before them one to look at the roles the tool keeps and one to make them.
+        self.assertEqual(len(self.server.visits), 6 + len(self.cfg["products"]))
 
     def test_tasks_and_bugs_must_name_their_user_story_and_roadmap_items_their_id(self):
         belongs, roadmap = self.server.fields["Belongs to"], self.server.fields["Roadmap ID"]
@@ -262,7 +280,7 @@ class ExampleCompany(Base):
         # A form arranged by hand has lost the field: nobody can create a bug. It is put back.
         self.server.fields["Belongs to"]["on_form"] = ["Task"]
         preview, _ = run(self.cfg, self.server, apply=False)
-        self.assertEqual(preview.changes, ["field Belongs to: put on the form of Bug, where nobody could see it"])
+        self.assertEqual(preview.changes, ["field Belongs to: put at the top of the details on the form of Bug"])
         again, _ = run(self.cfg, self.server, apply=True)
         self.assertEqual((self.server.fields["Belongs to"]["on_form"], again.warnings), (["Bug", "Task"], []))
         # Where it cannot be placed, that is said plainly: a compulsory field nobody can see stops all work.
@@ -270,8 +288,7 @@ class ExampleCompany(Base):
         self.server.fields["Belongs to"]["on_form"] = ["Task"]
         again, _ = run(self.cfg, self.server, apply=True)
         self.assertEqual(len(again.warnings), 1)
-        self.assertIn("field Belongs to is compulsory on Bug but not on the form: nobody can create one in the browser",
-                      again.warnings[0])
+        self.assertIn("field Belongs to is compulsory on Bug but could not be put in the details of the form", again.warnings[0])
 
     def test_the_types_tied_to_the_roadmap_are_switched_on_in_every_product(self):
         for product in self.cfg["products"]:
@@ -358,10 +375,58 @@ class ExampleCompany(Base):
 
     def test_roles_in_a_product(self):
         self.assertEqual(self.server.members_of("payments"), {
-            "group developers": "Member", "group leads": "Project admin", "group architects": "Member",
-            "group security": "Reader", "group release-managers": "Member", "group project-managers": "Member",
+            "group developers": "Developer", "group leads": "Project admin", "group architects": "Reviewer",
+            "group security": "Reader", "group release-managers": "Release manager", "group project-managers": "Scrum master",
             "group support": "Reader", "gitlab-link": "Reader"})
         self.assertEqual(self.server.members_of("products"), {})
+
+    def test_roles_by_responsibility_are_made_and_kept_as_defined(self):
+        self.assertEqual(sorted(self.server.role_specs), ["Developer", "Release manager", "Reviewer", "Scrum master"])
+        developer, master = self.server.role_specs["Developer"], self.server.role_specs["Scrum master"]
+        # The line between doing work and rewriting it: only those who arrange the roadmap may edit a work package.
+        self.assertIn("add_work_packages", developer["permissions"])
+        self.assertIn("change_work_package_status", developer["permissions"])
+        for permission in ("edit_work_packages", "manage_subtasks", "assign_versions", "manage_versions", "move_work_packages"):
+            self.assertNotIn(permission, developer["permissions"], permission)
+        self.assertIn("edit_work_packages", master["permissions"])
+        self.assertIn("create_sprints", master["permissions"])
+        for name, role in O.ROLES.items():
+            self.assertFalse([p for p in role["permissions"] if p.startswith("delete_work_package") and p != "delete_work_package_watchers"], name)
+            for kind, targets in role["may_set"].items():
+                self.assertFalse(set(targets) - set(O.TYPE_STATUSES[kind]), (name, kind))
+        # A developer moves a task and takes a story into work, and cannot close, reject or schedule a story.
+        gives = {(kind, new) for kind, _, new in developer["rules"]}
+        self.assertIn(("Task", "Developed"), gives)
+        self.assertIn(("User story", "In progress"), gives)
+        for refused in (("User story", "Closed"), ("User story", "Rejected"), ("User story", "Scheduled"),
+                        ("Epic", "Closed"), ("Feature", "In progress"), ("Task", "Closed")):
+            self.assertNotIn(refused, gives, refused)
+        self.assertIn(("User story", "Closed"), {(kind, new) for kind, _, new in
+                                                 self.server.role_specs["Release manager"]["rules"]})
+        self.assertIn("role Developer: create, with its own status rules for Bug, Task, User story", self.first.changes)
+
+    def test_a_role_changed_by_hand_is_brought_back_and_what_this_version_lacks_is_said(self):
+        self.server.role_specs["Developer"]["permissions"].append("edit_work_packages")     # somebody ticked a box
+        self.server.role_specs["Developer"]["rules"].append(("User story", "Tested", "Closed"))
+        preview, _ = run(self.cfg, self.server, apply=False)
+        self.assertEqual(preview.changes, ["role Developer: brought back to its definition: what it may do "
+                                           "(-edit_work_packages); its status rules (0 to add, 1 to take away)"])
+        run(self.cfg, self.server, apply=True)
+        self.assertNotIn("edit_work_packages", self.server.role_specs["Developer"]["permissions"])
+        self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+        self.server.unknown_permissions = {"change_work_package_status"}
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertTrue(any("this OpenProject does not know change_work_package_status" in w for w in again.warnings))
+
+    def test_roles_the_file_does_not_use_are_not_made_and_openprojects_own_are_left(self):
+        self.assertNotIn("Tester", self.server.role_specs)
+        self.assertNotIn("Product owner", self.server.role_specs)
+        self.assertNotIn("Member", self.server.role_specs)
+        self.cfg["planning"]["roles"]["products"]["leads"] = "Product owner"
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertIn("role Product owner: create, with its own status rules for Bug, Epic, Feature, Task, User story", again.changes)
+        self.assertIn("project payments: group leads becomes Product owner", again.changes)
+        self.assertEqual(self.server.members_of("payments")["group leads"], "Product owner")
 
     def test_a_customer_is_open_to_the_same_people_as_everywhere_else(self):
         self.assertEqual(self.server.members_of("cust-bank-a"), {
@@ -419,7 +484,8 @@ class Preview(Base):
     def test_a_preview_of_a_fresh_server_lists_everything_and_touches_nothing(self):
         plan, lines = run(self.cfg, self.server, apply=False)
         self.assertEqual(self.server.writes, [])
-        self.assertEqual(self.server.visits, [{}])               # one look at the settings, nothing set
+        # One look at the settings and one at the roles; nothing set.
+        self.assertEqual([sorted(visit) for visit in self.server.visits], [[], ["roles"]])
         self.assertEqual(self.server.settings["self_registration"], 2)
         self.assertFalse(Path(self.cfg["planning"]["admin"]["token_file"]).exists())
         for expected in ("setting self_registration: 0", "setting: new projects get the GitLab tab",
@@ -520,7 +586,8 @@ if __name__ == "__main__":
 
 
 SIM = load("openproject_simulate", REPO / "openproject" / "simulate.py")
-RANK = {None: 0, "Reader": 1, "Member": 2, "Project admin": 3}
+RANK = {None: 0, "Reader": 1, "Reviewer": 1, "Member": 2, "Developer": 2, "Release manager": 2, "Scrum master": 2,
+        "Project admin": 3}
 
 
 class FakePlanning:
@@ -532,6 +599,8 @@ class FakePlanning:
         self.tool = O.Structure(cfg, None, None, apply=False, out=lambda line: None)
         self.by_hand: dict[str, dict] = {}       # engagement -> {"parent": customer project, "members": {login: role}, "synced": bool}
         self.items: dict[int, str] = {}          # work package -> project
+        self.work: dict[int, dict] = {}          # work packages of the roadmap part: type, status, subject, project
+        self.loose = False                       # an OpenProject whose developers may rewrite and close anything
         self.signed_in: list[str] = []
         self.closed = False
 
@@ -570,6 +639,38 @@ class FakePlanning:
                 server.items[len(server.items) + 1] = project
                 return 201, len(server.items)
 
+            def create(self, project, kind, subject, **fields):
+                if kind in ("Task", "Bug") and not fields.get("Belongs to"):
+                    return 422, None                         # the compulsory field
+                if RANK[server.role(login, project)] < 2:
+                    return 403, None
+                number = 1000 + len(server.work)
+                server.work[number] = {"project": project, "kind": kind, "status": "New", "subject": subject}
+                return 201, number
+
+            def may(self, number, permission):
+                role = server.role(login, server.work[number]["project"])
+                if role in O.ROLES and not server.loose:
+                    return permission in O.ROLES[role]["permissions"]
+                return RANK[role] >= (3 if permission == "delete_work_packages" else 2)
+
+            def rename(self, number, subject):
+                if not self.may(number, "edit_work_packages"):
+                    return 403
+                server.work[number]["subject"] = subject
+                return 200
+
+            def move_to(self, number, status):
+                item = server.work[number]
+                role = server.role(login, item["project"])
+                if role in O.ROLES and not server.loose and status not in O.ROLES[role]["may_set"].get(item["kind"], []):
+                    return 422
+                item["status"] = status
+                return 200
+
+            def delete(self, number):
+                return 204 if self.may(number, "delete_work_packages") else 403
+
             def new_project(self, identifier, parent):
                 if not parent or server.role(login, parent) != "Project admin":
                     return 403 if parent else 422
@@ -590,6 +691,10 @@ class FakePlanning:
                 return 201
 
         return As()
+
+    def roadmap_story(self, project, number):
+        self.work[number] = {"project": project, "kind": "User story", "status": "New", "subject": f"SIM-US-{number}.01.01"}
+        return number
 
     def run_tool(self, apply: bool):
         warnings = []
@@ -615,13 +720,13 @@ class PlanningSimulation(unittest.TestCase):
     def test_every_scenario_passes_against_an_openproject_that_follows_the_structure(self):
         sim, code, server, text = self.run_simulation()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"W{n}" for n in range(1, 22)])
+        self.assertEqual([r[0] for r in sim.results], [f"W{n}" for n in range(1, 31)])
         self.assertEqual((sim.developer, sim.assigned, sim.manager, sim.assigned_manager, sim.lead, sim.reader),
                          ("dana", "devi", "pete", "pam", "lee", "sam"))
         self.assertEqual(sim.may_see("pete"), {"payments", "wallet", "cust-bank-a"})
         self.assertEqual(sim.may_see("pam"), {"payments", "wallet", "cust-bank-a", "cust-bank-b"})
         self.assertEqual(sorted(server.by_hand), ["sim-1-migration", "sim-1-upgrade"])   # only the two allowed ones
-        self.assertIn("21 of 21", text)
+        self.assertIn("30 of 30", text)
 
     def test_a_server_that_shows_everything_or_a_tool_that_does_not_follow_fails_it(self):
         sim, code, _, _ = self.run_simulation(leaky=True)
@@ -629,6 +734,22 @@ class PlanningSimulation(unittest.TestCase):
         self.assertLessEqual({"W1", "W2", "W4", "W17", "W20"}, {r[0] for r in sim.results if not r[4]})
         sim, code, _, _ = self.run_simulation(tool_follows=False)
         self.assertEqual({r[0] for r in sim.results if not r[4]}, {"W18", "W19"})
+
+    def test_an_openproject_where_developers_may_rewrite_and_close_the_roadmap_fails_it(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        server, lines = FakePlanning(cfg), []
+        server.loose = True
+        sim = SIM.Simulation(cfg, server, out=lines.append, run_id="1")
+        self.assertEqual(sim.run(), 1)
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"W25", "W26"})
+
+    def test_with_openprojects_own_roles_or_without_tracking_the_roadmap_part_is_left_out(self):
+        for change in (lambda c: c["planning"]["roles"]["products"].update(developers="Member"),
+                       lambda c: c["planning"].pop("tracking")):
+            cfg = yaml.safe_load(EXAMPLE.read_text())
+            change(cfg)
+            sim = SIM.Simulation(cfg, FakePlanning(cfg), out=lambda line: None, run_id="1")
+            self.assertEqual((sim.run(), len(sim.results)), (0, 21))
 
     def test_it_refuses_a_file_that_is_not_a_lab(self):
         self.assertEqual(SIM.main(["--config", str(STARTER)]), 1)

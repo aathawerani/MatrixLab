@@ -31,8 +31,10 @@ the user story it is under. People who create a task or a bug by hand fill "Belo
 themselves; OpenProject does not save it otherwise.
 
 `link` puts every task and bug of the products' projects under the user story its "Belongs
-to" names, and lists the ones it cannot place (a number that is no user story of that
-product), with who made them, for whoever keeps the board.
+to" names, and every user story and feature under the feature and epic its roadmap ID names
+(PAY-US-01.01.02 under PAY-F-01.01, under PAY-EP-01). It lists the ones it cannot place (a
+number that is no user story of that product, an ID whose feature does not exist), with who
+made them, for whoever keeps the board.
 
 `index` writes what GitLab holds specifications to: for every epic, feature and user story of
 the product **as OpenProject has it now**, its roadmap ID, the number OpenProject gave it, its
@@ -428,12 +430,20 @@ def field_keys(schema: dict) -> dict[str, str]:
             if key.startswith("customField") and isinstance(entry, dict) and entry.get("name") in (BELONGS_TO, ROADMAP_ID)}
 
 
+def implied_parent(name: str) -> str | None:
+    """PAY-US-01.01.02 belongs under PAY-F-01.01, and PAY-F-01.01 under PAY-EP-01."""
+    found = re.match(r"^([A-Z][A-Z0-9]*)-(US|F)-([0-9]+(?:[.][0-9]+)*)[.][0-9]+$", name or "")
+    return f"{found.group(1)}-{'F' if found.group(2) == 'US' else 'EP'}-{found.group(3)}" if found else None
+
+
 class Linker:
-    """Puts tasks and bugs under the user story their "Belongs to" names.
+    """Puts work where it belongs: tasks and bugs under the user story their "Belongs to"
+    names, user stories and features under the feature and epic their roadmap ID names.
 
     OpenProject cannot make a parent compulsory, so the people who create a task or a bug
-    name the story in a compulsory field, and this sets the parent from it. What it cannot
-    place is listed with who made it; nothing is moved on a guess, and nothing is deleted."""
+    name the story in a compulsory field, and whoever creates a roadmap item gives it its ID;
+    this sets the parent from them. What it cannot place is listed with who made it; nothing
+    is moved on a guess, and nothing is deleted."""
 
     def __init__(self, api, apply: bool, out=print):
         self.api, self.apply, self.out = api, apply, out
@@ -459,10 +469,11 @@ class Linker:
             if BELONGS_TO in found:
                 keys[type_id] = found[BELONGS_TO]
         self.out(f"{identifier}")
+        packages = {p["id"]: p for p in self.api.all(f"/projects/{pid}/work_packages?filters=%5B%5D")}
+        self.roadmap_items(identifier, pid, types, packages)
         if not keys:
             self.out(f"  no type of this project has the field {BELONGS_TO} (planning.tracking in the platform file)")
             return
-        packages = {p["id"]: p for p in self.api.all(f"/projects/{pid}/work_packages?filters=%5B%5D")}
         for number, package in sorted(packages.items()):
             links = package.get("_links") or {}
             key = keys.get(ident(links.get("type")))
@@ -580,6 +591,52 @@ class Index:
         return {"product": project.get("name") or identifier, "project": identifier, "items": items}
 
 
+def _roadmap_items(self, identifier: str, pid: int, types: dict, packages: dict) -> None:
+    """User stories under their feature, features under their epic, by what their ID says."""
+    keys = {}
+    for type_id, name in types.items():
+        if name in LEVELS:
+            try:
+                keys[type_id] = field_keys(self.api.get(f"/work_packages/schemas/{pid}-{type_id}")).get(ROADMAP_ID)
+            except ApiError:
+                keys[type_id] = None
+    named: dict[str, int] = {}
+    for number, package in sorted(packages.items()):
+        type_id = ident((package.get("_links") or {}).get("type"))
+        if types.get(type_id) not in LEVELS:
+            continue
+        name = package.get(keys.get(type_id) or "") or None
+        if not name:
+            found = SUBJECT_ID.match(package.get("subject") or "")
+            name = found.group(1) if found else None
+        if name:
+            named.setdefault(name, number)
+    for name, number in sorted(named.items(), key=lambda item: item[1]):
+        above = implied_parent(name)
+        if above is None:
+            continue                               # an epic stands on its own
+        package = packages[number]
+        links = package.get("_links") or {}
+        kind = types.get(ident(links.get("type")), "?")
+        label = f"#{number} {kind} {(package.get('subject') or '')[:50]!r}"
+        target = named.get(above)
+        if target is None:
+            by = (links.get("author") or {}).get("title") or "somebody"
+            self.strays.append(f"{identifier}: {label}, made by {by}, its ID {name} puts it under {above}, which does not exist")
+            self.out(f"  cannot place: {label}, made by {by}: its ID {name} puts it under {above}, which does not exist")
+            continue
+        if ident(links.get("parent")) == target:
+            continue
+        self.changes.append(f"{identifier}: #{number} under #{target}")
+        self.out(f"  {'placed' if self.apply else 'would place'}: {label} under #{target} {above}")
+        if self.apply:
+            self.api.patch(f"/work_packages/{number}?notify=false", {
+                "lockVersion": package["lockVersion"], "_links": {"parent": {"href": f"/api/v3/work_packages/{target}"}}})
+
+
+Linker.roadmap_items = _roadmap_items
+
+
 def write_index(path: Path, index: dict) -> None:
     head = ("# Generated by openproject/roadmap.py from the roadmap in OpenProject. Do not edit by hand:\n"
             "# change the roadmap in OpenProject and write this file again.\n"
@@ -613,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
             linker = Linker(Api(plan.get("url", "http://localhost:8085"), token), not args.preview)
             for product in [args.project] if args.project else sorted(cfg.get("products") or {}):
                 linker.project(product)
-            print(f"\n{len(linker.changes)} {'to place' if args.preview else 'placed'} under their user story, "
+            print(f"\n{len(linker.changes)} {'to place' if args.preview else 'placed'} where they belong, "
                   f"{len(linker.strays)} that cannot be placed.")
             return 0
         api = Api(plan.get("url", "http://localhost:8085"), token)

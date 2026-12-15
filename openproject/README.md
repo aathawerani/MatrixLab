@@ -149,6 +149,34 @@ sudo python3 openproject/roadmap.py index --config gitlab/platform.example.yml -
   where the specification check holds each specification to the roadmap item it names.
   Nobody edits that file by hand; it is written again whenever the roadmap has changed.
 
+### Who may do what
+
+OpenProject's own roles (Reader, Member, Project admin) let everybody who may work also
+rewrite the roadmap. The platform file can hand out roles by responsibility instead; the tool
+creates them and keeps them as `configure.py` defines them (a box ticked by hand is unticked
+on the next run):
+
+| Role | May | May give a work package the status |
+|---|---|---|
+| Product owner | create, rewrite and arrange everything; versions | anything on an epic or feature; Confirmed, Closed, Rejected on a user story |
+| Scrum master | create, rewrite and arrange; sprints, boards | Scheduled, In progress, On hold; a task through to Closed |
+| Developer | create tasks and bugs, comment, log time | In progress and Developed on tasks, bugs and user stories |
+| Tester | create bugs, comment | In testing, Tested, Test failed on user stories and bugs |
+| Reviewer | read, comment | In specification, Specified |
+| Release manager | versions | Closed |
+
+- **Nobody among them may delete.** An OpenProject administrator can.
+- **The line is "edit work packages".** OpenProject has no "edit only your own", so a
+  Developer creates work and moves it through its statuses but cannot rewrite any work
+  package afterwards, the roadmap's included. A slip in a task's text or its "Belongs to" is
+  corrected by a scrum master or a lead.
+- **What roles cannot do**: limit a *type* to a role (a Developer can still choose "Epic" when
+  creating), or make a parent compulsory. The compulsory fields below, `roadmap.py link` and
+  the warnings of `roadmap.py index` cover that: such an item cannot be moved by its maker,
+  gets no specification, and is listed with their name.
+
+In the example, leads keep OpenProject's Project admin until there is a product owner.
+
 ### Tasks and bugs made by hand
 
 OpenProject cannot make a parent compulsory, and it cannot limit a work package type to a
@@ -161,8 +189,10 @@ file uses that in the products' projects:
 - An **epic**, **feature** or **user story** is not saved without its **Roadmap ID**
   (`PAY-F-01.02`), in that form.
 
-`roadmap.py link` then puts every task and bug under the story it names, and lists what it
-cannot place (a number that is no user story of that product) with who made it. It moves
+`roadmap.py link` then puts every task and bug under the story it names, and every user story
+and feature under the feature and epic its ID names (`PAY-US-01.01.02` under `PAY-F-01.01`
+under `PAY-EP-01`). It lists what it cannot place (a number that is no user story of that
+product, an ID whose feature does not exist) with who made it. It moves
 nothing on a guess and deletes nothing. `--preview` shows what it would do. A roadmap load
 fills both fields for what it creates.
 

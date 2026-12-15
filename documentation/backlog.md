@@ -6,13 +6,14 @@ a manual step and does not reinvent it. Newest decisions are added here when the
 
 Last brought up to date: 16 December 2026.
 
+Built since this list was started, and so no longer on it: roles and status rules in OpenProject,
+stories and features placed by their ID, the compulsory fields at the top of "Details" on every form
+(`openproject/README.md`).
+
 ## 1. Planned next, in this order
 
 | # | What | State today |
 |---|---|---|
-| 1 | **Roles and status rules in OpenProject**, from the platform file: product owner, scrum master, developer, tester, lead, architect and security, release manager, support, reader. Each role moves only the types and statuses that are its own (a developer cannot move or close an epic, feature or user story; only the product owner accepts or rejects a story). A scrum master creates sprints and cannot delete | Everybody is OpenProject's standard Member, Reader or Project admin, with the full default status table. A developer can edit a user story |
-| 2 | **Stories and features placed by their ID.** `PAY-US-01.01.02` belongs under `PAY-F-01.01`, which belongs under `PAY-EP-01`; `roadmap.py link` sets the parent from the ID, as it does for tasks and bugs from "Belongs to" | `roadmap.py index` only reports an item that is not under the right kind of parent, with who made it |
-| 3 | **The compulsory fields in the same place on every form** (top of "Details") | Epic, User story and Bug have them in "Details"; Feature and Task in "Other", where OpenProject put them by itself |
 | 4 | **Bugs created from failing acceptance tests.** A test named after an acceptance test of a specification fails on the main branch: one bug appears under the user story that owns that test, and is reused while it stays open | Not built. The specification format already ties every acceptance test to a story |
 | 5 | **A local model compares rule statements** of related specifications and lists possible contradictions. It never blocks; findings go to the job's log with a warning mark | Not built. The lab has 4 cores for it. The model's address and name will be two settings, so a larger model replaces a small one without other change |
 | 6 | **The same gates for all code**, whoever or whatever wrote it: a change names a task's work package and its specification, stays inside the paths the task allows, and does not edit a protected acceptance test to make it pass | Merge request rules exist (`documentation/gitlab-operating-policy.md`); they still distinguish AI-assisted changes by a label, which is to go |
@@ -52,7 +53,13 @@ itself, within seconds of the event, and nothing built so far has to change.
   To be decided when the automation tool is in place.
 - **A wrong but real story number** in "Belongs to" cannot be detected by any rule; only a
   person reviewing the story sees it. A pick-list (previous point) makes it less likely.
-- **A testers team**, or developers testing for now.
+- **A testers team**, or developers testing for now. The Tester role is defined and no team
+  has it yet.
+- **A developer cannot assign a task to themselves or correct its text**, because that needs
+  the right to edit any work package. A scrum master or lead does it. With the automation
+  tool: taking a task into work assigns it to whoever did.
+- **Leads keep OpenProject's Project admin role** until there is a product owner; then they
+  become Lead-like members and the product owner holds the roadmap.
 - **A `product-owners` team** in the platform file, so that rules about business and
   regulation name a role as decision owner and not a person.
 - **The checklist "Ready for implementation"** (Handbook, "Writing specifications") is

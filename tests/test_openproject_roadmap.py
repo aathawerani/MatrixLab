@@ -431,6 +431,28 @@ class TiedToTheRoadmap(unittest.TestCase):
         self.by_hand("User story", "A story from the browser", customField8="PAY-US-01.01.02")
         self.assertEqual(len(self.link()[0].strays), 3)
 
+    def test_stories_and_features_are_put_where_their_id_says(self):
+        run(self.road, self.server, apply=True)
+        feature, epic = self.server.by_id("PAY-F-01.01")["id"], self.server.by_id("PAY-EP-01")["id"]
+        story = self.by_hand("User story", "Tell the customer a debit is held", author="pam", customField8="PAY-US-01.01.02")
+        new = self.by_hand("Feature", "Report held debits", author="pam", customField8="PAY-F-01.03")
+        orphan = self.by_hand("User story", "A story of a feature nobody made", author="pete", customField8="PAY-US-07.02.01")
+        self.assertEqual([R.implied_parent(n) for n in ("PAY-US-01.01.02", "PAY-F-01.03", "PAY-EP-01", "PAY-TK-01.01.01.01", "x")],
+                         ["PAY-F-01.01", "PAY-EP-01", None, None, None])
+        preview, text = self.link(apply=False)
+        self.assertIn(f"would place: #{story} User story 'Tell the customer a debit is held' under #{feature} PAY-F-01.01", text)
+        self.assertEqual(self.server.packages[story]["parent"], None)
+        done, text = self.link()
+        self.assertEqual((self.server.packages[story]["parent"], self.server.packages[new]["parent"]), (feature, epic))
+        self.assertIn(f"cannot place: #{orphan} User story 'A story of a feature nobody made', made by pete: its ID "
+                      "PAY-US-07.02.01 puts it under PAY-F-07.02, which does not exist", text)
+        self.assertEqual((len(done.strays), self.server.packages[orphan]["parent"]), (1, None))
+        self.assertEqual(self.link()[0].changes, [])
+        # The index then has the new story with its place, and only the orphan is left to be said.
+        listing, warnings = (lambda i: (i.project("payments"), i.warnings))(R.Index(self.server, out=lambda line: None))
+        self.assertEqual(listing["items"]["PAY-US-01.01.02"]["spec"], "docs/specs/PAY-EP-01/PAY-F-01.01.md#PAY-US-01.01.02")
+        self.assertEqual(len(warnings), 1)
+
     def test_a_project_without_the_field_is_said_and_left(self):
         self.server.tracking = False
         run(self.road, self.server, apply=True)

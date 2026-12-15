@@ -51,6 +51,67 @@ DEFAULT_RUN = ["docker", "exec", "-i", "openproject-web-1"]
 # or user story cannot be saved without its roadmap ID. openproject/roadmap.py reads both.
 BELONGS_TO, ROADMAP_ID = "Belongs to", "Roadmap ID"
 ROADMAP_ID_PATTERN = r"^[A-Z][A-Z0-9]*-(EP|F|US)-[0-9]+([.][0-9]+)*$"
+
+# ------------------------------------------------------------------ roles the tool keeps
+# OpenProject's own roles (Reader, Member, Project admin) let everybody who may work also change
+# the roadmap. These are roles by responsibility. A role named in the platform file that is
+# defined here is created and kept as defined: what it may do, and which status it may give
+# which type of work package. OpenProject has no permission "edit only your own", so the line
+# is drawn at `edit_work_packages`: without it a person creates work and moves it through its
+# statuses, and cannot rewrite anybody's work package, the roadmap's included.
+_READ = ["add_messages", "add_work_package_comments", "browse_repository", "comment_news", "delete_own_messages",
+         "edit_own_messages", "edit_own_work_package_comments", "read_files", "save_queries", "search_project",
+         "share_calendars", "show_board_views", "show_github_content", "show_gitlab_content", "view_calendar",
+         "view_changesets", "view_commit_author_statistics", "view_documents", "view_file_links", "view_meetings",
+         "view_members", "view_messages", "view_news", "view_project", "view_project_activity", "view_project_attributes",
+         "view_project_phases", "view_reportings", "view_shared_work_packages", "view_sprints", "view_team_planner",
+         "view_timelines", "view_wiki_pages", "view_work_package_watchers", "view_work_packages"]
+_WORK = _READ + ["add_internal_comments", "add_work_package_attachments", "add_work_package_watchers", "add_work_packages",
+                 "change_work_package_status", "create_files", "create_meetings", "edit_meetings", "edit_own_internal_comments",
+                 "edit_own_time_entries", "edit_wiki_pages", "export_work_packages", "log_own_time", "manage_agendas",
+                 "manage_file_links", "view_internal_comments", "view_own_time_entries", "view_wiki_edits",
+                 "work_package_assigned", "write_files"]
+_ARRANGE = _WORK + ["assign_versions", "copy_work_packages", "create_sprints", "delete_work_package_watchers",
+                    "edit_work_packages", "manage_board_views", "manage_public_queries", "manage_sprint_items",
+                    "manage_subtasks", "manage_team_planner", "manage_work_package_relations", "move_work_packages",
+                    "start_complete_sprint"]
+# The statuses each type of work package goes through.
+TYPE_STATUSES = {
+    "Epic": ["New", "In specification", "Specified", "Confirmed", "Scheduled", "In progress", "Closed", "On hold", "Rejected"],
+    "Feature": ["New", "In specification", "Specified", "Confirmed", "Scheduled", "In progress", "Closed", "On hold", "Rejected"],
+    "User story": ["New", "Specified", "Confirmed", "Scheduled", "In progress", "Developed", "In testing", "Tested",
+                   "Test failed", "Closed", "On hold", "Rejected"],
+    "Task": ["New", "In progress", "Developed", "Closed", "On hold", "Rejected"],
+    "Bug": ["New", "Confirmed", "In progress", "Developed", "In testing", "Tested", "Test failed", "Closed", "On hold", "Rejected"],
+}
+_ROADMAP = ("Epic", "Feature")
+# Role: what it may do, and per type the statuses it may give. Nobody defined here may delete.
+ROLES = {
+    "Product owner": {
+        "permissions": _ARRANGE + ["manage_categories", "manage_versions"],
+        "may_set": {**{t: TYPE_STATUSES[t] for t in _ROADMAP},
+                    "User story": ["New", "Specified", "Confirmed", "Closed", "On hold", "Rejected"],
+                    "Bug": ["Confirmed", "Closed", "On hold", "Rejected"], "Task": ["On hold", "Rejected"]}},
+    "Scrum master": {
+        "permissions": _ARRANGE,
+        "may_set": {**{t: ["Scheduled", "In progress", "On hold"] for t in _ROADMAP},
+                    "User story": ["Scheduled", "In progress", "On hold"],
+                    "Task": ["New", "In progress", "Developed", "Closed", "On hold"], "Bug": ["Confirmed", "On hold"]}},
+    "Developer": {
+        "permissions": _WORK,
+        "may_set": {"User story": ["In progress", "Developed"], "Task": ["In progress", "Developed", "On hold"],
+                    "Bug": ["In progress", "Developed"]}},
+    "Tester": {
+        "permissions": _WORK,
+        "may_set": {"User story": ["In testing", "Tested", "Test failed"], "Bug": ["In testing", "Tested", "Test failed"]}},
+    "Reviewer": {
+        "permissions": _READ + ["add_internal_comments", "change_work_package_status", "edit_own_internal_comments",
+                                "export_work_packages", "view_internal_comments", "work_package_assigned"],
+        "may_set": {**{t: ["In specification", "Specified"] for t in _ROADMAP}, "User story": ["Specified"]}},
+    "Release manager": {
+        "permissions": _WORK + ["assign_versions", "manage_versions", "manage_work_package_relations"],
+        "may_set": {**{t: ["Closed"] for t in _ROADMAP}, "User story": ["Closed"], "Bug": ["Closed"], "Task": ["Closed"]}},
+}
 DEFAULT_ADMIN = {"login": "matrix-tools", "email": "matrix-tools@localhost.invalid",
                  "token_file": "/etc/matrix-platform/openproject-tools-token"}
 # The account the support desk creates work packages with: in customers' projects only.
@@ -124,6 +185,50 @@ begin
     end
   end
   Token::API.where(id: input["revoke"]).destroy_all if input["revoke"]
+  if (roles = input["roles"])
+    out["roles"] = {}
+    known = (OpenProject::AccessControl.permissions.map { |p| p.name.to_s } rescue nil)
+    roles.each do |r|
+      begin
+        role = ProjectRole.find_by(name: r["name"])
+        wanted = known ? (r["permissions"] & known) : r["permissions"]
+        table, lost = [], []
+        r["workflow"].each do |type_name, rule|
+          type = Type.find_by(name: type_name)
+          variant = type && (type.variants.find_by(is_default_variant: true) || type.variants.find_by(project_id: nil))
+          if variant.nil?
+            lost << type_name
+            next
+          end
+          from, to = [rule["from"], rule["to"]].map { |names| Status.where(name: names).pluck(:id) }
+          lost += (rule["from"] | rule["to"]) - Status.where(name: rule["from"] | rule["to"]).pluck(:name)
+          from.product(to).each { |old, new| table << [variant.id, old, new] if old != new }
+        end
+        if input["set_roles"]
+          role ||= ProjectRole.new(name: r["name"])
+          role.permissions = wanted.map(&:to_sym)
+          role.save!
+          have = Workflow.where(role_id: role.id).pluck(:type_variant_id, :old_status_id, :new_status_id)
+          (table - have).each { |v, old, new| Workflow.create!(role_id: role.id, type_variant_id: v, old_status_id: old, new_status_id: new) }
+          (have - table).each { |v, old, new| Workflow.where(role_id: role.id, type_variant_id: v, old_status_id: old, new_status_id: new).delete_all }
+          role.reload
+        end
+        if role.nil?
+          out["roles"][r["name"]] = nil
+        else
+          has = role.role_permissions.map { |p| p.permission.to_s }
+          have = Workflow.where(role_id: role.id).pluck(:type_variant_id, :old_status_id, :new_status_id)
+          out["roles"][r["name"]] = {
+            "permissions_missing" => (wanted - has).sort, "permissions_extra" => (has - wanted).sort,
+            "rules_missing" => (table - have).size, "rules_extra" => (have - table).size,
+            "unknown_permissions" => (r["permissions"] - wanted).sort, "unknown" => lost.uniq.sort
+          }
+        end
+      rescue StandardError => e
+        out["errors"] << "role #{r["name"]}: #{e.message[0, 200]}"
+      end
+    end
+  end
   if (fields = input["fields"])
     out["fields"] = {}
     field_key = ->(cf) { "custom_field_#{cf.id}" }
@@ -151,18 +256,22 @@ begin
             # A section is a list of attributes, or a table of other work packages (the "Tasks" of a
             # user story). Tables are passed through untouched.
             plain = ->(members) { members.is_a?(Array) && members.none? { |m| m.to_s.start_with?("query_") } }
-            next if raw.any? { |_, members| plain.call(members) && members.map(&:to_s).include?(field_key.call(cf)) }
             raw = raw.map { |name, members| [name, members.is_a?(Array) ? members.dup : members] }
             target = raw.find { |name, members| name.to_s == "details" && plain.call(members) } ||
                      raw.find { |_, members| plain.call(members) }
             raise "the form of #{Type.find(v.type_id).name} has no section to put the field in" if target.nil?
+            next if target[1].map(&:to_s).include?(field_key.call(cf))
+            # The same field in the same place on every form: out of wherever OpenProject put it by itself.
+            raw.each { |_, members| members.reject! { |m| m.to_s == field_key.call(cf) } if plain.call(members) }
             target[1].unshift(field_key.call(cf))
             v.write_attribute(:attribute_groups, raw)
             v.save!
           end
         end
         shown = cf.nil? ? [] : cf.type_variants.select { |v|
-          TypeVariant.find(v.id).attribute_groups.any? { |g| listed.call(g) && g.attributes.map(&:to_s).include?(field_key.call(cf)) }
+          groups = TypeVariant.find(v.id).attribute_groups.select { |g| listed.call(g) }
+          home = groups.find { |g| g.key.to_s == "details" } || groups.first
+          home && home.attributes.map(&:to_s).include?(field_key.call(cf))
         }.map(&:type_id)
         out["fields"][f["name"]] = cf.nil? ? nil : {
           "id" => cf.id, "format" => cf.field_format, "required" => cf.is_required ? true : false, "regexp" => cf.regexp.to_s,
@@ -422,8 +531,9 @@ class Structure:
 
     def tab_roles(self) -> list[str]:
         """The roles the file hands out: each must be allowed to see the GitLab tab."""
+        # A role this tool keeps carries that permission by its definition.
         return sorted({self.roles.get("customer_team", "Member"), *self.product_access().values(),
-                       *(self.roles.get("customers") or {}).values()})
+                       *(self.roles.get("customers") or {}).values()} - set(ROLES))
 
     # ------------------------------------------------------------ signing in
 
@@ -655,7 +765,9 @@ class Structure:
                 project_id = ident(membership["_links"].get("project"))
                 if project_id:
                     self.memberships.setdefault(project_id, []).append(membership)
-            used = {*self.tab_roles(), *([self.link["role"]] if self.link else []),
+            if not self.apply:           # a role this run would create has no number yet
+                self.role_ids = {**{name: None for name in self.kept_roles()}, **self.role_ids}
+            used = {*self.tab_roles(), *self.kept_roles(), *([self.link["role"]] if self.link else []),
                     *([self.desk_link["role"]] if self.desk_link else [])}
             unknown = sorted(r for r in used if r not in self.role_ids)
             if unknown:
@@ -679,6 +791,53 @@ class Structure:
             self.ensure_members(identifier, project, groups, people)
             for engagement in self.inside(project) if project else []:
                 self.ensure_members(f"{identifier} / {engagement['identifier']}", engagement, groups, people)
+
+    def kept_roles(self) -> list[str]:
+        """The roles the file hands out that this tool defines and keeps."""
+        named = {*self.product_access().values(), *(self.roles.get("customers") or {}).values(),
+                 self.roles.get("customer_team", "Member")}
+        return sorted(name for name in named if name in ROLES)
+
+    def ensure_roles(self) -> None:
+        """Make the roles by responsibility the file uses, and keep them as defined here."""
+        names = self.kept_roles()
+        if not names:
+            return
+        self.out("Roles")
+        wanted = [{"name": name, "permissions": sorted(set(ROLES[name]["permissions"])),
+                   "workflow": {kind: {"from": TYPE_STATUSES[kind], "to": targets}
+                                for kind, targets in ROLES[name]["may_set"].items()}} for name in names]
+        have = self.local.server_side({"roles": wanted}).get("roles") or {}
+        late = False
+        for name in names:
+            state = have.get(name)
+            moves = ", ".join(sorted(ROLES[name]["may_set"]))
+            if state is None:
+                self.change(f"role {name}: create, with its own status rules for {moves}")
+                late = True
+                continue
+            parts = []
+            if state["permissions_missing"] or state["permissions_extra"]:
+                parts.append("what it may do (" + ", ".join(
+                    [f"+{p}" for p in state["permissions_missing"]] + [f"-{p}" for p in state["permissions_extra"]])[:160] + ")")
+            if state["rules_missing"] or state["rules_extra"]:
+                parts.append(f"its status rules ({state['rules_missing']} to add, {state['rules_extra']} to take away)")
+            if parts:
+                self.change(f"role {name}: brought back to its definition: " + "; ".join(parts))
+                late = True
+        if late and self.apply:
+            answer = self.local.server_side({"roles": wanted, "set_roles": True})
+            for error in answer.get("errors") or []:
+                self.warn(f"inside OpenProject: {error}")
+            have = answer.get("roles") or {}
+        for name in names:
+            state = have.get(name) or {}
+            if state.get("unknown_permissions"):
+                self.warn(f"role {name}: this OpenProject does not know {', '.join(state['unknown_permissions'])}; "
+                          "the role is kept without")
+            if state.get("unknown"):
+                self.warn(f"role {name}: this OpenProject has no type or status {', '.join(state['unknown'])}; "
+                          "the role has no status rule for it")
 
     def tracking_fields(self) -> list[dict]:
         tracking = self.plan.get("tracking") or {}
@@ -738,7 +897,7 @@ class Structure:
                     late = True
             hidden = sorted((set(field["types"]) & set(state["types"])) - set(state.get("on_form") or []))
             if hidden:
-                self.change(f"field {field['name']}: put on the form of {', '.join(hidden)}, where nobody could see it")
+                self.change(f"field {field['name']}: put at the top of the details on the form of {', '.join(hidden)}")
                 late = True
             if not state["required"] or state["regexp"] != field["regexp"]:
                 self.change(f"field {field['name']}: compulsory" + (", in the form of a roadmap ID" if field["regexp"] else ""))
@@ -751,13 +910,14 @@ class Structure:
                 state = (answer.get("fields") or {}).get(field["name"]) or {}
                 unseen = sorted(set(field["types"]) & set(state.get("types") or []) - set(state.get("on_form") or []))
                 if unseen:
-                    self.warn(f"field {field['name']} is compulsory on {', '.join(unseen)} but not on the form: nobody can "
-                              "create one in the browser. Add it in OpenProject (Administration, Work packages, Types, "
-                              "Form configuration)")
+                    self.warn(f"field {field['name']} is compulsory on {', '.join(unseen)} but could not be put in the details "
+                              "of the form. If it is not on the form at all, nobody can create one in the browser: check it "
+                              "in OpenProject (Administration, Work packages, Types, Form configuration)")
 
     def run(self) -> None:
         need_account = not self.sign_in()
         self.server_side(need_account)
+        self.ensure_roles()
         self.ensure_accounts()
         self.ensure_groups()
         self.ensure_projects()

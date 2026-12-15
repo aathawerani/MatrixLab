@@ -93,6 +93,34 @@ class View:
             "roles": [{"href": f"/api/v3/roles/{self.server.role_id(role)}"}]}})[0]
 
 
+    # ------------------------------------------------ work on the roadmap
+
+    def create(self, project: str, kind: str, subject: str, **fields) -> tuple[int, int | None]:
+        """A work package of a named type; `fields` by the name a person sees (Belongs to=53)."""
+        keys = self.server.field_keys(project, kind)
+        body = {"subject": subject, "_links": {"type": {"href": f"/api/v3/types/{self.server.kind_id(project, kind)}"}},
+                **{keys[name]: value for name, value in fields.items() if name in keys}}
+        status, made = call(self.api, "POST", f"/projects/{project}/work_packages?notify=false", body)
+        if made:
+            self.server.made.append(("work_packages", made["id"]))
+        return status, (made or {}).get("id")
+
+    def change(self, number: int, **body) -> int:
+        status, package = call(self.api, "GET", f"/work_packages/{number}")
+        if not package:
+            return status
+        return call(self.api, "PATCH", f"/work_packages/{number}?notify=false", {"lockVersion": package["lockVersion"], **body})[0]
+
+    def rename(self, number: int, subject: str) -> int:
+        return self.change(number, subject=subject)
+
+    def move_to(self, number: int, status: str) -> int:
+        return self.change(number, _links={"status": {"href": f"/api/v3/statuses/{self.server.status_id(status)}"}})
+
+    def delete(self, number: int) -> int:
+        return call(self.api, "DELETE", f"/work_packages/{number}")[0]
+
+
 class Server:
     """The real OpenProject, reached as the tools' administrator and, per person, with a token of theirs."""
 
@@ -140,6 +168,36 @@ class Server:
         types = self.api.all(f"/projects/{project}/types")
         free = [t for t in types if t["name"] not in ("Task", "Bug", "Epic", "Feature", "User story")]
         return (free or types)[0]["id"]
+
+    def kind_id(self, project: str, kind: str) -> int:
+        return next(t["id"] for t in self.api.all(f"/projects/{project}/types") if t["name"] == kind)
+
+    def status_id(self, name: str) -> int:
+        if "statuses" not in self.cache:
+            self.cache["statuses"] = {s["name"]: s["id"] for s in self.api.all("/statuses")}
+        return self.cache["statuses"][name]
+
+    def field_keys(self, project: str, kind: str) -> dict[str, str]:
+        """{"Belongs to": "customField1"}: the compulsory fields of a type, by OpenProject's name for each."""
+        key = ("fields", project, kind)
+        if key not in self.cache:
+            schema = self.api.get(f"/work_packages/schemas/{self.project_id(project)}-{self.kind_id(project, kind)}")
+            self.cache[key] = {entry["name"]: name for name, entry in schema.items()
+                               if name.startswith("customField") and isinstance(entry, dict)}
+        return self.cache[key]
+
+    def roadmap_story(self, project: str, number: int) -> int:
+        """An epic, a feature and a user story for the simulation, made as the tools do; returns the story."""
+        tools, parent = View(self.api, self), None
+        for kind, name in (("Epic", f"SIM-EP-{number}"), ("Feature", f"SIM-F-{number}.01"), ("User story", f"SIM-US-{number}.01.01")):
+            body = {"subject": f"{name} simulation", **{self.field_keys(project, kind).get(structure.ROADMAP_ID, "x"): name},
+                    "_links": {"type": {"href": f"/api/v3/types/{self.kind_id(project, kind)}"},
+                               **({"parent": {"href": f"/api/v3/work_packages/{parent}"}} if parent else {})}}
+            body.pop("x", None)
+            made = self.api.post(f"/projects/{project}/work_packages?notify=false", body)
+            self.made.append(("work_packages", made["id"]))
+            parent = made["id"]
+        return parent
 
     def run_tool(self, apply: bool) -> list[str]:
         """Run the structure tool's accounts, groups and projects steps; returns its warnings.
@@ -219,6 +277,30 @@ class Simulation:
         return self.record(sid, text, "allowed" if allowed else "refused",
                            f"{'allowed' if status in DONE else 'refused'} (HTTP {status})", ok)
 
+    def roadmap(self, dev, master, lead) -> None:
+        """Who may do what to the roadmap, where the file hands out the roles by responsibility
+        and ties work to the roadmap (planning.roles, planning.tracking)."""
+        tool, plan = self.tool, self.cfg["planning"]
+        role_of = {login: next((role for team, role in tool.product_access().items() if login in tool.members(team)), None)
+                   for login in (self.developer, self.manager)}
+        if role_of[self.developer] not in structure.ROLES or "Task" not in ((plan.get("tracking") or {}).get("belongs_to") or []):
+            return
+        s, p = self.server, self.product
+        self.out("\nWho may do what to the roadmap")
+        story = s.roadmap_story(p, int(self.run_id) % 90000 + 10000)
+        status, _ = dev.create(p, "Task", f"sim-{self.run_id} a task that names no story")
+        self.does("W22", f"{self.developer} ({role_of[self.developer]}) creates a task that names no user story", status, False)
+        status, task = dev.create(p, "Task", f"sim-{self.run_id} a task for the story", **{structure.BELONGS_TO: story})
+        self.does("W23", f"{self.developer} creates a task that names the user story", status, True)
+        self.does("W24", f"{self.developer} takes that task into work", dev.move_to(task, "In progress") if task else 0, True)
+        self.does("W25", f"{self.developer} rewrites the user story's subject", dev.rename(story, "Rewritten by a developer"), False)
+        self.does("W26", f"{self.developer} closes the user story", dev.move_to(story, "Closed"), False)
+        self.does("W27", f"{self.developer} takes the user story into work", dev.move_to(story, "In progress"), True)
+        self.does("W28", f"{self.manager} ({role_of[self.manager]}) rewrites the user story's subject",
+                  master.rename(story, f"SIM-US simulation {self.run_id}, arranged"), True)
+        self.does("W29", f"{self.manager} deletes the task", master.delete(task) if task else 0, False)
+        self.does("W30", f"{self.lead}, who keeps the roadmap, closes the user story", lead.move_to(story, "Closed"), True)
+
     def run(self) -> int:
         s, rid = self.server, self.run_id
         self.out(f"Simulation run {rid} as {self.developer} (developer), {self.assigned} (developer assigned to "
@@ -286,6 +368,8 @@ class Simulation:
         self.record("W21", f"{self.assigned_manager}, a Project admin, adds {self.manager} to {hidden}: OpenProject "
                            "allows it, so the structure tool must report it",
                     "reported", "reported" if wanted in warnings else f"NOT reported (HTTP {added})", wanted in warnings)
+
+        self.roadmap(dev, manager, lead)
 
         failed = [r for r in self.results if not r[4]]
         self.out(f"\n{len(self.results) - len(failed)} of {len(self.results)} scenarios went as the structure says.")

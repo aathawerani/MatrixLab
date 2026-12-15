@@ -61,9 +61,17 @@ the board change it in the browser. A file is used again only to bring many item
 listing where the two differ. No mail is sent. Details are in `openproject/README.md`.
 
 If the platform file has `planning.tracking`, the products' projects have two compulsory
-fields: a task or bug names the user story it belongs to, and an epic, feature or user story
-carries its roadmap ID. Run this after people have created tasks or bugs, to put them under
-their stories and to see what could not be placed:
+fields: a task or bug names the user story it belongs to ("Belongs to": the story's number),
+and an epic, feature or user story carries its roadmap ID. If `planning.roles` hands out the
+roles by responsibility (Developer, Scrum master, ...), only a product owner, a scrum master
+or a lead can rewrite a work package or rearrange the roadmap; `openproject/README.md` has
+the table. Both are set by `openproject/configure.py` (preview, apply, preview again).
+
+**Before the roadmap is opened to developers**, apply both, and run the roadmap load once
+more so that every loaded item carries its fields.
+
+Run this after people have created tasks, bugs or roadmap items, to put them where they
+belong and to see what could not be placed:
 
 ```bash
 sudo python3 openproject/roadmap.py link --config <platform file>

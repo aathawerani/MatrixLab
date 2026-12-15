@@ -235,15 +235,19 @@ chat:
 planning:
   url: http://localhost:8085           # where OpenProject answers, from the machine it runs on
   teams: [developers, leads, architects, security, release-managers, project-managers, support]
-  # Team: role. The roles are OpenProject's own: Reader, Member, Project admin.
+  # Team: role. Reader, Member and Project admin are OpenProject's own. The others are roles by
+  # responsibility that the tool creates and keeps as openproject/configure.py defines them:
+  # Product owner, Scrum master, Developer, Tester, Reviewer, Release manager. Each may give a
+  # work package only the statuses that are its own to give, and only Product owner and Scrum
+  # master may rewrite a work package or rearrange the roadmap. Nobody among them may delete.
   roles:
     products:
-      developers: Member
-      leads: Project admin             # they keep the roadmap: versions and what goes into them
-      architects: Member
+      developers: Developer            # create tasks and bugs, move their own work; cannot rewrite the roadmap
+      leads: Project admin             # they keep the roadmap until there is a product owner
+      architects: Reviewer             # read, comment, mark a feature or story as specified
       security: Reader
-      release-managers: Member
-      project-managers: Member
+      release-managers: Release manager
+      project-managers: Scrum master   # arrange stories and tasks, run sprints; cannot delete
       support: Reader                  # they see what is planned and when
     # Teams with a role in GitLab's customers group see every customer; a team named only here
     # (project managers) sees every customer that is not isolated.
