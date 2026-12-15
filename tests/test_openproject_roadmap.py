@@ -33,7 +33,9 @@ class FakeOpenProject:
 
     ALL_TYPES = ("Task", "Milestone", "Summary task", "Feature", "Epic", "User story", "Bug")
 
-    def __init__(self, types=("Task", "Milestone", "Epic", "Feature", "User story"), instance=ALL_TYPES, stuck=False, release="targetVersions"):
+    def __init__(self, types=("Task", "Milestone", "Epic", "Feature", "User story"), instance=ALL_TYPES, stuck=False, release="targetVersions", tracking=False):
+        # With tracking, the project has the compulsory fields: customField7 on tasks and bugs, customField8 on roadmap items.
+        self.tracking = tracking
         self.release = release              # the field a work package keeps its version in: OpenProject 17, or older
         self.projects = {7: "payments", 8: "platform"}
         self.instance = {n: name for n, name in enumerate(instance, 1)}
@@ -56,11 +58,13 @@ class FakeOpenProject:
 
     def view(self, package):
         return {"id": package["id"], "subject": package["subject"], "lockVersion": package["lock"],
+                **{key: value for key, value in package.items() if key.startswith("customField")},
                 "description": {"raw": package["description"]},
                 "_links": {
                     **{key: self.link(kind, package[key]) for key, kind in (
                         ("type", "types"), ("parent", "work_packages"),
                         ("priority", "priorities"), ("status", "statuses"), ("project", "projects"))},
+                    "author": {"href": "/api/v3/users/9", "title": package.get("author", "somebody")},
                     **({"targetVersions": [self.link("versions", package["version"])] if package["version"] else []}
                        if self.release == "targetVersions" else {"version": self.link("versions", package["version"])})}}
 
@@ -97,13 +101,24 @@ class FakeOpenProject:
                 return self.page([self.view(p) for p in self.packages.values() if p["project"] == pid])
             assert params.get("notify") == ["false"], "a bulk load must not send mail"
             links = body["_links"]
+            if self.tracking:                 # a compulsory field left empty: OpenProject does not save it
+                kind = self.types[self.number(links["type"])]
+                need = "customField7" if kind in ("Task", "Bug") else "customField8" if kind in ("Epic", "Feature", "User story") else None
+                if need and body.get(need) in (None, ""):
+                    raise R.ApiError(422, method, path, "can't be blank")
             self.next += 1
             self.packages[self.next] = {
+                **{key: value for key, value in body.items() if key.startswith("customField")}, "author": "matrix-tools",
                 "id": self.next, "project": pid, "subject": body["subject"], "description": body["description"]["raw"],
                 "lock": 0, "type": self.number(links["type"]), "parent": self.number(links.get("parent")),
                 "version": self.release_of(links), "priority": self.number(links.get("priority")) or 8,
                 "status": self.number(links.get("status")) or 1}
             return self.view(self.packages[self.next])
+        if re.match(r"^/work_packages/schemas/\d+-\d+$", path) and self.tracking:
+            kind = self.instance[int(path.rsplit("-", 1)[1])]
+            field = ({"customField7": {"name": "Belongs to", "required": True}} if kind in ("Task", "Bug") else
+                     {"customField8": {"name": "Roadmap ID", "required": True}} if kind in ("Epic", "Feature", "User story") else {})
+            return {"subject": {}, "lockVersion": {}, self.release: {}, **field}
         if re.match(r"^/work_packages/schemas/\d+-\d+$", path):
             if self.release == "version":            # this stand-in's older OpenProject answers only through the form
                 raise R.ApiError(404, method, path, "not found")
@@ -144,6 +159,7 @@ class FakeOpenProject:
             if "description" in body:
                 package["description"] = body["description"]["raw"]
             links = body.get("_links") or {}
+            package.update({key: value for key, value in body.items() if key.startswith("customField")})
             package["version"] = self.release_of(links, package["version"])
             for key, link in links.items():
                 if key not in ("version", "targetVersions"):
@@ -328,6 +344,96 @@ class LoadingARoadmap(unittest.TestCase):
         self.assertEqual(preview.index()["items"], {})
 
 
+class TiedToTheRoadmap(unittest.TestCase):
+    """Where the project has the compulsory fields of planning.tracking."""
+
+    def setUp(self):
+        self.server = FakeOpenProject(tracking=True, types=FakeOpenProject.ALL_TYPES)
+        self.road = example()
+
+    def by_hand(self, kind, subject, author="dana", **more):
+        number = max([*self.server.packages, 900]) + 1
+        type_id = next(n for n, name in self.server.types.items() if name == kind)
+        self.server.packages[number] = {"id": number, "project": 7, "subject": subject, "description": "", "lock": 0,
+                                        "type": type_id, "parent": None, "version": None, "priority": 8, "status": 1,
+                                        "author": author, **more}
+        return number
+
+    def link(self, apply=True):
+        lines = []
+        linker = R.Linker(self.server, apply, out=lines.append)
+        linker.project("payments")
+        return linker, "\n".join(lines)
+
+    def test_the_load_fills_the_fields_so_nothing_it_makes_is_refused(self):
+        roadmap, _ = run(self.road, self.server, apply=True)
+        self.assertEqual(len(self.server.packages), 8)
+        story, task = self.server.by_id("PAY-US-01.01.01"), self.server.by_id("PAY-TK-01.01.01.01")
+        self.assertEqual((story["customField8"], task["customField7"]), ("PAY-US-01.01.01", story["id"]))
+        self.assertNotIn("customField7", story)
+        self.assertEqual(run(self.road, self.server, apply=True)[0].changes, [])
+
+    def test_a_project_that_gets_the_fields_later_has_them_filled_on_the_next_load(self):
+        self.server.tracking = False
+        run(self.road, self.server, apply=True)
+        self.server.tracking = True
+        again, text = run(self.road, self.server, apply=True)
+        self.assertEqual(again.updated, 8)
+        self.assertIn("Roadmap ID back to the roadmap", text)
+        self.assertIn("Belongs to back to the roadmap", text)
+        self.assertEqual(run(self.road, self.server, apply=True)[0].changes, [])
+
+    def test_an_item_made_in_the_browser_is_found_by_its_field_not_its_subject(self):
+        run(self.road, self.server, apply=True)
+        epic = self.server.by_id("PAY-EP-01")
+        epic["subject"] = "Debits to partners"                         # renamed in the browser, ID kept in the field
+        again, text = run(self.road, self.server, apply=True)
+        self.assertEqual((again.created, len(self.server.packages)), (0, 8))
+        self.assertIn(f"PAY-EP-01 (#{epic['id']}): subject back to the roadmap", text)
+
+    def test_tasks_and_bugs_are_put_under_the_story_they_name(self):
+        run(self.road, self.server, apply=True)
+        story = self.server.by_id("PAY-US-01.01.01")["id"]
+        bug = self.by_hand("Bug", "Held debit shown as failed", customField7=story)
+        task = self.by_hand("Task", "Tidy the retry table", author="lee", customField7=story)
+        preview, text = self.link(apply=False)
+        self.assertEqual((len(preview.changes), self.server.packages[bug]["parent"]), (2, None))
+        self.assertIn(f"would place: #{bug} Bug 'Held debit shown as failed' under #{story}", text)
+        done, _ = self.link()
+        self.assertEqual((self.server.packages[bug]["parent"], self.server.packages[task]["parent"]), (story, story))
+        self.assertEqual(self.link()[0].changes, [])                    # a second run has nothing to place
+        # Somebody drags the bug elsewhere: the field still says where it belongs, and it goes back.
+        self.server.packages[bug]["parent"] = self.server.by_id("PAY-EP-01")["id"]
+        self.assertEqual(self.link()[0].changes, [f"payments: #{bug} under #{story}"])
+
+    def test_what_cannot_be_placed_is_listed_with_who_made_it_and_not_moved(self):
+        run(self.road, self.server, apply=True)
+        feature = self.server.by_id("PAY-F-01.01")["id"]
+        wrong = self.by_hand("Bug", "Wrong home", customField7=feature)
+        lost = self.by_hand("Task", "Nowhere", author="pam", customField7=99999)
+        empty = self.by_hand("Task", "Older than the field")
+        done, text = self.link()
+        self.assertEqual(done.changes, [])
+        self.assertEqual(len(done.strays), 3)
+        self.assertIn(f"cannot place: #{wrong} Bug 'Wrong home', made by dana: Belongs to is {feature}, which is not a user story", text)
+        self.assertIn(f"cannot place: #{lost} Task 'Nowhere', made by pam: Belongs to is 99999, which is not a work package of this project", text)
+        self.assertIn(f"cannot place: #{empty} Task 'Older than the field', made by dana: names no user story (Belongs to is empty)", text)
+        self.assertEqual([self.server.packages[n]["parent"] for n in (wrong, lost, empty)], [None, None, None])
+        # A story or an epic made by hand is not this command's business.
+        self.by_hand("User story", "A story from the browser", customField8="PAY-US-01.01.02")
+        self.assertEqual(len(self.link()[0].strays), 3)
+
+    def test_a_project_without_the_field_is_said_and_left(self):
+        self.server.tracking = False
+        run(self.road, self.server, apply=True)
+        done, text = self.link()
+        self.assertIn("no type of this project has the field Belongs to", text)
+        self.assertEqual((done.changes, done.strays), ([], []))
+        linker = R.Linker(self.server, True, out=lambda line: None)
+        linker.project("nowhere")
+        self.assertEqual(linker.changes, [])
+
+
 class ReadingTheFile(unittest.TestCase):
     def broken(self, change) -> str:
         road = example()
@@ -397,6 +503,8 @@ class CommandLine(unittest.TestCase):
                 self.assertFalse(index.exists())
                 self.assertEqual(R.main(["apply", *arguments]), 0)
                 self.assertEqual(len(yaml.safe_load(index.read_text())["items"]), 8)
+                self.assertEqual(R.main(["link", "--config", str(config), "--preview"]), 0)
+                self.assertEqual(R.main(["apply", "--config", str(config)]), 1)        # a load needs its roadmap file
                 self.assertNotIn("secret-token", index.read_text())
         finally:
             R.Api, R.structure.Local = original, original_local

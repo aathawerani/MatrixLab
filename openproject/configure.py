@@ -45,6 +45,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gitlab"))
 from configure import ConfigError, load_config  # noqa: E402
 
 DEFAULT_RUN = ["docker", "exec", "-i", "openproject-web-1"]
+# What ties a work package to the roadmap. OpenProject cannot make a parent compulsory, and it
+# cannot limit a type to a role; it can make a field compulsory on chosen types. So a task or a
+# bug cannot be saved without the number of the user story it belongs to, and an epic, feature
+# or user story cannot be saved without its roadmap ID. openproject/roadmap.py reads both.
+BELONGS_TO, ROADMAP_ID = "Belongs to", "Roadmap ID"
+ROADMAP_ID_PATTERN = r"^[A-Z][A-Z0-9]*-(EP|F|US)-[0-9]+([.][0-9]+)*$"
 DEFAULT_ADMIN = {"login": "matrix-tools", "email": "matrix-tools@localhost.invalid",
                  "token_file": "/etc/matrix-platform/openproject-tools-token"}
 # The account the support desk creates work packages with: in customers' projects only.
@@ -57,8 +63,8 @@ IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,99}$")
 MARK = "MATRIX-RESULT "
 
 # Runs inside OpenProject. It receives what to do as JSON and answers with one line of JSON.
-# Settings, access tokens and which work package types a project uses are what OpenProject's
-# API does not offer.
+# Settings, access tokens, which work package types a project uses and its compulsory fields
+# are what OpenProject's API does not offer.
 SERVER_SIDE = r'''
 require "json"
 require "securerandom"
@@ -118,6 +124,30 @@ begin
     end
   end
   Token::API.where(id: input["revoke"]).destroy_all if input["revoke"]
+  if (fields = input["fields"])
+    out["fields"] = {}
+    fields.each do |f|
+      begin
+        cf = WorkPackageCustomField.find_by(name: f["name"])
+        if input["set_fields"]
+          variants = Type.where(name: f["types"]).map { |t| t.variants.find_by(is_default_variant: true) || t.variants.find_by(project_id: nil) }.compact
+          projects = Project.where(identifier: f["projects"]).to_a
+          cf ||= WorkPackageCustomField.new(name: f["name"], field_format: f["format"])
+          cf.assign_attributes(is_required: true, is_for_all: false, is_filter: true, editable: true, regexp: f["regexp"].to_s)
+          cf.save!
+          (variants - cf.type_variants.to_a).each { |v| cf.type_variants << v }
+          (projects - cf.projects.to_a).each { |pr| cf.projects << pr }
+        end
+        out["fields"][f["name"]] = cf.nil? ? nil : {
+          "id" => cf.id, "format" => cf.field_format, "required" => cf.is_required ? true : false, "regexp" => cf.regexp.to_s,
+          "types" => Type.where(id: cf.type_variants.map(&:type_id)).pluck(:name).sort,
+          "projects" => cf.projects.map(&:identifier).sort
+        }
+      rescue StandardError => e
+        out["errors"] << "field #{f["name"]}: #{e.message[0, 200]}"
+      end
+    end
+  end
   if (wanted = input["project_types"])
     begin
       # OpenProject 17 keeps, per project, which types it uses and in which variant of each.
@@ -623,12 +653,61 @@ class Structure:
             for engagement in self.inside(project) if project else []:
                 self.ensure_members(f"{identifier} / {engagement['identifier']}", engagement, groups, people)
 
+    def tracking_fields(self) -> list[dict]:
+        tracking = self.plan.get("tracking") or {}
+        projects = sorted(self.cfg.get("products") or {})
+        wanted = []
+        for key, name, kind, pattern in (("belongs_to", BELONGS_TO, "int", ""), ("roadmap_id", ROADMAP_ID, "string", ROADMAP_ID_PATTERN)):
+            types = tracking.get(key) or []
+            if not isinstance(types, list) or not all(isinstance(t, str) for t in types):
+                raise ConfigError(f"planning.tracking.{key}: a list of work package types, for example [Task, Bug]")
+            if types:
+                wanted.append({"name": name, "format": kind, "regexp": pattern, "types": sorted(types), "projects": projects})
+        return wanted
+
+    def ensure_tracking(self) -> None:
+        """The compulsory fields of the products' projects. Customers' projects are left alone:
+        the support desk files work there, from tickets, and has no user story to name."""
+        wanted = self.tracking_fields()
+        if not wanted:
+            return
+        self.out("Tracking")
+        if not self.signed_in:
+            for field in wanted:
+                self.change(f"field {field['name']}: compulsory on {', '.join(field['types'])} in the products' projects")
+            return
+        have = self.local.server_side({"fields": wanted}).get("fields") or {}
+        late = False
+        for field in wanted:
+            state = have.get(field["name"])
+            if state is None:
+                self.change(f"field {field['name']}: create, compulsory on {', '.join(field['types'])} in "
+                            f"{', '.join(field['projects']) or 'no product yet'}")
+                late = True
+                continue
+            if state["format"] != field["format"]:
+                self.warn(f"field {field['name']} exists as {state['format']}, not {field['format']}; left as it is. "
+                          "Rename or remove it in OpenProject (Administration, Custom fields)")
+                continue
+            for what, missing in (("type", sorted(set(field["types"]) - set(state["types"]))),
+                                  ("project", sorted(set(field["projects"]) - set(state["projects"])))):
+                if missing:
+                    self.change(f"field {field['name']}: also for the {what}{'s' if len(missing) > 1 else ''} {', '.join(missing)}")
+                    late = True
+            if not state["required"] or state["regexp"] != field["regexp"]:
+                self.change(f"field {field['name']}: compulsory" + (", in the form of a roadmap ID" if field["regexp"] else ""))
+                late = True
+        if late and self.apply:
+            for error in self.local.server_side({"fields": wanted, "set_fields": True}).get("errors") or []:
+                self.warn(f"inside OpenProject: {error}")
+
     def run(self) -> None:
         need_account = not self.sign_in()
         self.server_side(need_account)
         self.ensure_accounts()
         self.ensure_groups()
         self.ensure_projects()
+        self.ensure_tracking()
 
 
 def main(argv: list[str] | None = None) -> int:

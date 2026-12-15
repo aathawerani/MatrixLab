@@ -136,7 +136,10 @@ class Server:
         return self.cache["roles"][name]
 
     def type_id(self, project: str) -> int:
-        return self.api.all(f"/projects/{project}/types")[0]["id"]
+        # A type nobody has to tie to the roadmap: tasks and bugs must name their user story.
+        types = self.api.all(f"/projects/{project}/types")
+        free = [t for t in types if t["name"] not in ("Task", "Bug", "Epic", "Feature", "User story")]
+        return (free or types)[0]["id"]
 
     def run_tool(self, apply: bool) -> list[str]:
         """Run the structure tool's accounts, groups and projects steps; returns its warnings.

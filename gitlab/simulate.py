@@ -800,6 +800,8 @@ class PlanningView:
 
     def create(self, subject: str) -> int:
         types = self.api.all(f"/projects/{self.project}/types")
+        # A type nobody has to tie to the roadmap: tasks and bugs must name their user story.
+        types = [t for t in types if t.get("name") not in ("Task", "Bug", "Epic", "Feature", "User story")] or types
         made = self.api.post(f"/projects/{self.project}/work_packages", {
             "subject": subject, "_links": {"type": {"href": f"/api/v3/types/{types[0]['id']}"}}})
         self.made.append(made["id"])

@@ -19,6 +19,17 @@ would change and changes nothing. `apply` makes OpenProject agree with the file:
     product, once that product's roadmap has been loaded;
   - nothing is ever deleted. A work package whose ID is no longer in the file is reported.
 
+Where the project has the compulsory fields of `planning.tracking` (openproject/configure.py),
+the load fills them: an epic, feature or user story gets its roadmap ID, a task the number of
+the user story it is under. People who create a task or a bug by hand fill "Belongs to"
+themselves; OpenProject does not save it otherwise.
+
+    sudo python3 openproject/roadmap.py link --config <platform file>
+
+`link` then puts every task and bug of the products' projects under the user story its
+"Belongs to" names, and lists the ones it cannot place (a number that is no user story of that
+product), with who made them, for whoever keeps the board.
+
 `--index` writes the list every later step works from: for each ID, the number OpenProject
 gave it, with its type, parent, version and the specification the roadmap assigns it to. The
 numbers differ from one OpenProject to the next, the IDs do not. The index holds no secret; it
@@ -54,6 +65,7 @@ sys.modules.setdefault("matrix_openproject_configure", structure)
 _spec.loader.exec_module(structure)
 DEFAULT_ADMIN, Api, ApiError, PlanningError = structure.DEFAULT_ADMIN, structure.Api, structure.ApiError, structure.PlanningError
 ident, read_secret = structure.ident, structure.read_secret
+BELONGS_TO, ROADMAP_ID = structure.BELONGS_TO, structure.ROADMAP_ID
 
 FORMAT = re.compile(r"^[a-z0-9-]*roadmap/1$")
 ITEM_ID = re.compile(r"^[A-Z][A-Z0-9]*(-[A-Z0-9]+)+([.-][A-Z0-9]+)*$")
@@ -193,6 +205,10 @@ class Roadmap:
         self.version_field = next((name for name in ("version", "targetVersions") if name in schema), None)
         if self.version_field is None and any(item.get("version") for item in self.items):
             self.warn("this OpenProject has no field for a work package's version; items are loaded without one")
+        # The compulsory fields of planning.tracking, where this project has them: per type, the
+        # name OpenProject's API gives each (customField7).
+        self.fields = {name: field_keys(schema if name == used[0] else
+                                        self.schema_of(pid, self.types[name])) for name in used}
         # filters=[] : every work package, the closed ones too (OpenProject shows only open ones otherwise).
         self.existing: dict[str, dict] = {}
         self.strangers: list[dict] = []
@@ -200,6 +216,10 @@ class Roadmap:
         for package in self.api.all(f"/projects/{pid}/work_packages?filters=%5B%5D"):
             found = prefix.match(package.get("subject") or "")
             name = found.group(1) if found else None
+            # Made in the browser, an item carries its ID in the field and maybe not in its subject.
+            carried = next((package[key] for key in package if key.startswith("customField")
+                            and isinstance(package[key], str) and package[key] in self.ids), None)
+            name = carried or name
             if name in self.ids:
                 if name in self.existing:
                     self.warn(f"{name} is the first word of two work packages (#{self.existing[name]['id']} and "
@@ -209,6 +229,22 @@ class Roadmap:
             elif name and ITEM_ID.match(name):
                 self.strangers.append(package)
         self.numbers = {name: package["id"] for name, package in self.existing.items()}
+
+    def schema_of(self, pid: int, type_id: int) -> dict:
+        try:
+            return self.api.get(f"/work_packages/schemas/{pid}-{type_id}")
+        except ApiError:
+            return {}
+
+    def tracking(self, item: dict) -> dict:
+        """The values of the compulsory fields for this item, by the API's name for each field."""
+        keys, values = self.fields.get(item["type"]) or {}, {}
+        if ROADMAP_ID in keys:
+            values[keys[ROADMAP_ID]] = item["id"]
+        parent = self.numbers.get(item.get("parent_id") or "")
+        if BELONGS_TO in keys and parent:
+            values[keys[BELONGS_TO]] = parent
+        return values
 
     def switch_on(self, off: list[str]) -> None:
         """A new project uses only some of OpenProject's work package types. The ones the
@@ -282,7 +318,8 @@ class Roadmap:
                 if item.get("status") in self.statuses:
                     links["status"] = self.href("statuses", self.statuses[item["status"]])
                 made = self.api.post(f"/projects/{self.project['id']}/work_packages?notify=false", {
-                    "subject": item["subject"], "description": {"format": "markdown", "raw": text}, "_links": links})
+                    "subject": item["subject"], "description": {"format": "markdown", "raw": text}, "_links": links,
+                    **self.tracking(item)})
                 self.numbers[name] = made["id"]
                 if self.created % 50 == 0:
                     self.out(f"    {self.created} of {len(missing)} created ...")
@@ -303,6 +340,11 @@ class Roadmap:
                 if numbers(have.get(key)) != numbers(link):
                     differs.append("version" if key == self.version_field else key)
                     body["_links"][key] = link
+            labels = {key: label for label, key in (self.fields.get(item["type"]) or {}).items()}
+            for key, value in self.tracking(item).items():
+                if package.get(key) != value:
+                    differs.append(labels[key])
+                    body[key] = value
             if not differs:
                 continue
             self.change(f"{name} (#{package['id']}): {', '.join(differs)} back to the roadmap")
@@ -376,6 +418,74 @@ class Roadmap:
         return {"product": self.road.get("product", self.identifier), "project": self.identifier, "items": items}
 
 
+def field_keys(schema: dict) -> dict[str, str]:
+    """{"Belongs to": "customField7", ...} for the tracking fields a type has."""
+    return {entry["name"]: key for key, entry in schema.items()
+            if key.startswith("customField") and isinstance(entry, dict) and entry.get("name") in (BELONGS_TO, ROADMAP_ID)}
+
+
+class Linker:
+    """Puts tasks and bugs under the user story their "Belongs to" names.
+
+    OpenProject cannot make a parent compulsory, so the people who create a task or a bug
+    name the story in a compulsory field, and this sets the parent from it. What it cannot
+    place is listed with who made it; nothing is moved on a guess, and nothing is deleted."""
+
+    def __init__(self, api, apply: bool, out=print):
+        self.api, self.apply, self.out = api, apply, out
+        self.changes: list[str] = []
+        self.strays: list[str] = []
+
+    def project(self, identifier: str) -> None:
+        try:
+            project = self.api.get(f"/projects/{urllib.parse.quote(identifier, safe='')}")
+        except ApiError as exc:
+            if exc.status != 404:
+                raise
+            self.out(f"{identifier}: no such project in OpenProject; skipped")
+            return
+        pid = project["id"]
+        types = {t["id"]: t["name"] for t in self.api.all(f"/projects/{pid}/types")}
+        keys = {}
+        for type_id, name in types.items():
+            try:
+                found = field_keys(self.api.get(f"/work_packages/schemas/{pid}-{type_id}"))
+            except ApiError:
+                found = {}
+            if BELONGS_TO in found:
+                keys[type_id] = found[BELONGS_TO]
+        self.out(f"{identifier}")
+        if not keys:
+            self.out(f"  no type of this project has the field {BELONGS_TO} (planning.tracking in the platform file)")
+            return
+        packages = {p["id"]: p for p in self.api.all(f"/projects/{pid}/work_packages?filters=%5B%5D")}
+        for number, package in sorted(packages.items()):
+            links = package.get("_links") or {}
+            key = keys.get(ident(links.get("type")))
+            if key is None:
+                continue
+            kind = types.get(ident(links.get("type")), "?")
+            label = f"#{number} {kind} {(package.get('subject') or '')[:50]!r}"
+            parent, named = ident(links.get("parent")), package.get(key)
+            target = packages.get(named) if isinstance(named, int) else None
+            story = target is not None and types.get(ident((target.get("_links") or {}).get("type"))) == "User story"
+            if not story:
+                by = (links.get("author") or {}).get("title") or "somebody"
+                why = (f"names no user story ({BELONGS_TO} is empty)" if named in (None, "") else
+                       f"{BELONGS_TO} is {named}, which is " + ("not a work package of this project" if target is None
+                                                              else "not a user story"))
+                self.strays.append(f"{identifier}: {label}, made by {by}, {why}")
+                self.out(f"  cannot place: {label}, made by {by}: {why}")
+                continue
+            if parent == named:
+                continue
+            self.changes.append(f"{identifier}: #{number} under #{named}")
+            self.out(f"  {'placed' if self.apply else 'would place'}: {label} under #{named} {(target.get('subject') or '')[:40]!r}")
+            if self.apply:
+                self.api.patch(f"/work_packages/{number}?notify=false", {
+                    "lockVersion": package["lockVersion"], "_links": {"parent": {"href": f"/api/v3/work_packages/{named}"}}})
+
+
 def write_index(path: Path, index: dict) -> None:
     head = ("# Generated by openproject/roadmap.py from the roadmap. Do not edit by hand.\n"
             "# For each roadmap item: the work package number in this OpenProject, and where the\n"
@@ -385,9 +495,10 @@ def write_index(path: Path, index: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["plan", "apply"])
+    parser.add_argument("command", choices=["plan", "apply", "link"])
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--roadmap", required=True, type=Path)
+    parser.add_argument("--roadmap", type=Path, help="the roadmap file (plan, apply)")
+    parser.add_argument("--preview", action="store_true", help="link: show what would be placed, and place nothing")
     parser.add_argument("--project", help="the OpenProject project, if not the one the roadmap names")
     parser.add_argument("--index", type=Path, help="write the list of IDs and work package numbers here")
     args = parser.parse_args(argv)
@@ -397,11 +508,20 @@ def main(argv: list[str] | None = None) -> int:
         plan = cfg.get("planning")
         if not plan:
             raise ConfigError("the file has no `planning` section; see gitlab/platform.example.yml")
-        road = load_roadmap(args.roadmap)
         admin = {**DEFAULT_ADMIN, **(plan.get("admin") or {})}
         token = os.environ.get("OPENPROJECT_TOKEN") or read_secret(Path(admin["token_file"]))
         if not token:
             raise RoadmapError(f"no access token in {admin['token_file']}; run openproject/configure.py apply first")
+        if args.command == "link":
+            linker = Linker(Api(plan.get("url", "http://localhost:8085"), token), not args.preview)
+            for product in [args.project] if args.project else sorted(cfg.get("products") or {}):
+                linker.project(product)
+            print(f"\n{len(linker.changes)} {'to place' if args.preview else 'placed'} under their user story, "
+                  f"{len(linker.strays)} that cannot be placed.")
+            return 0
+        if not args.roadmap:
+            raise RoadmapError("plan and apply need --roadmap <file>")
+        road = load_roadmap(args.roadmap)
         roadmap = Roadmap(road, Api(plan.get("url", "http://localhost:8085"), token), apply, args.project,
                           local=structure.Local(plan["run"] if "run" in plan else structure.DEFAULT_RUN))
         roadmap.run()

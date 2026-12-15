@@ -134,6 +134,25 @@ sudo python3 openproject/roadmap.py apply --config gitlab/platform.example.yml -
   no secret and belongs in the product's repository as `docs/specs/work-items.yaml`, where
   the specification check will hold each specification to the roadmap item it names.
 
+### Tasks and bugs made by hand
+
+OpenProject cannot make a parent compulsory, and it cannot limit a work package type to a
+role. It can make a field compulsory on chosen types, and `planning.tracking` in the platform
+file uses that in the products' projects:
+
+- A **task** or a **bug** is not saved without **Belongs to**: the number of the user story
+  it belongs to. Whoever creates it says where it belongs, and is the one to ask when it is
+  wrong.
+- An **epic**, **feature** or **user story** is not saved without its **Roadmap ID**
+  (`PAY-F-01.02`), in that form.
+
+`roadmap.py link` then puts every task and bug under the story it names, and lists what it
+cannot place (a number that is no user story of that product) with who made it. It moves
+nothing on a guess and deletes nothing. `--preview` shows what it would do. A roadmap load
+fills both fields for what it creates.
+
+Customers' projects have neither field: the support desk files work there from tickets.
+
 The project must exist (add the product to the platform file and run `configure.py`). A new
 project uses only some of OpenProject's work package types (Task, Milestone, Summary task);
 the tool switches on the others the roadmap needs. A type OpenProject does not have at all is

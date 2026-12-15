@@ -38,6 +38,7 @@ class FakeOpenProject:
         self.projects: dict[int, dict] = {}
         self.memberships: dict[int, dict] = {}
         self.roles = {3: "Member", 4: "Reader", 5: "Project admin", 8: "Staff and projects manager"}
+        self.fields: dict[str, dict] = {}      # compulsory fields, as the inside of the server holds them
         self.settings = {"self_registration": 2, "default_projects_modules": ["work_package_tracking", "gantt"],
                          "two_factor_enforced": False, "gitlab_tab_roles": ["Project admin"]}
         self.writes: list[tuple[str, str]] = []
@@ -66,6 +67,15 @@ class FakeOpenProject:
             value = f"secret-token-{len(self.valid) + 1}"
             self.valid[value] = user["login"]
             out["tokens"][account["login"]] = {"id": len(self.valid), "value": value}
+        for field in request.get("fields") or []:
+            have = self.fields.get(field["name"])
+            if request.get("set_fields"):
+                have = self.fields.setdefault(field["name"], {"id": 20 + len(self.fields), "format": field["format"],
+                                                              "types": [], "projects": []})
+                have.update(required=True, regexp=field["regexp"],
+                            types=sorted({*have["types"], *field["types"]}),
+                            projects=sorted({*have["projects"], *field["projects"]}))
+            out.setdefault("fields", {})[field["name"]] = copy.deepcopy(have)
         return out
 
     # -- the API
@@ -213,7 +223,51 @@ class ExampleCompany(Base):
         self.assertEqual(self.server.valid[kept], "gitlab-link")
         self.assertFalse(any(kept in line for line in self.first_lines))
         self.assertEqual(sorted(self.server.settings["gitlab_tab_roles"]), ["Member", "Project admin", "Reader"])
-        self.assertEqual(len(self.server.visits), 2)         # one to look and make the accounts, one to set
+        # One to look and make the accounts, one to set; then one to look at the compulsory fields, one to make them.
+        self.assertEqual(len(self.server.visits), 4)
+
+    def test_tasks_and_bugs_must_name_their_user_story_and_roadmap_items_their_id(self):
+        belongs, roadmap = self.server.fields["Belongs to"], self.server.fields["Roadmap ID"]
+        self.assertEqual((belongs["format"], belongs["required"], belongs["types"]), ("int", True, ["Bug", "Task"]))
+        self.assertEqual((roadmap["format"], roadmap["required"], roadmap["types"]),
+                         ("string", True, ["Epic", "Feature", "User story"]))
+        import re
+        for good in ("PAY-EP-01", "PAY-F-01.02", "FRM-US-01.05.01"):
+            self.assertRegex(good, roadmap["regexp"])
+        for bad in ("pay-f-01", "PAY-TK-01.01.01.01", "PAY-F-", "Feature 12", "PAY-FR-0012"):
+            self.assertIsNone(re.match(roadmap["regexp"], bad), bad)
+        # Only the products' projects: the support desk files work in customers' projects, with no story to name.
+        self.assertEqual(belongs["projects"], sorted(self.cfg["products"]))
+        self.assertIn("field Belongs to: create, compulsory on Bug, Task in " + ", ".join(sorted(self.cfg["products"])),
+                      self.first.changes)
+
+    def test_a_new_product_or_type_is_added_to_the_fields_and_nothing_is_taken_away(self):
+        self.cfg["products"]["ledger"] = copy.deepcopy(self.cfg["products"]["payments"])
+        self.cfg["planning"]["tracking"]["belongs_to"] = ["Task"]              # Bug is no longer asked for
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertIn("field Belongs to: also for the project ledger", again.changes)
+        self.assertIn("field Roadmap ID: also for the project ledger", again.changes)
+        self.assertEqual(self.server.fields["Belongs to"]["types"], ["Bug", "Task"])       # warn, never remove
+        self.assertEqual(run(self.cfg, self.server, apply=False)[0].changes, [])
+        # Somebody switched the field to optional by hand: it is made compulsory again.
+        self.server.fields["Roadmap ID"]["required"] = False
+        self.assertEqual(run(self.cfg, self.server, apply=True)[0].changes,
+                         ["field Roadmap ID: compulsory, in the form of a roadmap ID"])
+        # A field of that name and another kind is somebody's own: left alone, and said.
+        self.server.fields["Belongs to"]["format"] = "list"
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(len(again.warnings), 1)
+        self.assertIn("field Belongs to exists as list, not int; left as it is", again.warnings[0])
+
+    def test_without_the_tracking_section_no_field_is_made(self):
+        del self.cfg["planning"]["tracking"]
+        server = FakeOpenProject()
+        done, _ = run(self.cfg, server, apply=True)
+        self.assertEqual(server.fields, {})
+        self.assertFalse(any("field" in change for change in done.changes))
+        self.cfg["planning"]["tracking"] = {"belongs_to": "Task"}
+        with self.assertRaises(O.ConfigError):
+            run(self.cfg, FakeOpenProject(), apply=False)
 
     def test_a_lost_or_foreign_token_for_gitlab_is_replaced(self):
         token_file = Path(self.cfg["planning"]["gitlab"]["token_file"])
