@@ -127,6 +127,7 @@ begin
   if (fields = input["fields"])
     out["fields"] = {}
     field_key = ->(cf) { "custom_field_#{cf.id}" }
+    listed = ->(group) { group.respond_to?(:attributes) && group.attributes.is_a?(Array) }
     fields.each do |f|
       begin
         cf = WorkPackageCustomField.find_by(name: f["name"])
@@ -146,11 +147,14 @@ begin
           variants.each do |stale|
             v = TypeVariant.find(stale.id)
             raw = v.read_attribute(:attribute_groups)
-            raw = v.attribute_groups.select { |g| g.respond_to?(:attributes) }.map { |g| [g.key, g.attributes] } if raw.blank?
-            next if raw.any? { |_, members| members.map(&:to_s).include?(field_key.call(cf)) }
-            raw = raw.map { |name, members| [name, members.dup] }
-            target = raw.find { |name, _| name.to_s == "details" } ||
-                     raw.find { |_, members| members.none? { |m| m.to_s.start_with?("query_") } }
+            raw = v.attribute_groups.select { |g| listed.call(g) }.map { |g| [g.key, g.attributes] } if raw.blank?
+            # A section is a list of attributes, or a table of other work packages (the "Tasks" of a
+            # user story). Tables are passed through untouched.
+            plain = ->(members) { members.is_a?(Array) && members.none? { |m| m.to_s.start_with?("query_") } }
+            next if raw.any? { |_, members| plain.call(members) && members.map(&:to_s).include?(field_key.call(cf)) }
+            raw = raw.map { |name, members| [name, members.is_a?(Array) ? members.dup : members] }
+            target = raw.find { |name, members| name.to_s == "details" && plain.call(members) } ||
+                     raw.find { |_, members| plain.call(members) }
             raise "the form of #{Type.find(v.type_id).name} has no section to put the field in" if target.nil?
             target[1].unshift(field_key.call(cf))
             v.write_attribute(:attribute_groups, raw)
@@ -158,7 +162,7 @@ begin
           end
         end
         shown = cf.nil? ? [] : cf.type_variants.select { |v|
-          TypeVariant.find(v.id).attribute_groups.any? { |g| g.respond_to?(:attributes) && g.attributes.map(&:to_s).include?(field_key.call(cf)) }
+          TypeVariant.find(v.id).attribute_groups.any? { |g| listed.call(g) && g.attributes.map(&:to_s).include?(field_key.call(cf)) }
         }.map(&:type_id)
         out["fields"][f["name"]] = cf.nil? ? nil : {
           "id" => cf.id, "format" => cf.field_format, "required" => cf.is_required ? true : false, "regexp" => cf.regexp.to_s,
