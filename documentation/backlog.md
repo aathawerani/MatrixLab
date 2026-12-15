@@ -1,0 +1,69 @@
+# What is still to be built
+
+The list of what was decided but not built yet, kept so that nothing agreed on the way is lost
+by the time its turn comes. Each item says what exists today, so that the later piece replaces
+a manual step and does not reinvent it. Newest decisions are added here when they are made.
+
+Last brought up to date: 16 December 2026.
+
+## 1. Planned next, in this order
+
+| # | What | State today |
+|---|---|---|
+| 1 | **Roles and status rules in OpenProject**, from the platform file: product owner, scrum master, developer, tester, lead, architect and security, release manager, support, reader. Each role moves only the types and statuses that are its own (a developer cannot move or close an epic, feature or user story; only the product owner accepts or rejects a story). A scrum master creates sprints and cannot delete | Everybody is OpenProject's standard Member, Reader or Project admin, with the full default status table. A developer can edit a user story |
+| 2 | **Stories and features placed by their ID.** `PAY-US-01.01.02` belongs under `PAY-F-01.01`, which belongs under `PAY-EP-01`; `roadmap.py link` sets the parent from the ID, as it does for tasks and bugs from "Belongs to" | `roadmap.py index` only reports an item that is not under the right kind of parent, with who made it |
+| 3 | **The compulsory fields in the same place on every form** (top of "Details") | Epic, User story and Bug have them in "Details"; Feature and Task in "Other", where OpenProject put them by itself |
+| 4 | **Bugs created from failing acceptance tests.** A test named after an acceptance test of a specification fails on the main branch: one bug appears under the user story that owns that test, and is reused while it stays open | Not built. The specification format already ties every acceptance test to a story |
+| 5 | **A local model compares rule statements** of related specifications and lists possible contradictions. It never blocks; findings go to the job's log with a warning mark | Not built. The lab has 4 cores for it. The model's address and name will be two settings, so a larger model replaces a small one without other change |
+| 6 | **The same gates for all code**, whoever or whatever wrote it: a change names a task's work package and its specification, stays inside the paths the task allows, and does not edit a protected acceptance test to make it pass | Merge request rules exist (`documentation/gitlab-operating-policy.md`); they still distinguish AI-assisted changes by a label, which is to go |
+| 7 | **Static analysis and secret scanning (SAST), then dependency scanning and a component list (SCA)**, before any deployment work | Not built |
+| 8 | **Architecture rules that fail the build** | Not built |
+| 9 | Packaging, deployment to test machines, dynamic testing (DAST) | Not started; no deployment machines yet |
+
+## 2. What the automation tool (n8n) takes over
+
+Each of these works today as a command somebody runs, or not at all. With n8n it happens by
+itself, within seconds of the event, and nothing built so far has to change.
+
+| # | Event | What happens | Today |
+|---|---|---|---|
+| A | A task or bug is created or its "Belongs to" changes | It is put under the user story it names. If the number is no user story of that product, a comment on the item tells its maker, and whoever keeps the board is told in chat | `openproject/roadmap.py link`, run by hand; the wrong ones are listed in its output |
+| B | An epic, feature or user story is created, renamed, moved or given a release | The roadmap's index is written again from OpenProject and proposed to the product's repository as a merge request (`docs/specs/work-items.yaml`) | `openproject/roadmap.py index`, run by hand, and a merge request made by hand |
+| C | An epic, feature or user story is created by somebody who is not a product owner or scrum master, or with an ID used twice, or under the wrong kind of parent | The product owner is told, with who made it | Reported by `roadmap.py index` when it is run |
+| D | A specification's merge request is merged | The feature and its user stories move to "Specified" | By hand |
+| E | A task's merge request is merged | The task moves to "Developed" | By hand |
+| F | All acceptance tests of a user story pass and its merge requests are merged | The story is proposed as done to the product owner (the definition of done, computed) | Not built |
+| G | The local model finds a possible contradiction between rules (item 5 above) | A comment on the merge request, and the rules' decision owners are told in chat | Not built; needs a token that may comment, which the pipeline deliberately does not have |
+| H | An acceptance test fails on the main branch (item 4 above) | A bug under the story that owns the test | Not built |
+| I | A scanner reports a finding (item 7 above) | A bug under the feature of the component | Not built |
+| J | A support ticket is handed to the developers | A bug in the product, under a user story chosen by the lead | The support desk's button creates a task in the customer's project (lab only) |
+
+## 3. Decisions still open
+
+- **A form of our own for creating roadmap items, tasks and bugs.** OpenProject cannot check a
+  number against other work packages while it is typed, cannot limit a type to a role, and
+  cannot make a parent compulsory. A small form in front of it could: it would offer only the
+  types the person's role may create, let them pick the user story from a list instead of
+  typing a number, and give a new item the next free ID. Creating would then be taken away
+  from everybody in OpenProject itself, which is a lock OpenProject does have, and everything
+  else (boards, status, comments, time) would stay in OpenProject. The natural place for such
+  a form is the automation tool or the chat system, both of which know who is asking. Against
+  it: one more thing to run, and OpenProject's own quick ways of adding an item stop working.
+  To be decided when the automation tool is in place.
+- **A wrong but real story number** in "Belongs to" cannot be detected by any rule; only a
+  person reviewing the story sees it. A pick-list (previous point) makes it less likely.
+- **A testers team**, or developers testing for now.
+- **A `product-owners` team** in the platform file, so that rules about business and
+  regulation name a role as decision owner and not a person.
+- **The checklist "Ready for implementation"** (Handbook, "Writing specifications") is
+  guidance. Some points could become checks: a default on every setting, one observation per
+  acceptance test.
+- **Statements in a fixed sentence shape** (WHEN ..., THE ... MUST ...), so that "same
+  situation, different obligation" can be searched for without a model.
+- **The support desk and its email** run on the lab only. On the real environment they wait
+  for more machines; email then needs a real shared mailbox.
+
+## 4. Where the proof of what is built is kept
+
+`README.md` (status tables), `documentation/gitlab-operating-policy.md` (rule by rule), and
+`documentation/runbooks/roadmap-and-specifications.md` (bringing a product in, step by step).

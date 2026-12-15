@@ -45,7 +45,11 @@ and the status tables below say what has been proven and what has not.
 - CI/CD pipelines for building and delivering the products.
 - Automation between the applications (n8n).
 - AI code review as part of the merge request flow.
-- Email for the support desk.
+- Email for the support desk (done on the lab, 12 Dec 2026).
+
+What was decided and is not built yet, item by item, with what exists today in its place:
+[`documentation/backlog.md`](documentation/backlog.md).
+
 - A full run from an empty machine through every simulation at each major milestone. The first
   was on 12 Dec 2026 (see "Status").
 
