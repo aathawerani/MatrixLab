@@ -32,9 +32,11 @@ As a <role>, I want <something>, so that <benefit>.
 
 **<PRODUCT>-AT-<number>**
 
-- GIVEN <a starting situation>
-- WHEN <something happens>
-- THEN <what must be observed>
+- GIVEN <a starting situation, with concrete values>
+- WHEN <something happens, with concrete values>
+- THEN <one thing that must be observed>
+
+<One test for the allowed case, one for the refused case, one at each limit.>
 
 ## Rules
 
@@ -50,6 +52,10 @@ rules:
     scope: product
     validatedBy: [<the acceptance tests above that prove it>]
 ```
+
+## Out of scope
+
+<What this feature deliberately does not do.>
 
 ## What a change for this feature may touch
 

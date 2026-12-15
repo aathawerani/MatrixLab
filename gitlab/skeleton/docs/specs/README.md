@@ -121,6 +121,18 @@ An invariant carries `id`, `statement`, `authority`, `origin` and `validatedBy`.
 Priority (what is built first) is not on the rule: it is the feature's release and its Must,
 Should or Could. Priority never decides which rule wins.
 
+## Ready for implementation
+
+A feature is ready when somebody who has never seen the product could write its tests from
+the file alone. In short: every rule has a test for the allowed case, the refused case and
+each limit; every exception in a rule has its own test; every test names concrete values and
+one result; every setting has a type, unit, bounds and default; every identity, time limit
+and failure has a stated behaviour; messages name their fields and codes; rules an auditor
+would ask about name their evidence; and a section says what is left out. The full checklist,
+with the question behind each point, is in the documents system: Handbook, "Writing
+specifications". The specification does not repeat the roadmap, another specification, or the
+text of an open point.
+
 ## A customer's differences
 
 A customer's differences are deltas in that customer's repository, under

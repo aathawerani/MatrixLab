@@ -103,6 +103,47 @@ rules:
 - **A known conflict is written down**, under `conflictsWith`: what with, how it was resolved,
   who decided.
 
+## How much detail
+
+Enough that somebody who has never seen the product could write the feature's tests from the
+file alone, with nothing left to ask. Less than that, and the developer or the agent guesses;
+the guess then becomes the behaviour, and nobody decided it.
+
+A specification says **what** must be true and how it is proven. It does not say **how** it is
+built: no class names, tables or libraries. Those belong in a decision record.
+
+Write one feature to full depth first and have its owner read it. Then write the next. A
+hundred specifications written before the first is reviewed repeat the same gap a hundred times.
+
+### Ready for implementation
+
+A feature is ready when all of these are true. Use it as a checklist, whoever or whatever
+wrote the specification.
+
+| # | Check | The question behind it |
+|---|---|---|
+| 1 | Every rule has a test for the allowed case, for the refused case, and at each limit | What happens just inside the limit, and just outside? |
+| 2 | Every "unless", "except" and "only" in a rule has a test of its own | Is the exception real, and does anybody prove it? |
+| 3 | Every test names concrete values and one observable result | Could two people write two different tests from it? |
+| 4 | Every setting has a type, a unit, a smallest and largest value, a default, and who may change it | What does the product do on the day nobody has set it? |
+| 5 | Every identity and comparison is defined | "The same request": the same by which fields? "Different content": different in what? |
+| 6 | Every time limit says what happens when it runs out | After the limit, is it done again, refused, or forgotten? |
+| 7 | Every dependency has a stated behaviour when it fails or is slow | Does the product then approve, refuse, or wait? Who decided that? |
+| 8 | Every message names its fields and codes, or the contract that defines them | Which code does the caller receive, and what should it do next? |
+| 9 | Every rule an auditor would ask about names its evidence | Which record proves it was applied, who may read it, how long is it kept? |
+| 10 | Every term that is not plain language links to its definition | Would a new colleague know what it means? |
+| 11 | What the rule meets elsewhere is named | Which other rule could apply to the same event, and which wins? |
+| 12 | A section says what is deliberately left out | What will an agent add "to be helpful" if nobody says no? |
+| 13 | No open point is left on something this release needs | Is the default in `docs/decisions.md` one we would ship with? |
+
+### What a specification does not repeat
+
+- **The roadmap.** The list of a feature's stories and tasks is in OpenProject and in
+  `docs/specs/work-items.yaml`. A copy in the specification goes out of date.
+- **Another specification.** Name the rule by its ID; do not restate it.
+- **An open point.** The marker at the place, with its number, is enough; the entry in
+  `docs/decisions.md` holds the rest.
+
 ## Writing an acceptance test
 
 Under its user story, with a name of its own and three lines:
@@ -116,6 +157,14 @@ Under its user story, with a name of its own and three lines:
 ```
 
 Every user story has at least one. Every rule names the tests that prove it.
+
+A good test can be read as an example. Compare:
+
+| Too thin to write a test from | Enough |
+|---|---|
+| GIVEN a debit, WHEN it is retried later, THEN the same answer returns | GIVEN a debit of 500.00 answered "held" at 10:00, WHEN the same request (same request ID, same amount) arrives at 10:59, THEN the answer is "held", carries the first answer's ID, and is marked as a repeat |
+| THEN it is refused and the balance is unchanged | Two tests: one for the refusal and its code, one for the balance |
+| WHEN it arrives after the configured time | WHEN it arrives 31 seconds later, with the limit set to 30 seconds |
 
 ## What is not decided yet
 

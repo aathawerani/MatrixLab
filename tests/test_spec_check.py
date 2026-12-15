@@ -405,6 +405,9 @@ class TheGuideAndTheJob(unittest.TestCase):
         for word in (*K.AUTHORITIES, "decisionOwner", "validatedBy", "variesBy", "supersedes", "conflictsWith",
                      "NEEDS CLARIFICATION D-", "modifies", "removes"):
             self.assertIn(word, handbook, word)
+        self.assertIn("### Ready for implementation", handbook)
+        self.assertEqual(len(re.findall(r"^\| \d+ \|", handbook, re.M)), 13)        # the checklist, numbered
+        self.assertIn("## Ready for implementation", (SKELETON / "docs/specs/README.md").read_text())
         template = (REPO / "nextcloud/content/common/Templates/Feature specification.md").read_text()
         for word in (*K.FILE_FACTS, *K.FEATURE_FACTS, *K.RULE_FACTS, "work_item", "GIVEN", "WHEN", "THEN"):
             self.assertIn(word, template, word)
