@@ -50,7 +50,10 @@ class FakeOpenProject:
         self.next = 100
 
     def link(self, kind, number):
-        return {"href": f"/api/v3/{kind}/{number}" if number else None}
+        link = {"href": f"/api/v3/{kind}/{number}" if number else None}
+        if kind == "versions" and number:
+            link["title"] = self.versions[number]["name"]
+        return link
 
     def number(self, link):
         href = (link or {}).get("href")
@@ -249,18 +252,42 @@ class LoadingARoadmap(unittest.TestCase):
                                             "items are loaded without one"])
         self.assertEqual((len(server.packages), run(self.road, server, apply=True)[0].changes), (8, []))
 
-    def test_what_the_roadmap_owns_is_brought_back_and_what_people_did_is_left(self):
+    def changed_by_people(self):
         run(self.road, self.server, apply=True)
         story = self.server.by_id("PAY-US-01.01.01")
-        story.update(subject="PAY-US-01.01.01 Renamed in OpenProject", priority=7, status=12, parent=None)
-        self.road["items"][5]["version"] = "1.0"                     # the roadmap moves a feature to another release
-        self.road["items"][3]["description"] += " And read the specification twice."
+        story.update(subject="PAY-US-01.01.01 Renamed in the browser", priority=7, status=12)
+        self.server.by_id("PAY-F-01.02")["version"] = self.server.by_id("PAY-F-01.01")["version"]   # moved to release 1.0
+        return story
+
+    def test_what_people_changed_in_openproject_is_listed_and_left(self):
+        story = self.changed_by_people()
         again, text = run(self.road, self.server, apply=True)
-        self.assertEqual(again.updated, 3)
-        self.assertIn(f"PAY-US-01.01.01 (#{story['id']}): subject, parent, priority back to the roadmap", text)
+        self.assertEqual((again.changes, again.updated, again.differing), ([], 0, ["PAY-US-01.01.01", "PAY-F-01.02"]))
+        self.assertIn(f"differs from the file, left as it is: PAY-US-01.01.01 (#{story['id']}): subject, priority", text)
+        self.assertIn("differs from the file, left as it is: PAY-F-01.02", text)
+        self.assertEqual(story["subject"], "PAY-US-01.01.01 Renamed in the browser")
+        self.assertEqual(self.server.versions[self.server.by_id("PAY-F-01.02")["version"]]["name"], "1.0")
+
+    def test_a_file_adds_what_is_new_beside_what_people_changed(self):
+        story = self.changed_by_people()
+        self.road["versions"].append("2.0")                          # a new release arrives as a file
+        self.road["items"].append({"order": 9, "id": "PAY-F-01.03", "type": "Feature", "parent_id": "PAY-EP-01",
+                                   "version": "2.0", "subject": "PAY-F-01.03 Report held debits", "priority": "Normal",
+                                   "status": "New", "requires": [], "description": "A daily list of held debits."})
+        again, text = run(self.road, self.server, apply=True)
+        self.assertEqual((again.created, again.updated, len(again.differing)), (1, 0, 2))
+        self.assertEqual(self.server.versions[self.server.by_id("PAY-F-01.03")["version"]]["name"], "2.0")
+        self.assertEqual(story["subject"], "PAY-US-01.01.01 Renamed in the browser")
+
+    def test_told_to_the_file_wins_for_what_the_roadmap_owns_and_never_for_what_people_own(self):
+        story = self.changed_by_people()
+        self.road["items"][3]["description"] += " And read the specification twice."
+        again, text = run(self.road, self.server, apply=True, take_file=True)
+        self.assertEqual((again.updated, again.differing), (3, []))
+        self.assertIn(f"PAY-US-01.01.01 (#{story['id']}): subject, priority taken from the file", text)
         self.assertEqual(story["subject"], "PAY-US-01.01.01 Hold a timed-out debit")
         self.assertEqual(story["status"], 12)                        # closed by a person: stays closed
-        self.assertEqual(self.server.versions[self.server.by_id("PAY-F-01.02")["version"]]["name"], "1.0")
+        self.assertEqual(self.server.versions[self.server.by_id("PAY-F-01.02")["version"]]["name"], "1.1")
         self.assertTrue(self.server.by_id("PAY-TK-01.01.01.01")["description"].count("twice") == 1)
         self.assertEqual(run(self.road, self.server, apply=False)[0].changes, [])
 
@@ -325,25 +352,6 @@ class LoadingARoadmap(unittest.TestCase):
         self.assertEqual(roadmap.warnings, ["OpenProject has no priority 'Urgent'; items that name it get OpenProject's default"])
         self.assertEqual(self.server.by_id("PAY-EP-01")["priority"], 8)
 
-    def test_the_index_gives_each_id_its_number_and_its_place(self):
-        roadmap, _ = run(self.road, self.server, apply=True)
-        index = roadmap.index()
-        self.assertEqual((index["product"], index["project"], len(index["items"])), ("Payments (PAY)", "payments", 8))
-        story = index["items"]["PAY-US-01.01.01"]
-        self.assertEqual(story, {"work_item": self.server.by_id("PAY-US-01.01.01")["id"], "type": "User story",
-                                 "parent": "PAY-F-01.01", "version": "1.0",
-                                 "spec": "docs/specs/PAY-EP-01/PAY-F-01.01.md#PAY-US-01.01.01"})
-        self.assertNotIn("parent", index["items"]["PAY-EP-01"])
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "work-items.yaml"
-            R.write_index(path, index)
-            self.assertTrue(path.read_text().startswith("# Generated by openproject/roadmap.py"))
-            self.assertEqual(yaml.safe_load(path.read_text()), index)
-        # A preview on an empty project has no numbers to give.
-        preview, _ = run(self.road, FakeOpenProject(), apply=False)
-        self.assertEqual(preview.index()["items"], {})
-
-
 class TiedToTheRoadmap(unittest.TestCase):
     """Where the project has the compulsory fields of planning.tracking."""
 
@@ -378,9 +386,9 @@ class TiedToTheRoadmap(unittest.TestCase):
         run(self.road, self.server, apply=True)
         self.server.tracking = True
         again, text = run(self.road, self.server, apply=True)
-        self.assertEqual(again.updated, 8)
-        self.assertIn("Roadmap ID back to the roadmap", text)
-        self.assertIn("Belongs to back to the roadmap", text)
+        self.assertEqual((again.updated, again.differing), (8, []))     # an empty compulsory field is filled, file wins or not
+        self.assertIn("Roadmap ID filled in", text)
+        self.assertIn("Belongs to filled in", text)
         self.assertEqual(run(self.road, self.server, apply=True)[0].changes, [])
 
     def test_an_item_made_in_the_browser_is_found_by_its_field_not_its_subject(self):
@@ -389,7 +397,7 @@ class TiedToTheRoadmap(unittest.TestCase):
         epic["subject"] = "Debits to partners"                         # renamed in the browser, ID kept in the field
         again, text = run(self.road, self.server, apply=True)
         self.assertEqual((again.created, len(self.server.packages)), (0, 8))
-        self.assertIn(f"PAY-EP-01 (#{epic['id']}): subject back to the roadmap", text)
+        self.assertIn(f"differs from the file, left as it is: PAY-EP-01 (#{epic['id']}): subject", text)
 
     def test_tasks_and_bugs_are_put_under_the_story_they_name(self):
         run(self.road, self.server, apply=True)
@@ -432,6 +440,79 @@ class TiedToTheRoadmap(unittest.TestCase):
         linker = R.Linker(self.server, True, out=lambda line: None)
         linker.project("nowhere")
         self.assertEqual(linker.changes, [])
+
+
+class TheIndexFromOpenProject(unittest.TestCase):
+    """What GitLab holds specifications to is read from OpenProject, however an item got there."""
+
+    def setUp(self):
+        self.server = FakeOpenProject(tracking=True, types=FakeOpenProject.ALL_TYPES)
+        run(example(), self.server, apply=True)
+        self.by_hand = TiedToTheRoadmap.by_hand.__get__(self)
+
+    def index(self):
+        lines = []
+        index = R.Index(self.server, out=lines.append)
+        return index.project("payments"), index.warnings, "\n".join(lines)
+
+    def test_each_roadmap_item_has_its_number_its_place_and_where_its_specification_belongs(self):
+        listing, warnings, text = self.index()
+        self.assertEqual((listing["project"], len(listing["items"]), warnings), ("payments", 5, []))
+        self.assertIn("payments: 5 roadmap item(s): 1 Epic, 2 Feature, 2 User story", text)
+        story = self.server.by_id("PAY-US-01.01.01")["id"]
+        self.assertEqual(listing["items"]["PAY-US-01.01.01"], {
+            "work_item": story, "type": "User story", "parent": "PAY-F-01.01", "version": "1.0",
+            "spec": "docs/specs/PAY-EP-01/PAY-F-01.01.md#PAY-US-01.01.01"})
+        self.assertEqual(listing["items"]["PAY-EP-01"]["spec"], "docs/specs/PAY-EP-01/README.md")
+        self.assertNotIn("parent", listing["items"]["PAY-EP-01"])
+        self.assertFalse(any(name.startswith("PAY-TK") for name in listing["items"]))      # tasks are work, not roadmap
+        # It agrees with what the example roadmap file itself says about where specifications go.
+        placed = {item["id"]: item["spec"] for item in example()["items"] if item["type"] != "Task"}
+        self.assertEqual({name: entry["spec"] for name, entry in listing["items"].items()}, placed)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "work-items.yaml"
+            R.write_index(path, listing)
+            self.assertTrue(path.read_text().startswith("# Generated by openproject/roadmap.py from the roadmap in OpenProject"))
+            self.assertEqual(yaml.safe_load(path.read_text()), listing)
+
+    def test_an_item_made_or_changed_in_the_browser_is_in_the_index_as_it_now_is(self):
+        feature = self.server.by_id("PAY-F-01.01")
+        made = self.by_hand("User story", "Tell the customer a debit is held", author="pam",
+                            customField8="PAY-US-01.01.02", parent=feature["id"], version=feature["version"])
+        self.server.by_id("PAY-F-01.02")["version"] = feature["version"]          # moved to release 1.0 by the product owner
+        listing, warnings, _ = self.index()
+        self.assertEqual(warnings, [])
+        self.assertEqual(listing["items"]["PAY-US-01.01.02"], {
+            "work_item": made, "type": "User story", "parent": "PAY-F-01.01", "version": "1.0",
+            "spec": "docs/specs/PAY-EP-01/PAY-F-01.01.md#PAY-US-01.01.02"})
+        self.assertEqual(listing["items"]["PAY-F-01.02"]["version"], "1.0")
+
+    def test_what_is_wrong_with_the_roadmap_itself_is_said_with_who_made_it(self):
+        feature, epic = self.server.by_id("PAY-F-01.01")["id"], self.server.by_id("PAY-EP-01")["id"]
+        twice = self.by_hand("Feature", "A second feature with a used ID", author="pam", customField8="PAY-F-01.01", parent=epic)
+        loose = self.by_hand("User story", "A story under nothing", author="dana", customField8="PAY-US-09.01.01")
+        high = self.by_hand("User story", "A story hung on the epic", author="pam", customField8="PAY-US-09.01.02", parent=epic)
+        blank = self.by_hand("Epic", "An epic without an ID", author="dana")
+        listing, warnings, _ = self.index()
+        self.assertEqual(len(warnings), 4)
+        self.assertIn(f"#{twice} Feature 'A second feature with a used ID', made by pam, has the roadmap ID PAY-F-01.01, "
+                      f"which #{feature} already has; the lower number keeps it", warnings)
+        self.assertIn(f"#{loose} User story 'A story under nothing', made by dana, is not under a feature of the roadmap "
+                      "(it has no parent)", warnings)
+        self.assertIn(f"#{high} User story 'A story hung on the epic', made by pam, is not under a feature of the roadmap "
+                      f"(it is under #{epic} Epic)", warnings)
+        self.assertIn(f"#{blank} Epic 'An epic without an ID', made by dana, has no roadmap ID; it is left out, "
+                      "and no specification can be written for it", warnings)
+        self.assertEqual(listing["items"]["PAY-F-01.01"]["work_item"], feature)
+        self.assertNotIn("spec", listing["items"]["PAY-US-09.01.01"])              # nowhere to put its specification
+        with self.assertRaises(R.RoadmapError):
+            R.Index(self.server, out=lambda line: None).project("nowhere")
+
+    def test_items_loaded_before_the_field_existed_are_found_by_their_subject(self):
+        server = FakeOpenProject()
+        run(example(), server, apply=True)
+        listing = R.Index(server, out=lambda line: None).project("payments")
+        self.assertEqual(len(listing["items"]), 5)
 
 
 class ReadingTheFile(unittest.TestCase):
@@ -500,9 +581,14 @@ class CommandLine(unittest.TestCase):
                 self.assertEqual(R.main(["plan", *arguments]), 1)             # no access token yet
                 token.write_text("secret-token\n")
                 self.assertEqual(R.main(["plan", *arguments]), 0)
-                self.assertFalse(index.exists())
+                self.assertFalse(index.exists())                               # a preview writes nothing
                 self.assertEqual(R.main(["apply", *arguments]), 0)
-                self.assertEqual(len(yaml.safe_load(index.read_text())["items"]), 8)
+                self.assertEqual(len(yaml.safe_load(index.read_text())["items"]), 5)
+                index.unlink()
+                self.assertEqual(R.main(["index", "--config", str(config), "--project", "payments", "--index", str(index)]), 0)
+                self.assertEqual(len(yaml.safe_load(index.read_text())["items"]), 5)
+                self.assertEqual(R.main(["index", "--config", str(config), "--index", str(index)]), 1)     # two products: say which
+                self.assertEqual(R.main(["apply", "--take-file", *arguments]), 0)
                 self.assertEqual(R.main(["link", "--config", str(config), "--preview"]), 0)
                 self.assertEqual(R.main(["apply", "--config", str(config)]), 1)        # a load needs its roadmap file
                 self.assertNotIn("secret-token", index.read_text())

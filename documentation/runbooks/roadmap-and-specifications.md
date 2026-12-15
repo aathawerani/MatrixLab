@@ -48,24 +48,46 @@ warning that an item `requires` something "not in OpenProject yet" means it name
 another product whose roadmap is not loaded; it is linked on a later run.
 
 ```bash
-sudo python3 openproject/roadmap.py apply --config <platform file> --roadmap <roadmap.json> --index work-items.yaml
+sudo python3 openproject/roadmap.py apply --config <platform file> --roadmap <roadmap.json>
 sudo python3 openproject/roadmap.py plan  --config <platform file> --roadmap <roadmap.json>
 ```
 
-The second preview must say `0 to create, 0 to bring back`. If it does not, stop and find out
-why before going on: something the roadmap owns is not being saved.
+The second preview must say `0 to create, 0 to update, 0 that differ`. If it does not, stop
+and find out why before going on: something the load sends is not being saved.
 
-What the tool owns and what people own is in `openproject/README.md`. No mail is sent.
+From here on **OpenProject is where the roadmap lives**. The product owner and whoever keeps
+the board change it in the browser. A file is used again only to bring many items in at once
+(a new release, another product): it adds what is missing and leaves what exists as it is,
+listing where the two differ. No mail is sent. Details are in `openproject/README.md`.
+
+If the platform file has `planning.tracking`, the products' projects have two compulsory
+fields: a task or bug names the user story it belongs to, and an epic, feature or user story
+carries its roadmap ID. Run this after people have created tasks or bugs, to put them under
+their stories and to see what could not be placed:
+
+```bash
+sudo python3 openproject/roadmap.py link --config <platform file>
+```
 
 ## 4. The index goes into the repository
 
-`work-items.yaml` lists, for every roadmap item, the number OpenProject gave it, its type, its
-parent and the file the roadmap places it in. It holds no secret. Add it to the product's
-repository as `docs/specs/work-items.yaml` through a merge request; an architect approves it,
-as for anything under `docs/specs/`.
+```bash
+sudo python3 openproject/roadmap.py index --config <platform file> --project <product> --index work-items.yaml
+```
 
-When the roadmap changes, load it again (step 3) and replace the file the same way. The check
-then holds every existing specification to the new index and names the ones that no longer fit.
+`work-items.yaml` lists every epic, feature and user story as OpenProject has it now: its
+roadmap ID, the number OpenProject gave it, its type, parent and version, and the file its
+specification belongs in. Read the warnings it prints: an ID used twice, an item without an
+ID, or a story that is not under a feature is a fault in the roadmap, to be put right there.
+
+The file holds no secret. Add it to the product's repository as `docs/specs/work-items.yaml`
+through a merge request; an architect approves it, as for anything under `docs/specs/`.
+Nobody edits it by hand.
+
+When the roadmap has changed, in the browser or by a file, write the index again and replace
+the file the same way. The check then holds every existing specification to the new index and
+names the ones that no longer fit. Until this is automated, it is a step somebody does after
+roadmap changes that specifications depend on (a new feature or story, a moved story).
 
 ## 5. Specifications enter
 
@@ -94,8 +116,10 @@ system: Handbook, "Writing specifications", and Templates, "Feature specificatio
 
 ## What to tell the people involved
 
-- Product owner and project managers: the roadmap is loaded from the file. Change status,
-  assignee and dates in OpenProject; change subjects, hierarchy and releases in the file.
+- Product owner and whoever keeps the board: the roadmap lives in OpenProject. A new epic,
+  feature or user story carries its roadmap ID and sits under its parent; a specification can
+  be written for it once the index in the repository has been written again.
+- Everybody who creates a task or a bug: "Belongs to" is the number of the user story.
 - Whoever writes specifications: the roadmap item first, then the specification, with the
   work package numbers from `docs/specs/work-items.yaml`.
 - Developers: a branch and a merge request name a **task's** work package; tests carry the
@@ -107,6 +131,8 @@ system: Handbook, "Writing specifications", and Templates, "Feature specificatio
 |---|---|
 | `OpenProject has no project ...` | Steps 1 and 2 are not done for this product |
 | `OpenProject has no work package type ...` | The type does not exist at all; an administrator creates it. The three the roadmap uses exist in a standard OpenProject |
-| `... back to the roadmap` on every run | A field is sent that this OpenProject does not keep; nothing is harmed, but report it |
+| `differs from the file, left as it is` | Somebody changed the item in OpenProject since the file was written. Nothing is wrong; `--take-file` makes the file win if that is wanted |
+| `... filled in` or `... taken from the file` on every run | A field is sent that this OpenProject does not keep; nothing is harmed, but report it |
+| `cannot place: ...` from `link` | A task or bug names a number that is no user story of the product; the person named corrects "Belongs to" |
 | `docs/specs/work-items.yaml is not in the repository` | Step 4 is not done; the roadmap comes first |
 | `OP#n is not the work package of ...` | The specification carries another item's number, or the roadmap was loaded again since |

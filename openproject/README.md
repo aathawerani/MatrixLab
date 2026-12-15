@@ -101,38 +101,53 @@ customer's work package links to a roadmap item; that a project created by hand 
 customer's people once the tool has run; and that somebody added by hand is reported. What it
 creates is deleted at the end. It takes about three minutes.
 
-## Loading a roadmap
+## The roadmap
 
-`roadmap.py` loads a product's roadmap (epics, features, user stories and tasks in one JSON
-file) into the product's project, and keeps it loaded. `roadmap.example.json` shows the format
-with a made-up product.
+**OpenProject is where the roadmap lives.** The product owner and whoever keeps the board
+maintain it there, in the browser. `roadmap.py` does three things around that:
 
 ```bash
+# bring many items in at once from a file: a new product, a new release
 sudo python3 openproject/roadmap.py plan  --config gitlab/platform.example.yml --roadmap openproject/roadmap.example.json
-sudo python3 openproject/roadmap.py apply --config gitlab/platform.example.yml --roadmap openproject/roadmap.example.json --index work-items.yaml
+sudo python3 openproject/roadmap.py apply --config gitlab/platform.example.yml --roadmap openproject/roadmap.example.json
+
+# put tasks and bugs under the user story they name
+sudo python3 openproject/roadmap.py link  --config gitlab/platform.example.yml
+
+# write the list GitLab holds specifications to, from the roadmap as it is now
+sudo python3 openproject/roadmap.py index --config gitlab/platform.example.yml --project payments --index work-items.yaml
 ```
+
+`roadmap.example.json` shows the file's format with a made-up product.
 
 - **The roadmap comes first.** A specification is written against a roadmap item, and a merge
   request names a task's work package, so the items have to exist before either.
-- **The version is set where this OpenProject keeps it**: `targetVersions` from OpenProject 17
-  on, `version` before. The tool asks, because OpenProject drops a field it does not know
-  without saying so.
 - **Epics are modules, versions are releases.** An epic is a lasting part of the product and
   never closes. Every item belongs to a version; progress and "what is left for 1.0" are read
   per version, across all epics.
-- **Every item has an ID of its own** (`PAY-US-01.01.01`), the first word of its subject. The
-  ID is the same in every OpenProject; the work package number is not. A second run finds
-  each item by its ID and creates nothing twice.
-- **The file owns** subject, description, type, parent, version and priority, and brings them
-  back when they differ. **People own** status, assignee, dates, progress and comments; the
-  tool never touches those. Nothing is deleted: an item gone from the file is reported.
+- **Every roadmap item has an ID of its own** (`PAY-US-01.01.01`): in its compulsory Roadmap
+  ID field, and for loaded items also the first word of the subject. The ID is the same in
+  every OpenProject; the work package number is not.
+- **A file adds; it does not overwrite.** A load creates what OpenProject does not have yet.
+  Where an existing item differs from the file, because somebody renamed it or moved it to
+  another release in the browser, the difference is listed and the item is left as it is.
+  `--take-file` makes the file win for subject, description, type, parent, version and
+  priority, when that is what is wanted. **People own** status, assignee, dates, progress and
+  comments; no run touches those. Nothing is deleted: an item gone from the file is reported.
 - **`requires`** becomes OpenProject's relation of that name. It may name an item of another
   product; the relation is made once that product's roadmap is loaded (run again).
+- **The version is set where this OpenProject keeps it**: `targetVersions` from OpenProject 17
+  on, `version` before. The tool asks, because OpenProject drops a field it does not know
+  without saying so.
 - **No mail** is sent for a bulk load.
-- **`--index`** writes, for each ID, the number OpenProject gave it, with its type, parent,
-  version and specification file. It is written only when every item has a number. It holds
-  no secret and belongs in the product's repository as `docs/specs/work-items.yaml`, where
-  the specification check will hold each specification to the roadmap item it names.
+- **The index is written from OpenProject**, not from the file, so an item made or changed in
+  the browser reaches GitLab the same way a loaded one does. For every epic, feature and user
+  story it gives the ID, the work package number, the type, parent and version, and the file
+  its specification belongs in. It also says what is wrong with the roadmap itself, with who
+  made the item: an ID used twice, an item without an ID, a story that is not under a feature.
+  It holds no secret and belongs in the product's repository as `docs/specs/work-items.yaml`,
+  where the specification check holds each specification to the roadmap item it names.
+  Nobody edits that file by hand; it is written again whenever the roadmap has changed.
 
 ### Tasks and bugs made by hand
 

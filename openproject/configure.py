@@ -676,6 +676,21 @@ class Structure:
             for field in wanted:
                 self.change(f"field {field['name']}: compulsory on {', '.join(field['types'])} in the products' projects")
             return
+        # A new project uses only some of OpenProject's types. The ones that are tied to the
+        # roadmap are switched on in every product, so that a bug can be filed from the first day.
+        types = sorted({name for field in wanted for name in field["types"]})
+        known = {t["name"] for t in self.api.all("/types")}
+        for name in [t for t in types if t not in known]:
+            self.warn(f"planning.tracking names the work package type {name}, which OpenProject does not have")
+        for product in sorted(self.cfg.get("products") or {}):
+            project = next((p for p in self.projects.values() if p["identifier"] == product), None)
+            on = {t["name"] for t in self.api.all(f"/projects/{project['id']}/types")} if project and project.get("id") else set()
+            off = [name for name in types if name in known and name not in on]
+            if off:
+                self.change(f"project {product}: switch on the work package type{'s' if len(off) > 1 else ''} {', '.join(off)}")
+                if self.apply and project and project.get("id"):
+                    for error in self.local.server_side({"project_types": {"project": product, "types": off}}).get("errors") or []:
+                        self.warn(f"inside OpenProject: {error}")
         have = self.local.server_side({"fields": wanted}).get("fields") or {}
         late = False
         for field in wanted:

@@ -6,11 +6,11 @@ files, not the reverse.
 
 ## The roadmap comes first
 
-A specification is written for a roadmap item. The roadmap is loaded into OpenProject
-(`openproject/roadmap.py` in the platform's repository), which gives every item a work package
-number and writes `work-items.yaml` into this folder: for each item its number, type, parent
-and the file the roadmap places it in. That file is generated; it changes only by loading the
-roadmap again.
+A specification is written for a roadmap item. The roadmap lives in OpenProject, where every
+epic, feature and user story has a work package number. `work-items.yaml` in this folder is
+that roadmap as a list (written by `openproject/roadmap.py index` in the platform's
+repository): for each item its number, type, parent and the file its specification belongs
+in. Nobody edits it by hand; it is written again when the roadmap has changed.
 
 Two kinds of name, each with one job:
 

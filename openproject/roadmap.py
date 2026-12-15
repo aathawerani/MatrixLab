@@ -1,45 +1,50 @@
 #!/usr/bin/env python3
-"""Load a product's roadmap into its OpenProject project, and keep it loaded.
+"""A product's roadmap in OpenProject: load it from a file, tie work to it, and list it for GitLab.
 
     sudo python3 openproject/roadmap.py plan  --config <platform file> --roadmap <roadmap.json>
-    sudo python3 openproject/roadmap.py apply --config <platform file> --roadmap <roadmap.json> --index work-items.yaml
+    sudo python3 openproject/roadmap.py apply --config <platform file> --roadmap <roadmap.json>
+    sudo python3 openproject/roadmap.py link  --config <platform file> [--preview]
+    sudo python3 openproject/roadmap.py index --config <platform file> --project <product> --index work-items.yaml
 
-A roadmap is one JSON file: epics, features, user stories and tasks, each with an ID of its
-own (PAY-F-01.02), its parent, its version (release) and what it requires. `plan` shows what
-would change and changes nothing. `apply` makes OpenProject agree with the file:
+**OpenProject is where the roadmap lives.** People keep it there, in the browser. A file is
+for bringing many items in at once: a new product, or a new release of one.
 
-  - the versions the file names are created in the project;
-  - every item becomes a work package of its type, under its parent, in its version. Its ID
-    is the first word of the subject, and that is how the item is found again: running the
-    same file twice creates nothing twice;
-  - an item that already exists is brought back to the file in subject, description, type,
-    parent, version and priority. What people do in OpenProject is theirs and is never
-    touched: status, assignee, dates, progress, comments;
-  - `requires` becomes OpenProject's relation of that name, also to an item of another
-    product, once that product's roadmap has been loaded;
-  - nothing is ever deleted. A work package whose ID is no longer in the file is reported.
+`plan` and `apply` load a roadmap file: epics, features, user stories and tasks, each with an
+ID of its own (PAY-F-01.02), its parent, its version (release) and what it requires.
+
+  - What OpenProject does not have yet is created: the versions, every missing item as a work
+    package of its type under its parent, and the `requires` relations (also to an item of
+    another product, once that product's roadmap has been loaded).
+  - What already exists is **left as it is**. Where an existing item differs from the file
+    (somebody renamed it, moved it to another release), the difference is listed and nothing
+    is changed: what people did in the browser is not undone by a file. `--take-file` makes
+    the file win for subject, description, type, parent, version and priority, for the
+    occasion when that is what is wanted. Status, assignee, dates, progress and comments are
+    never touched either way.
+  - An item is found again by its roadmap ID (the compulsory field, or the first word of its
+    subject), so loading the same file twice creates nothing twice.
+  - Nothing is ever deleted. No mail is sent.
 
 Where the project has the compulsory fields of `planning.tracking` (openproject/configure.py),
 the load fills them: an epic, feature or user story gets its roadmap ID, a task the number of
 the user story it is under. People who create a task or a bug by hand fill "Belongs to"
 themselves; OpenProject does not save it otherwise.
 
-    sudo python3 openproject/roadmap.py link --config <platform file>
-
-`link` then puts every task and bug of the products' projects under the user story its
-"Belongs to" names, and lists the ones it cannot place (a number that is no user story of that
+`link` puts every task and bug of the products' projects under the user story its "Belongs
+to" names, and lists the ones it cannot place (a number that is no user story of that
 product), with who made them, for whoever keeps the board.
 
-`--index` writes the list every later step works from: for each ID, the number OpenProject
-gave it, with its type, parent, version and the specification the roadmap assigns it to. The
-numbers differ from one OpenProject to the next, the IDs do not. The index holds no secret; it
-belongs in the product's repository (docs/specs/work-items.yaml), where the specification
-check reads it.
+`index` writes what GitLab holds specifications to: for every epic, feature and user story of
+the product **as OpenProject has it now**, its roadmap ID, the number OpenProject gave it, its
+type, parent, version and the file its specification belongs in. Whether an item came from a
+file or was made in the browser makes no difference. It also says what is wrong with the
+roadmap itself: an ID used twice, an item without one, a story that is not under a feature.
+The index holds no secret. It belongs in the product's repository as
+`docs/specs/work-items.yaml`; nobody edits it by hand, it is written again whenever the
+roadmap has changed. (`apply --index <file>` writes it straight after a load.)
 
 The project is the one the file names (`openproject_project`), or `--project`. It must exist:
-it is made by openproject/configure.py when the product is added to the platform file. A new
-project uses only some of OpenProject's work package types; the ones the file needs (Epic,
-Feature, User story) are switched on for it.
+it is made by openproject/configure.py when the product is added to the platform file.
 
 Needs Python 3 and PyYAML, and the access token openproject/configure.py keeps for the tools.
 """
@@ -144,8 +149,11 @@ def same_text(a: str | None, b: str | None) -> bool:
 
 
 class Roadmap:
-    def __init__(self, road: dict, api, apply: bool, project: str | None = None, out=print, local=None):
+    def __init__(self, road: dict, api, apply: bool, project: str | None = None, out=print, local=None,
+                 take_file: bool = False):
         self.road, self.api, self.apply, self.out = road, api, apply, out
+        self.take_file = take_file               # the file wins over what people changed in the browser
+        self.differing: list[str] = []           # existing items that differ from the file and were left
         self.local = local                       # inside the server: for switching on work package types
         self.identifier = project or road.get("openproject_project")
         if not self.identifier:
@@ -324,9 +332,12 @@ class Roadmap:
                 if self.created % 50 == 0:
                     self.out(f"    {self.created} of {len(missing)} created ...")
                 continue
-            # It exists: what the roadmap owns is brought back to the file; the rest is left alone.
+            # It exists. OpenProject is where the roadmap lives: a difference is listed and left,
+            # unless this run was told that the file wins. A compulsory field that is still empty
+            # is filled either way; that undoes nobody's work.
             have = package.get("_links") or {}
             differs, body = [], {"_links": {}}
+            filled, fill = [], {}
             if package.get("subject") != item["subject"]:
                 differs.append("subject")
                 body["subject"] = item["subject"]
@@ -342,16 +353,25 @@ class Roadmap:
                     body["_links"][key] = link
             labels = {key: label for label, key in (self.fields.get(item["type"]) or {}).items()}
             for key, value in self.tracking(item).items():
-                if package.get(key) != value:
+                if package.get(key) in (None, ""):
+                    filled.append(labels[key])
+                    fill[key] = value
+                elif package.get(key) != value:
                     differs.append(labels[key])
                     body[key] = value
-            if not differs:
+            if differs and not self.take_file:
+                self.differing.append(name)
+                self.out(f"  differs from the file, left as it is: {name} (#{package['id']}): {', '.join(differs)}")
+                differs, body = [], {"_links": {}}
+            if not differs and not filled:
                 continue
-            self.change(f"{name} (#{package['id']}): {', '.join(differs)} back to the roadmap")
+            said = [f"{', '.join(differs)} taken from the file"] if differs else []
+            said += [f"{', '.join(filled)} filled in"] if filled else []
+            self.change(f"{name} (#{package['id']}): {'; '.join(said)}")
             self.updated += 1
             if self.apply:
-                body["lockVersion"] = package["lockVersion"]
-                self.api.patch(f"/work_packages/{package['id']}?notify=false", body)
+                self.api.patch(f"/work_packages/{package['id']}?notify=false",
+                               {**body, **fill, "lockVersion": package["lockVersion"]})
 
     def ensure_relations(self) -> None:
         elsewhere: dict[str, int | None] = {}
@@ -401,22 +421,6 @@ class Roadmap:
         for package in self.strangers:
             self.warn(f"#{package['id']} {package.get('subject', '')[:60]!r} looks like a roadmap item but is not in "
                       "the file; left as it is")
-
-    # ------------------------------------------------------------ the index
-
-    def index(self) -> dict:
-        """ID -> the number OpenProject gave it, and where the roadmap places it."""
-        items = {}
-        for item in self.items:
-            if item["id"] not in self.numbers:
-                continue
-            entry = {"work_item": self.numbers[item["id"]], "type": item["type"]}
-            for key, field in (("parent", "parent_id"), ("version", "version"), ("spec", "spec")):
-                if item.get(field):
-                    entry[key] = str(item[field])
-            items[item["id"]] = entry
-        return {"product": self.road.get("product", self.identifier), "project": self.identifier, "items": items}
-
 
 def field_keys(schema: dict) -> dict[str, str]:
     """{"Belongs to": "customField7", ...} for the tracking fields a type has."""
@@ -486,16 +490,109 @@ class Linker:
                     "lockVersion": package["lockVersion"], "_links": {"parent": {"href": f"/api/v3/work_packages/{named}"}}})
 
 
+LEVELS = {"Epic": None, "Feature": "Epic", "User story": "Feature"}     # a roadmap item's type: what it must be under
+SUBJECT_ID = re.compile(r"^([A-Z][A-Z0-9]*-(?:EP|F|US)-[0-9]+(?:[.][0-9]+)*)\s")
+
+
+class Index:
+    """The roadmap as OpenProject has it now, as the list GitLab holds specifications to."""
+
+    def __init__(self, api, out=print):
+        self.api, self.out = api, out
+        self.warnings: list[str] = []
+
+    def warn(self, message: str) -> None:
+        self.warnings.append(message)
+        self.out(f"  warning: {message}")
+
+    def project(self, identifier: str) -> dict:
+        try:
+            project = self.api.get(f"/projects/{urllib.parse.quote(identifier, safe='')}")
+        except ApiError as exc:
+            if exc.status != 404:
+                raise
+            raise RoadmapError(f"OpenProject has no project {identifier!r}") from None
+        pid = project["id"]
+        types = {t["id"]: t["name"] for t in self.api.all(f"/projects/{pid}/types")}
+        keys = {}
+        for type_id, name in types.items():
+            if name in LEVELS:
+                try:
+                    keys[type_id] = field_keys(self.api.get(f"/work_packages/schemas/{pid}-{type_id}")).get(ROADMAP_ID)
+                except ApiError:
+                    keys[type_id] = None
+        packages = {p["id"]: p for p in self.api.all(f"/projects/{pid}/work_packages?filters=%5B%5D")}
+
+        def kind(package) -> str | None:
+            return types.get(ident((package.get("_links") or {}).get("type")))
+
+        def label(package) -> str:
+            by = ((package.get("_links") or {}).get("author") or {}).get("title") or "somebody"
+            return f"#{package['id']} {kind(package)} {(package.get('subject') or '')[:50]!r}, made by {by}"
+
+        named: dict[int, str] = {}
+        for number, package in sorted(packages.items()):
+            if kind(package) not in LEVELS:
+                continue
+            key = keys.get(ident(package["_links"].get("type")))
+            name = package.get(key) if key else None
+            if not name:
+                found = SUBJECT_ID.match(package.get("subject") or "")
+                name = found.group(1) if found else None
+            if not name:
+                self.warn(f"{label(package)}, has no roadmap ID; it is left out, and no specification can be written for it")
+                continue
+            first = next((n for n, taken in named.items() if taken == name), None)
+            if first is not None:
+                self.warn(f"{label(package)}, has the roadmap ID {name}, which #{first} already has; the lower number keeps it")
+                continue
+            named[number] = name
+        items = {}
+        for number, name in named.items():
+            package = packages[number]
+            links, mine = package.get("_links") or {}, kind(package)
+            entry: dict = {"work_item": number, "type": mine}
+            parent = packages.get(ident(links.get("parent")))
+            above = LEVELS[mine]
+            if above is None and parent is not None:
+                self.warn(f"{label(package)}, is under #{parent['id']}; an epic stands on its own")
+            elif above is not None and (parent is None or kind(parent) != above or parent["id"] not in named):
+                self.warn(f"{label(package)}, is not under {'an' if above == 'Epic' else 'a'} {above.lower()} of the roadmap"
+                          + (f" (it is under #{parent['id']} {kind(parent)})" if parent is not None else " (it has no parent)"))
+            if parent is not None and parent["id"] in named:
+                entry["parent"] = named[parent["id"]]
+            version = links.get("targetVersions") or links.get("version")
+            version = (version[0] if version else None) if isinstance(version, list) else version
+            if isinstance(version, dict) and version.get("title"):
+                entry["version"] = str(version["title"])
+            # Where its specification belongs, by the form of docs/specs/README.md.
+            if mine == "Epic":
+                entry["spec"] = f"docs/specs/{name}/README.md"
+            elif mine == "Feature" and "parent" in entry:
+                entry["spec"] = f"docs/specs/{entry['parent']}/{name}.md"
+            items[name] = entry
+        for name, entry in items.items():
+            feature = items.get(entry.get("parent") or "")
+            if entry["type"] == "User story" and feature and feature.get("spec"):
+                entry["spec"] = f"{feature['spec']}#{name}"
+        self.out(f"{identifier}: {len(items)} roadmap item(s): " + ", ".join(
+            f"{sum(1 for e in items.values() if e['type'] == level)} {level}" for level in LEVELS))
+        return {"product": project.get("name") or identifier, "project": identifier, "items": items}
+
+
 def write_index(path: Path, index: dict) -> None:
-    head = ("# Generated by openproject/roadmap.py from the roadmap. Do not edit by hand.\n"
-            "# For each roadmap item: the work package number in this OpenProject, and where the\n"
-            "# roadmap places the item. The numbers differ between installations; the IDs do not.\n")
+    head = ("# Generated by openproject/roadmap.py from the roadmap in OpenProject. Do not edit by hand:\n"
+            "# change the roadmap in OpenProject and write this file again.\n"
+            "# For each epic, feature and user story: its work package number in this OpenProject, and\n"
+            "# where it stands. The numbers differ between installations; the IDs do not.\n")
     path.write_text(head + yaml.safe_dump(index, sort_keys=False, width=200), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["plan", "apply", "link"])
+    parser.add_argument("command", choices=["plan", "apply", "link", "index"])
+    parser.add_argument("--take-file", action="store_true",
+                        help="plan, apply: where an existing item differs from the file, the file wins")
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--roadmap", type=Path, help="the roadmap file (plan, apply)")
     parser.add_argument("--preview", action="store_true", help="link: show what would be placed, and place nothing")
@@ -519,18 +616,30 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n{len(linker.changes)} {'to place' if args.preview else 'placed'} under their user story, "
                   f"{len(linker.strays)} that cannot be placed.")
             return 0
+        api = Api(plan.get("url", "http://localhost:8085"), token)
+        if args.command == "index":
+            products = sorted(cfg.get("products") or {})
+            product = args.project or (products[0] if len(products) == 1 else None)
+            if not product or not args.index:
+                raise RoadmapError("index needs --project <product> and --index <file>"
+                                   + (f" (products: {', '.join(products)})" if products else ""))
+            index = Index(api)
+            listing = index.project(product)
+            write_index(args.index, listing)
+            print(f"\nIndex of {len(listing['items'])} item(s) written to {args.index}, {len(index.warnings)} warning(s).")
+            return 0
         if not args.roadmap:
             raise RoadmapError("plan and apply need --roadmap <file>")
         road = load_roadmap(args.roadmap)
-        roadmap = Roadmap(road, Api(plan.get("url", "http://localhost:8085"), token), apply, args.project,
+        roadmap = Roadmap(road, api, apply, args.project, take_file=args.take_file,
                           local=structure.Local(plan["run"] if "run" in plan else structure.DEFAULT_RUN))
         roadmap.run()
-        complete = len(roadmap.numbers) == len(roadmap.items)
-        if args.index and complete:
-            write_index(args.index, roadmap.index())
-            print(f"\nIndex of {len(roadmap.numbers)} item(s) written to {args.index}")
+        if args.index and apply:
+            listing = Index(api).project(roadmap.identifier)
+            write_index(args.index, listing)
+            print(f"\nIndex of {len(listing['items'])} item(s) written to {args.index}")
         elif args.index:
-            print(f"\nNo index written: {len(roadmap.items) - len(roadmap.numbers)} item(s) have no work package yet.")
+            print("\nNo index written by a preview.")
     except ConfigError as exc:
         print(f"Configuration problem:\n{exc}", file=sys.stderr)
         return 1
@@ -538,8 +647,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
     done = "created" if apply else "to create"
-    print(f"\n{roadmap.created} {done}, {roadmap.updated} {'brought back' if apply else 'to bring back'} to the roadmap, "
-          f"{len(roadmap.changes) - roadmap.created - roadmap.updated} other change(s), {len(roadmap.warnings)} warning(s).")
+    print(f"\n{roadmap.created} {done}, {roadmap.updated} {'updated' if apply else 'to update'}, "
+          f"{len(roadmap.changes) - roadmap.created - roadmap.updated} other change(s), "
+          f"{len(roadmap.differing)} that differ from the file and {'were' if apply else 'are'} left, "
+          f"{len(roadmap.warnings)} warning(s).")
+    if roadmap.differing and not args.take_file:
+        print("OpenProject is where the roadmap lives. To make the file win for the items that differ, run again with --take-file.")
     return 0
 
 

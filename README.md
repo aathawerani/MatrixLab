@@ -115,7 +115,7 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 
 | Part | State |
 |---|---|
-| Topology, catalog, renderer, validation | working; 87 of the 383 tests (`python3 -m unittest discover -s tests`) |
+| Topology, catalog, renderer, validation | working; 87 of the 389 tests (`python3 -m unittest discover -s tests`) |
 | Configuration previews | PostgreSQL, GitLab HTTPS, Runner CA fragment, Caddy, SonarQube, and inventory-derived OpenProject/Nextcloud/Mattermost/Zammad/test mail manifests |
 | Ansible roles, run on a VM | On the single-VM lab, by `scripts/lab/build.sh`: `common`, `docker`, `gitlab`, `gitlab_runner`, and the self-contained ("bundled database") forms of `nextcloud`, `mattermost` (Team Edition), `openproject` and `zammad` |
 | Ansible roles, not yet run on a VM | `postgresql`, `caddy`, `sonarqube`, and the multi-VM forms of `nextcloud`, `mattermost` (package) and `openproject` that use the shared PostgreSQL. `ansible-playbook --syntax-check` passes for every environment (checked in CI) |
@@ -132,7 +132,7 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 | GitLab | `gitlab/opentofu` (OpenTofu, GitLab provider) | `gitlab/simulate.py`: access rules, merge request rules and the release story, 46 of 46 (plus 11 specification scenarios, rules held to the roadmap, S1 to S11, passed 14 Dec 2026) | Applied 2 Dec 2026 |
 | Nextcloud | `nextcloud/configure.py` | `nextcloud/simulate.py`, 23 of 23 | Applied 4 to 7 Dec 2026 |
 | Mattermost | `mattermost/configure.py` | `mattermost/simulate.py`, 16 of 16 | Applied 8 Dec 2026 |
-| OpenProject | `openproject/configure.py`; `openproject/roadmap.py` loads a roadmap and writes its index | `openproject/simulate.py`, 21 of 21; roadmap loaded and re-run with nothing to change, 14 Dec 2026 | Applied 9 Dec 2026 |
+| OpenProject | `openproject/configure.py`; `openproject/roadmap.py` loads a roadmap file, ties tasks and bugs to user stories, and writes the roadmap's index from OpenProject | `openproject/simulate.py`, 21 of 21; roadmap loaded and re-run with nothing to change, 14 Dec 2026 | Applied 9 Dec 2026 |
 | Zammad | `zammad/configure.py` | `zammad/simulate.py`, 38 of 38 (with email) | Not installed there |
 
 All five simulations also pass together on a lab built from nothing in one run (139 scenarios:
@@ -141,7 +141,7 @@ GitLab 46, Nextcloud 23, Mattermost 16, OpenProject 21, Zammad 33; 12 Dec 2026).
 Links between the applications (release documents and announcements, merge requests on work
 packages, ticket notices in chat, a ticket becoming a work package) are proven on the lab. On
 the real environment the links are configured but have not carried a real event yet, because
-no product has been added there. 296 of the 383 tests cover this layer, each tool against a
+no product has been added there. 302 of the 389 tests cover this layer, each tool against a
 stand-in server.
 
 `generated/` is git-ignored. Regenerate it whenever the topology changes.

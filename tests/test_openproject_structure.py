@@ -39,6 +39,8 @@ class FakeOpenProject:
         self.memberships: dict[int, dict] = {}
         self.roles = {3: "Member", 4: "Reader", 5: "Project admin", 8: "Staff and projects manager"}
         self.fields: dict[str, dict] = {}      # compulsory fields, as the inside of the server holds them
+        self.types = ["Task", "Milestone", "Summary task", "Feature", "Epic", "User story", "Bug"]
+        self.project_types: dict[str, set] = {}        # identifier -> the types switched on; a new project has three
         self.settings = {"self_registration": 2, "default_projects_modules": ["work_package_tracking", "gantt"],
                          "two_factor_enforced": False, "gitlab_tab_roles": ["Project admin"]}
         self.writes: list[tuple[str, str]] = []
@@ -67,6 +69,10 @@ class FakeOpenProject:
             value = f"secret-token-{len(self.valid) + 1}"
             self.valid[value] = user["login"]
             out["tokens"][account["login"]] = {"id": len(self.valid), "value": value}
+        if request.get("project_types"):
+            wanted = request["project_types"]
+            self.project_types.setdefault(wanted["project"], {"Task", "Milestone", "Summary task"}).update(
+                name for name in wanted["types"] if name in self.types)
         for field in request.get("fields") or []:
             have = self.fields.get(field["name"])
             if request.get("set_fields"):
@@ -104,6 +110,12 @@ class FakeOpenProject:
             return [{"id": g["id"], "name": g["name"], "_links": {}} for g in self.groups.values()]
         if path == "/roles":
             return [{"id": i, "name": n} for i, n in self.roles.items()]
+        if path == "/types":
+            return [{"id": i, "name": n} for i, n in enumerate(self.types, 1)]
+        if path.startswith("/projects/") and path.endswith("/types"):
+            identifier = self.projects[int(path.split("/")[2])]["identifier"]
+            on = self.project_types.setdefault(identifier, {"Task", "Milestone", "Summary task"})
+            return [{"id": i, "name": n} for i, n in enumerate(self.types, 1) if n in on]
         return list({"/users": self.users, "/projects": self.projects, "/memberships": self.memberships}[path].values())
 
     def post(self, path: str, body: dict):
@@ -223,8 +235,9 @@ class ExampleCompany(Base):
         self.assertEqual(self.server.valid[kept], "gitlab-link")
         self.assertFalse(any(kept in line for line in self.first_lines))
         self.assertEqual(sorted(self.server.settings["gitlab_tab_roles"]), ["Member", "Project admin", "Reader"])
-        # One to look and make the accounts, one to set; then one to look at the compulsory fields, one to make them.
-        self.assertEqual(len(self.server.visits), 4)
+        # One to look and make the accounts, one to set; one per product to switch on its types; then one to look
+        # at the compulsory fields and one to make them.
+        self.assertEqual(len(self.server.visits), 4 + len(self.cfg["products"]))
 
     def test_tasks_and_bugs_must_name_their_user_story_and_roadmap_items_their_id(self):
         belongs, roadmap = self.server.fields["Belongs to"], self.server.fields["Roadmap ID"]
@@ -240,6 +253,16 @@ class ExampleCompany(Base):
         self.assertEqual(belongs["projects"], sorted(self.cfg["products"]))
         self.assertIn("field Belongs to: create, compulsory on Bug, Task in " + ", ".join(sorted(self.cfg["products"])),
                       self.first.changes)
+
+    def test_the_types_tied_to_the_roadmap_are_switched_on_in_every_product(self):
+        for product in self.cfg["products"]:
+            self.assertEqual(self.server.project_types[product],
+                             {"Task", "Milestone", "Summary task", "Bug", "Epic", "Feature", "User story"})
+            self.assertIn(f"project {product}: switch on the work package types Bug, Epic, Feature, User story", self.first.changes)
+        self.assertFalse(any(name.startswith("cust-") for name in self.server.project_types))     # customers' projects are left
+        self.cfg["planning"]["tracking"]["belongs_to"] = ["Task", "Bug", "Defect"]
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertIn("planning.tracking names the work package type Defect, which OpenProject does not have", again.warnings)
 
     def test_a_new_product_or_type_is_added_to_the_fields_and_nothing_is_taken_away(self):
         self.cfg["products"]["ledger"] = copy.deepcopy(self.cfg["products"]["payments"])
