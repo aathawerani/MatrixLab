@@ -358,6 +358,14 @@ it fails unless the merge request is approved by a person who is not its author 
 and by the owners of any protected path it touches. With "pipelines must succeed", a merge request
 cannot merge without the approvals. The job is re-run after approval.
 
+**One named exception.** A team can be too small for this: one person is the only architect and
+also writes the specifications. The platform file can then name that person and the paths it
+applies to (`policy.own_approval`). Their approval of their own merge request counts, for the
+basic approval and for the protected paths and specifications they own, only while the merge
+request changes nothing outside those paths; one file elsewhere and the ordinary rule is back.
+The job says in its log that the exception was used. Nobody has it unless the file names them,
+an agent can never have it, and the entry is removed when a second reviewer joins.
+
 ### 7.2 Protected paths
 
 Defined in `.gitlab/protected-paths.yml` and read by `approval-gate` (GitLab's own CODEOWNERS

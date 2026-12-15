@@ -82,6 +82,11 @@ empty. `approval-gate` then needs an architect, the file's decision owner, the o
 rule the change touches, and somebody who is not the author. While owners are `unassigned`,
 the architect's approval stands in; a rule cannot become `accepted` without a named owner.
 
+Where the only architect is also the one who writes the specifications, nobody is left to
+approve. The platform file can name that person for `docs/specs/**` (`policy.own_approval`, in
+`gitlab/platform.example.yml`); apply GitLab's configuration afterwards. Their own approval
+then counts for merge requests that change nothing else.
+
 The root specifications go in first: features name the invariants they depend on.
 
 People who write specifications find the same rules, in plainer words, in the documents

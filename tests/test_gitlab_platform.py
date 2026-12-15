@@ -466,6 +466,25 @@ class ConfigurationValidation(unittest.TestCase):
                 self.load(mutate)
             self.assertIn(message, str(ctx.exception))
 
+    def test_own_approval_names_a_real_person_who_is_not_an_agent_and_real_paths(self):
+        grant = lambda entry: (lambda c: c["policy"].update({"own_approval": entry}))      # noqa: E731
+        self.assertNotIn("own_approval", yaml.safe_load(EXAMPLE.read_text())["policy"])    # nobody, unless asked for
+        self.load(grant([{"person": "ari", "paths": ["docs/specs/**"]}]))
+        self.load(grant(None))
+        cases = [
+            (grant({"person": "ari"}), "must be a list"),
+            (grant([{"paths": ["docs/**"]}]), "names a person"),
+            (grant([{"person": "nobody", "paths": ["docs/**"]}]), "not a member of any team"),
+            (grant([{"person": "agent-coder", "paths": ["docs/**"]}]), "agents never approve"),
+            (grant([{"person": "ari"}]), "must list the paths"),
+            (grant([{"person": "ari", "paths": []}]), "must list the paths"),
+            (grant([{"person": "ari", "paths": ["doc's/**"]}]), "may not contain a quote"),
+        ]
+        for mutate, message in cases:
+            with self.assertRaises(P.ConfigError) as ctx:
+                self.load(mutate)
+            self.assertIn(message, str(ctx.exception))
+
     def test_example_uses_only_fictional_names(self):
         text = EXAMPLE.read_text()
         self.assertIn("acme.example", text)

@@ -138,6 +138,9 @@ locals {
   policy_file    = "policy.gitlab-ci.yml"
   policy_image   = try(local.cfg.policy.image, "python:3.12-alpine")
   agent_team     = try(local.cfg.policy.agent_team, "agents")
+  # People who may approve their own merge requests, each for the paths named (default: nobody).
+  own_approval = [for e in try(local.cfg.policy.own_approval[*], []) :
+  { person = tostring(e.person), paths = [for p in e.paths : tostring(p)] }]
 
   # Files every new product repository starts with. Seeded once; later changes go
   # through merge requests in the product, like any other change.
@@ -445,6 +448,9 @@ resource "gitlab_repository_file" "ci_policy" {
     # Only the teams from the file: customer teams are not published to every pipeline.
     teams_json = jsonencode(local.gitlab_teams)
     script     = indent(6, trimspace(file("${local.policy_dir}/policy_check.py")))
+
+    # Who may approve their own merge request, and for which paths (policy.own_approval).
+    own_approval_json = jsonencode(local.own_approval)
 
     spec_script     = indent(6, trimspace(file("${local.policy_dir}/spec_check.py")))
     publish_script  = indent(6, trimspace(file("${local.policy_dir}/publish_documents.py")))

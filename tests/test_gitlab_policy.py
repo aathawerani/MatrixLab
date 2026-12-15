@@ -158,6 +158,39 @@ class ApprovalGate(unittest.TestCase):
         own = facts(author="ari", approvers=["ari", "lee"], changed=["docs/adr/ADR-012-layers.md"])
         self.assertEqual(len(failures(C.check_approvals(own))), 1)
 
+    def test_own_approval_counts_only_for_the_person_and_the_paths_the_platform_file_names(self):
+        allowed = [{"person": "ari", "paths": ["docs/**"]}]
+        spec = dict(author="ari", approvers=["ari"], changed=["docs/specs/work-items.yaml", "docs/adr/ADR-012-layers.md"])
+        self.assertEqual(len(failures(C.check_approvals(facts(**spec)))), 3)             # not granted: nothing changes
+        results = C.check_approvals(facts(own_approval=allowed, **spec))
+        self.assertEqual(failures(results), [])
+        self.assertIn("approved by its author ari", results[0][0])                       # and the log says so
+        self.assertIn("docs/**", results[0][0])
+        # One file outside the paths, and the author's approval is worth nothing again.
+        mixed = dict(spec, changed=spec["changed"] + ["backend/settlement/hold.py"])
+        self.assertEqual(len(failures(C.check_approvals(facts(own_approval=allowed, **mixed)))), 3)
+        # A rename out of the paths counts as a change outside them (both names are in `changed`).
+        moved = dict(spec, changed=["docs/specs/a.md", "src/a.md"])
+        self.assertTrue(failures(C.check_approvals(facts(own_approval=allowed, **moved))))
+        # The author must actually approve, and nobody else inherits the permission.
+        self.assertTrue(failures(C.check_approvals(facts(own_approval=allowed, **dict(spec, approvers=[])))))
+        other = dict(spec, author="dana", approvers=["dana"])
+        self.assertEqual(len(failures(C.check_approvals(facts(own_approval=allowed, **other)))), 3)
+        # A second person's approval is reported the ordinary way.
+        both = C.check_approvals(facts(own_approval=allowed, **dict(spec, approvers=["ari", "lee"])))
+        self.assertEqual((failures(both), both[0][0]), ([], "approved by a person who is not the author"))
+        # An agent is never allowed, whatever the file says.
+        agent = dict(author="agent-coder", approvers=["agent-coder"], changed=["docs/specs/a.md"])
+        self.assertTrue(failures(C.check_approvals(facts(own_approval=[{"person": "agent-coder", "paths": ["**"]}], **agent))))
+
+    def test_own_approval_also_stands_for_the_decision_owner_of_a_specification(self):
+        allowed = [{"person": "ari", "paths": ["docs/specs/**"]}]
+        own = facts(author="ari", approvers=["ari"], changed=["docs/specs/PAY-EP-01/PAY-F-01.01.md"],
+                    spec_owners={"docs/specs/PAY-EP-01/PAY-F-01.01.md": ["architects", "ari"]}, own_approval=allowed)
+        self.assertEqual(failures(C.check_approvals(own)), [])
+        own.spec_owners = {"docs/specs/PAY-EP-01/PAY-F-01.01.md": ["lee"]}                # somebody else owns the rule
+        self.assertEqual(len(failures(C.check_approvals(own))), 1)
+
     def test_a_changed_specification_needs_its_decision_owner(self):
         teams = {**TEAMS, "security": ["sam"]}
         spec = {"docs/specs/PAY-EP-01/PAY-F-01.01.md": ["security"]}
@@ -300,12 +333,19 @@ class GeneratedPipeline(unittest.TestCase):
         values = {"announce_script": announce.replace("\n", "\n" + " " * 6),
                   "spec_script": spec.replace("\n", "\n" + " " * 6),
                   "image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
+                  "own_approval_json": json.dumps([{"person": "ari", "paths": ["docs/**"]}]),
                   "script": source.replace("\n", "\n" + " " * 6),
                   "publish_script": publish.replace("\n", "\n" + " " * 6),
                   "products_group": "products", "customers_group": "customers"}
         self.assertEqual(set(re.findall(r"\$\{(\w+)\}", template)), set(values))
         self.assertNotIn("%{", template)
         return source, yaml.safe_load(re.sub(r"\$\{(\w+)\}", lambda m: values[m.group(1)], template))
+
+    def test_only_the_approval_gate_is_told_who_may_approve_their_own_work(self):
+        _, pipeline = self.render()
+        self.assertEqual(json.loads(pipeline["approval-gate"]["variables"]["MATRIX_OWN_APPROVAL"]),
+                         [{"person": "ari", "paths": ["docs/**"]}])
+        self.assertNotIn("MATRIX_OWN_APPROVAL", pipeline["merge-request-checks"]["variables"])
 
     def test_the_embedded_script_is_the_source_file(self):
         source, pipeline = self.render()

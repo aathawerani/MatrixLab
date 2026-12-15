@@ -190,6 +190,28 @@ def load_config(path: Path) -> dict:
             errors.append(f"branches.tags {rule.get('pattern')}: create must be none, developer or maintainer")
     if cfg["merge"].get("method") not in ("merge", "rebase_merge", "ff"):
         errors.append("merge.method must be merge, rebase_merge or ff")
+    policy = cfg.get("policy") or {}
+    agents = set((teams.get(policy.get("agent_team", "agents")) or {}).get("members") or [])
+    known = {m for name in gitlab_teams(cfg) for m in (teams[name] or {}).get("members") or []}
+    own = policy.get("own_approval") or []
+    if not isinstance(own, list):
+        errors.append("policy.own_approval must be a list of {person: ..., paths: [...]}")
+        own = []
+    for entry in own:
+        person, paths = (entry or {}).get("person") if isinstance(entry, dict) else None, \
+            (entry or {}).get("paths") if isinstance(entry, dict) else None
+        if not isinstance(person, str) or not person:
+            errors.append("policy.own_approval: every entry names a person")
+            continue
+        if person not in known:
+            errors.append(f"policy.own_approval: {person!r} is not a member of any team that is in GitLab")
+        if person in agents:
+            errors.append(f"policy.own_approval: {person!r} is an agent; agents never approve")
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
+            errors.append(f"policy.own_approval {person}: `paths` must list the paths this applies to, "
+                          'for example ["docs/specs/**"]')
+        elif any(c in p for p in paths for c in "'\\\n"):
+            errors.append(f"policy.own_approval {person}: a path may not contain a quote, a backslash or a line break")
     for user in cfg.get("users") or []:
         for key in ("username", "name", "email"):
             if not user.get(key):

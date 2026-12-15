@@ -125,6 +125,12 @@ merge:
 policy:
   image: python:3.12-alpine   # image the policy jobs run in
   agent_team: agents          # members of this team are agents: they cannot approve
+  # Nobody's approval of their own merge request counts. A small team, where the only architect
+  # also writes the specifications, can name that person and the paths it applies to. It holds
+  # only while a merge request changes nothing outside those paths, and the approval-gate job
+  # says in its log that it was used. Remove the entry when a second reviewer joins.
+  # own_approval:
+  #   - {person: <username>, paths: ["docs/specs/**"]}
 
 labels:
   - {name: "type::feature",          color: "#1f75cb"}

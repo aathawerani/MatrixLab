@@ -9,6 +9,11 @@ platform's policy project. Which merge request is being checked is asked from Gi
 job's own token, so it cannot be redirected with a pipeline variable. The rules for protected
 paths are read from the *target* branch, so a merge request cannot relax the rules that judge it.
 
+An author's own approval never counts, with one exception the platform file can grant by name:
+`policy.own_approval` lists a person and the paths for which that person may approve their own
+merge request (a team whose only architect also writes the specifications). It applies only
+when every file the merge request changes is inside those paths, and the job's log says so.
+
 Needs Python 3 and PyYAML.
 """
 from __future__ import annotations
@@ -82,7 +87,11 @@ class Facts:
                  author: str, changed: list[str], approvers: list[str] | None = None,
                  teams: dict[str, list[str]] | None = None, rules: list[dict] | None = None,
                  agent_team: str = "agents", pipeline_keys: list[str] | None = None,
-                 spec_owners: dict[str, list[str]] | None = None):
+                 spec_owners: dict[str, list[str]] | None = None,
+                 own_approval: list[dict] | None = None):
+        # person -> the paths for which that person may approve their own merge request
+        self.own_approval = {str(e.get("person")): [str(p) for p in e.get("paths") or []]
+                             for e in own_approval or [] if isinstance(e, dict)}
         self.spec_owners = dict(spec_owners or {})          # changed specification -> the owners who must approve
         self.source, self.target, self.title = source, target, title
         self.description, self.labels, self.author = description or "", list(labels), author
@@ -95,6 +104,12 @@ class Facts:
 
     def is_agent(self, username: str) -> bool:
         return username in self.teams.get(self.agent_team, set()) or bool(SERVICE_ACCOUNT.match(username))
+
+    def own_approval_counts(self) -> bool:
+        """The author approved, is allowed to for some paths, and changed nothing outside them."""
+        paths = self.own_approval.get(self.author)
+        return bool(paths and self.changed and self.author in self.approvers and not self.is_agent(self.author)
+                    and len(matching(self.changed, paths)) == len(self.changed))
 
     def block(self) -> dict | None:
         found = BLOCK.search(self.description)
@@ -252,12 +267,18 @@ def check_request(f: Facts) -> list[tuple[str, bool, str]]:
 
 def check_approvals(f: Facts) -> list[tuple[str, bool, str]]:
     out: list[tuple[str, bool, str]] = []
-    people = [a for a in f.approvers if a != f.author and not f.is_agent(a)]
+    own = f.own_approval_counts()
+    people = [a for a in f.approvers if (a != f.author or own) and not f.is_agent(a)]
     ignored = [a for a in f.approvers if a not in people]
     detail = f"approved by {', '.join(people)}" if people else "nobody other than the author has approved"
     if ignored:
         detail += f" (not counted: {', '.join(ignored)}; the author and agent accounts cannot approve)"
-    out.append(("approved by a person who is not the author", bool(people), detail))
+    if own and people == [f.author]:
+        # Said in the name, so it is in the log of every merge request that used it.
+        out.append((f"approved by its author {f.author}, whom the platform file allows to approve their own "
+                    f"changes to {', '.join(f.own_approval[f.author])}", True, detail))
+    else:
+        out.append(("approved by a person who is not the author", bool(people), detail))
 
     for rule in f.rules:
         if not rule["approvers"]:
@@ -275,7 +296,7 @@ def check_approvals(f: Facts) -> list[tuple[str, bool, str]]:
     # A rule is changed only with its decision owner: the team or person the specification names.
     for path, owner in sorted((path, owner) for path, owners in f.spec_owners.items() for owner in owners):
         owners = set(f.teams[owner]) if owner in f.teams else {owner}
-        able = {o for o in owners if o != f.author and not f.is_agent(o)}
+        able = {o for o in owners if (o != f.author or own) and not f.is_agent(o)}
         name = f"{path} approved by its decision owner ({owner})"
         if not able:
             out.append((name, True, ""))       # the owner is the author: the protected path's approvers stand in
@@ -367,6 +388,7 @@ def load_facts(env: dict) -> Facts:
         teams=json.loads(env.get("MATRIX_TEAMS") or "{}"),
         rules=parse_rules(file_at(RULES_FILE, mr["target_branch"])),
         agent_team=env.get("MATRIX_AGENT_TEAM") or "agents",
+        own_approval=json.loads(env.get("MATRIX_OWN_APPROVAL") or "[]"),
         pipeline_keys=list(pipeline) if isinstance(pipeline, dict) else [],
     )
 
