@@ -39,6 +39,7 @@ class FakeOpenProject:
         self.memberships: dict[int, dict] = {}
         self.roles = {3: "Member", 4: "Reader", 5: "Project admin", 8: "Staff and projects manager"}
         self.fields: dict[str, dict] = {}      # compulsory fields, as the inside of the server holds them
+        self.no_form: set = set()              # types whose form will not take a field
         self.types = ["Task", "Milestone", "Summary task", "Feature", "Epic", "User story", "Bug"]
         self.project_types: dict[str, set] = {}        # identifier -> the types switched on; a new project has three
         self.settings = {"self_registration": 2, "default_projects_modules": ["work_package_tracking", "gantt"],
@@ -77,9 +78,10 @@ class FakeOpenProject:
             have = self.fields.get(field["name"])
             if request.get("set_fields"):
                 have = self.fields.setdefault(field["name"], {"id": 20 + len(self.fields), "format": field["format"],
-                                                              "types": [], "projects": []})
+                                                              "types": [], "projects": [], "on_form": []})
                 have.update(required=True, regexp=field["regexp"],
                             types=sorted({*have["types"], *field["types"]}),
+                            on_form=sorted({*have["on_form"], *field["types"]} - self.no_form),
                             projects=sorted({*have["projects"], *field["projects"]}))
             out.setdefault("fields", {})[field["name"]] = copy.deepcopy(have)
         return out
@@ -253,6 +255,23 @@ class ExampleCompany(Base):
         self.assertEqual(belongs["projects"], sorted(self.cfg["products"]))
         self.assertIn("field Belongs to: create, compulsory on Bug, Task in " + ", ".join(sorted(self.cfg["products"])),
                       self.first.changes)
+
+    def test_a_compulsory_field_is_on_the_form_of_every_type_it_is_compulsory_for(self):
+        self.assertEqual(self.server.fields["Belongs to"]["on_form"], ["Bug", "Task"])
+        self.assertEqual(self.server.fields["Roadmap ID"]["on_form"], ["Epic", "Feature", "User story"])
+        # A form arranged by hand has lost the field: nobody can create a bug. It is put back.
+        self.server.fields["Belongs to"]["on_form"] = ["Task"]
+        preview, _ = run(self.cfg, self.server, apply=False)
+        self.assertEqual(preview.changes, ["field Belongs to: put on the form of Bug, where nobody could see it"])
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual((self.server.fields["Belongs to"]["on_form"], again.warnings), (["Bug", "Task"], []))
+        # Where it cannot be placed, that is said plainly: a compulsory field nobody can see stops all work.
+        self.server.no_form = {"Bug"}
+        self.server.fields["Belongs to"]["on_form"] = ["Task"]
+        again, _ = run(self.cfg, self.server, apply=True)
+        self.assertEqual(len(again.warnings), 1)
+        self.assertIn("field Belongs to is compulsory on Bug but not on the form: nobody can create one in the browser",
+                      again.warnings[0])
 
     def test_the_types_tied_to_the_roadmap_are_switched_on_in_every_product(self):
         for product in self.cfg["products"]:

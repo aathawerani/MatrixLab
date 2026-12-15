@@ -126,6 +126,7 @@ begin
   Token::API.where(id: input["revoke"]).destroy_all if input["revoke"]
   if (fields = input["fields"])
     out["fields"] = {}
+    field_key = ->(cf) { "custom_field_#{cf.id}" }
     fields.each do |f|
       begin
         cf = WorkPackageCustomField.find_by(name: f["name"])
@@ -137,10 +138,32 @@ begin
           cf.save!
           (variants - cf.type_variants.to_a).each { |v| cf.type_variants << v }
           (projects - cf.projects.to_a).each { |pr| cf.projects << pr }
+          cf.touch
+          # A compulsory field nobody can find stops all work. OpenProject shows a field only
+          # where the type's form places it, and a type whose form was arranged by hand (Epic and
+          # User story are, from the start) gets no new field by itself. So the field is put at
+          # the top of the form's details, in the form as it is stored, and nothing else moves.
+          variants.each do |stale|
+            v = TypeVariant.find(stale.id)
+            raw = v.read_attribute(:attribute_groups)
+            raw = v.attribute_groups.select { |g| g.respond_to?(:attributes) }.map { |g| [g.key, g.attributes] } if raw.blank?
+            next if raw.any? { |_, members| members.map(&:to_s).include?(field_key.call(cf)) }
+            raw = raw.map { |name, members| [name, members.dup] }
+            target = raw.find { |name, _| name.to_s == "details" } ||
+                     raw.find { |_, members| members.none? { |m| m.to_s.start_with?("query_") } }
+            raise "the form of #{Type.find(v.type_id).name} has no section to put the field in" if target.nil?
+            target[1].unshift(field_key.call(cf))
+            v.write_attribute(:attribute_groups, raw)
+            v.save!
+          end
         end
+        shown = cf.nil? ? [] : cf.type_variants.select { |v|
+          TypeVariant.find(v.id).attribute_groups.any? { |g| g.respond_to?(:attributes) && g.attributes.map(&:to_s).include?(field_key.call(cf)) }
+        }.map(&:type_id)
         out["fields"][f["name"]] = cf.nil? ? nil : {
           "id" => cf.id, "format" => cf.field_format, "required" => cf.is_required ? true : false, "regexp" => cf.regexp.to_s,
           "types" => Type.where(id: cf.type_variants.map(&:type_id)).pluck(:name).sort,
+          "on_form" => Type.where(id: shown).pluck(:name).sort,
           "projects" => cf.projects.map(&:identifier).sort
         }
       rescue StandardError => e
@@ -709,12 +732,24 @@ class Structure:
                 if missing:
                     self.change(f"field {field['name']}: also for the {what}{'s' if len(missing) > 1 else ''} {', '.join(missing)}")
                     late = True
+            hidden = sorted((set(field["types"]) & set(state["types"])) - set(state.get("on_form") or []))
+            if hidden:
+                self.change(f"field {field['name']}: put on the form of {', '.join(hidden)}, where nobody could see it")
+                late = True
             if not state["required"] or state["regexp"] != field["regexp"]:
                 self.change(f"field {field['name']}: compulsory" + (", in the form of a roadmap ID" if field["regexp"] else ""))
                 late = True
         if late and self.apply:
-            for error in self.local.server_side({"fields": wanted, "set_fields": True}).get("errors") or []:
+            answer = self.local.server_side({"fields": wanted, "set_fields": True})
+            for error in answer.get("errors") or []:
                 self.warn(f"inside OpenProject: {error}")
+            for field in wanted:
+                state = (answer.get("fields") or {}).get(field["name"]) or {}
+                unseen = sorted(set(field["types"]) & set(state.get("types") or []) - set(state.get("on_form") or []))
+                if unseen:
+                    self.warn(f"field {field['name']} is compulsory on {', '.join(unseen)} but not on the form: nobody can "
+                              "create one in the browser. Add it in OpenProject (Administration, Work packages, Types, "
+                              "Form configuration)")
 
     def run(self) -> None:
         need_account = not self.sign_in()
