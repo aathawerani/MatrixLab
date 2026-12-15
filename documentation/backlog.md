@@ -7,8 +7,8 @@ a manual step and does not reinvent it. Newest decisions are added here when the
 Last brought up to date: 16 December 2026.
 
 Built since this list was started, and so no longer on it: roles and status rules in OpenProject,
-stories and features placed by their ID, the compulsory fields at the top of "Details" on every form
-(`openproject/README.md`).
+stories and features placed by their ID, the compulsory fields in the same place on every form
+(`openproject/README.md`). Proven on the lab on 16 December 2026: `openproject/simulate.py`, 30 of 30.
 
 ## 1. Planned next, in this order
 
@@ -53,6 +53,9 @@ itself, within seconds of the event, and nothing built so far has to change.
   To be decided when the automation tool is in place.
 - **A wrong but real story number** in "Belongs to" cannot be detected by any rule; only a
   person reviewing the story sees it. A pick-list (previous point) makes it less likely.
+- **The compulsory fields sit under "Other"** on every form, because that is where OpenProject
+  itself puts a new field on a form left as it came, and a form of that kind did not keep a
+  different place when the tool gave it one. The top of "Details" would be easier to find.
 - **A testers team**, or developers testing for now. The Tester role is defined and no team
   has it yet.
 - **A developer cannot assign a task to themselves or correct its text**, because that needs

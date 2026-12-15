@@ -280,7 +280,7 @@ class ExampleCompany(Base):
         # A form arranged by hand has lost the field: nobody can create a bug. It is put back.
         self.server.fields["Belongs to"]["on_form"] = ["Task"]
         preview, _ = run(self.cfg, self.server, apply=False)
-        self.assertEqual(preview.changes, ["field Belongs to: put at the top of the details on the form of Bug"])
+        self.assertEqual(preview.changes, ['field Belongs to: put under "Other" on the form of Bug, where it is on every form'])
         again, _ = run(self.cfg, self.server, apply=True)
         self.assertEqual((self.server.fields["Belongs to"]["on_form"], again.warnings), (["Bug", "Task"], []))
         # Where it cannot be placed, that is said plainly: a compulsory field nobody can see stops all work.
@@ -288,7 +288,7 @@ class ExampleCompany(Base):
         self.server.fields["Belongs to"]["on_form"] = ["Task"]
         again, _ = run(self.cfg, self.server, apply=True)
         self.assertEqual(len(again.warnings), 1)
-        self.assertIn("field Belongs to is compulsory on Bug but could not be put in the details of the form", again.warnings[0])
+        self.assertIn('field Belongs to is compulsory on Bug but could not be put under "Other" on the form', again.warnings[0])
 
     def test_the_types_tied_to_the_roadmap_are_switched_on_in_every_product(self):
         for product in self.cfg["products"]:

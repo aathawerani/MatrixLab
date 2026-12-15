@@ -136,7 +136,7 @@ tofu -chdir=infrastructure/opentofu/providers/gcp plan -var spec_file=$PWD/gener
 | GitLab | `gitlab/opentofu` (OpenTofu, GitLab provider) | `gitlab/simulate.py`: access rules, merge request rules and the release story, 46 of 46 (plus 11 specification scenarios, rules held to the roadmap, S1 to S11, passed 14 Dec 2026) | Applied 2 Dec 2026 |
 | Nextcloud | `nextcloud/configure.py` | `nextcloud/simulate.py`, 23 of 23 | Applied 4 to 7 Dec 2026 |
 | Mattermost | `mattermost/configure.py` | `mattermost/simulate.py`, 16 of 16 | Applied 8 Dec 2026 |
-| OpenProject | `openproject/configure.py`; `openproject/roadmap.py` loads a roadmap file, ties tasks and bugs to user stories, and writes the roadmap's index from OpenProject | `openproject/simulate.py`, 21 of 21; roadmap loaded and re-run with nothing to change, 14 Dec 2026 | Applied 9 Dec 2026 |
+| OpenProject | `openproject/configure.py`; `openproject/roadmap.py` loads a roadmap file, ties tasks and bugs to user stories, and writes the roadmap's index from OpenProject | `openproject/simulate.py`, 30 of 30 (16 Dec 2026, with roles by responsibility); roadmap loaded and re-run with nothing to change, 14 Dec 2026 | Applied 9 Dec 2026 |
 | Zammad | `zammad/configure.py` | `zammad/simulate.py`, 38 of 38 (with email) | Not installed there |
 
 All five simulations also pass together on a lab built from nothing in one run (139 scenarios:

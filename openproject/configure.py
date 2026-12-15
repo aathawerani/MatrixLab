@@ -64,8 +64,8 @@ _READ = ["add_messages", "add_work_package_comments", "browse_repository", "comm
          "share_calendars", "show_board_views", "show_github_content", "show_gitlab_content", "view_calendar",
          "view_changesets", "view_commit_author_statistics", "view_documents", "view_file_links", "view_meetings",
          "view_members", "view_messages", "view_news", "view_project", "view_project_activity", "view_project_attributes",
-         "view_project_phases", "view_reportings", "view_shared_work_packages", "view_sprints", "view_team_planner",
-         "view_timelines", "view_wiki_pages", "view_work_package_watchers", "view_work_packages"]
+         "view_project_phases", "view_shared_work_packages", "view_sprints", "view_team_planner",
+         "view_wiki_pages", "view_work_package_watchers", "view_work_packages"]
 _WORK = _READ + ["add_internal_comments", "add_work_package_attachments", "add_work_package_watchers", "add_work_packages",
                  "change_work_package_status", "create_files", "create_meetings", "edit_meetings", "edit_own_internal_comments",
                  "edit_own_time_entries", "edit_wiki_pages", "export_work_packages", "log_own_time", "manage_agendas",
@@ -246,9 +246,10 @@ begin
           (projects - cf.projects.to_a).each { |pr| cf.projects << pr }
           cf.touch
           # A compulsory field nobody can find stops all work. OpenProject shows a field only
-          # where the type's form places it, and a type whose form was arranged by hand (Epic and
-          # User story are, from the start) gets no new field by itself. So the field is put at
-          # the top of the form's details, in the form as it is stored, and nothing else moves.
+          # where the type's form places it. On a form left as it came, it puts a new field in
+          # the section "Other" by itself; a form that was arranged by hand (Epic and User story
+          # are, from the start) gets no new field at all. So the field is put in "Other" there
+          # too, in the form as it is stored: the same place on every form, and nothing else moves.
           variants.each do |stale|
             v = TypeVariant.find(stale.id)
             raw = v.read_attribute(:attribute_groups)
@@ -257,20 +258,20 @@ begin
             # user story). Tables are passed through untouched.
             plain = ->(members) { members.is_a?(Array) && members.none? { |m| m.to_s.start_with?("query_") } }
             raw = raw.map { |name, members| [name, members.is_a?(Array) ? members.dup : members] }
-            target = raw.find { |name, members| name.to_s == "details" && plain.call(members) } ||
+            target = raw.find { |name, members| name.to_s == "other" && plain.call(members) } ||
+                     raw.find { |name, members| name.to_s == "details" && plain.call(members) } ||
                      raw.find { |_, members| plain.call(members) }
             raise "the form of #{Type.find(v.type_id).name} has no section to put the field in" if target.nil?
             next if target[1].map(&:to_s).include?(field_key.call(cf))
-            # The same field in the same place on every form: out of wherever OpenProject put it by itself.
             raw.each { |_, members| members.reject! { |m| m.to_s == field_key.call(cf) } if plain.call(members) }
-            target[1].unshift(field_key.call(cf))
+            target[1].push(field_key.call(cf))
             v.write_attribute(:attribute_groups, raw)
             v.save!
           end
         end
         shown = cf.nil? ? [] : cf.type_variants.select { |v|
           groups = TypeVariant.find(v.id).attribute_groups.select { |g| listed.call(g) }
-          home = groups.find { |g| g.key.to_s == "details" } || groups.first
+          home = groups.find { |g| g.key.to_s == "other" } || groups.find { |g| g.key.to_s == "details" } || groups.first
           home && home.attributes.map(&:to_s).include?(field_key.call(cf))
         }.map(&:type_id)
         out["fields"][f["name"]] = cf.nil? ? nil : {
@@ -897,7 +898,8 @@ class Structure:
                     late = True
             hidden = sorted((set(field["types"]) & set(state["types"])) - set(state.get("on_form") or []))
             if hidden:
-                self.change(f"field {field['name']}: put at the top of the details on the form of {', '.join(hidden)}")
+                self.change(f"field {field['name']}: put under \"Other\" on the form of {', '.join(hidden)}, "
+                            "where it is on every form")
                 late = True
             if not state["required"] or state["regexp"] != field["regexp"]:
                 self.change(f"field {field['name']}: compulsory" + (", in the form of a roadmap ID" if field["regexp"] else ""))
@@ -910,9 +912,9 @@ class Structure:
                 state = (answer.get("fields") or {}).get(field["name"]) or {}
                 unseen = sorted(set(field["types"]) & set(state.get("types") or []) - set(state.get("on_form") or []))
                 if unseen:
-                    self.warn(f"field {field['name']} is compulsory on {', '.join(unseen)} but could not be put in the details "
-                              "of the form. If it is not on the form at all, nobody can create one in the browser: check it "
-                              "in OpenProject (Administration, Work packages, Types, Form configuration)")
+                    self.warn(f"field {field['name']} is compulsory on {', '.join(unseen)} but could not be put under "
+                              "\"Other\" on the form. If it is not on the form at all, nobody can create one in the browser: "
+                              "check it in OpenProject (Administration, Work packages, Types, Form configuration)")
 
     def run(self) -> None:
         need_account = not self.sign_in()
