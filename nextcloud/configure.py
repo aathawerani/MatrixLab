@@ -3,6 +3,7 @@
 
     sudo python3 nextcloud/configure.py plan  --config gitlab/platform.example.yml
     sudo python3 nextcloud/configure.py apply --config gitlab/platform.example.yml
+    sudo python3 nextcloud/configure.py apply --config <file> --replace "Handbook/GitLab manual.md"
 
 It reads the same file as the GitLab tools, so a team, a product or a customer has one name
 in both systems. From the `documents` section and the teams, products and customers it makes:
@@ -16,7 +17,13 @@ in both systems. From the `documents` section and the teams, products and custom
 
 Run it on the machine where Nextcloud runs. It works through Nextcloud's own `occ` command
 (see `documents.run`), so it needs no Nextcloud password. It never deletes a folder, a file,
-a group or an account, and it never changes a file that already exists.
+a group or an account.
+
+A document that already exists is left as it is, because people may have edited it in
+Nextcloud. When its text is no longer the repository's, the run says so and counts it. It is
+replaced only when you name it with `--replace` (the path below the Team folder, as the run
+prints it; the option may be given several times). What stood in Nextcloud is then gone:
+look at the document there first if somebody may have edited it.
 """
 from __future__ import annotations
 
@@ -96,10 +103,14 @@ def decode_rule(entry: dict) -> dict[str, bool]:
 
 
 class Structure:
-    def __init__(self, cfg: dict, occ, apply: bool, out=print, readme_dir: Path | None = None):
+    def __init__(self, cfg: dict, occ, apply: bool, out=print, readme_dir: Path | None = None,
+                 replace: list[str] | None = None):
         self.cfg, self.occ, self.apply, self.out = cfg, occ, apply, out
         self.changes: list[str] = []
         self.warnings: list[str] = []
+        self.differing: list[str] = []           # documents whose text is no longer the repository's, left alone
+        self.replace = {str(name).strip("/") for name in replace or []}
+        self.replaced: set[str] = set()
         self.doc = cfg.get("documents") or {}
         if not self.doc:
             raise ConfigError("the file has no `documents` section; see gitlab/platform.example.yml")
@@ -327,23 +338,38 @@ class Structure:
                 if self.apply:
                     self.occ.call(["mkdir", "-p", f"{root}/{path}"])
                     touched = True
+        documents = []
         for area in self.areas if self.doc.get("readme_files", True) else []:
             source = self.readme_dir / f"{area}.md"
-            if not source.exists():
-                continue
-            target = f"{area}/Readme.md"
+            if source.exists():
+                documents.append((source, f"{area}/Readme.md", " (what this area is for)"))
+        documents += [(source, target, "") for source, target in self.content()]
+        for source, target, what in documents:
+            text = source.read_text()
             if root is None or not self.occ.exists(f"{root}/{target}"):
-                self.change(f"file {self.folder_name}/{target}: add (what this area is for)")
-                if self.apply:
-                    self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=source.read_text())
-                    touched = True
-        for source, target in self.content():
-            if root is None or not self.occ.exists(f"{root}/{target}"):
-                self.change(f"file {self.folder_name}/{target}: add")
+                self.replaced.add(target)        # asked to replace what is not there yet: adding it does that
+                self.change(f"file {self.folder_name}/{target}: add{what}")
                 if self.apply:
                     self.occ.call(["mkdir", "-p", f"{root}/{target.rsplit('/', 1)[0]}"])
-                    self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=source.read_text())
+                    self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=text)
                     touched = True
+                continue
+            if self.occ.call(["cat", f"{root}/{target}"]) == text:
+                self.replaced.add(target)
+                continue
+            if target in self.replace:
+                self.replaced.add(target)
+                self.change(f"file {self.folder_name}/{target}: replace with the repository's text (--replace)")
+                if self.apply:
+                    self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=text)
+                    touched = True
+            else:
+                self.differing.append(target)
+                self.out(f"  differs  file {self.folder_name}/{target}: not the repository's text; left as it is")
+        unknown = sorted(self.replace - self.replaced)
+        if unknown:
+            known = ", ".join(sorted(target for _, target, _ in documents))
+            raise ConfigError(f"--replace: no such document: {', '.join(unknown)}\nThe documents this tool places: {known}")
         if touched:
             self.occ.occ("groupfolders:scan", str(folder_id))
 
@@ -398,11 +424,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["plan", "apply"])
     parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--replace", action="append", default=[], metavar="DOCUMENT",
+                        help='replace this document with the repository\'s text, e.g. "Handbook/GitLab manual.md" '
+                             "(may be given several times)")
     args = parser.parse_args(argv)
     apply = args.command == "apply"
     try:
         cfg = load_config(args.config)
-        structure = Structure(cfg, Occ((cfg.get("documents") or {}).get("run") or DEFAULT_RUN), apply)
+        structure = Structure(cfg, Occ((cfg.get("documents") or {}).get("run") or DEFAULT_RUN), apply,
+                              replace=args.replace)
         structure.run()
     except ConfigError as exc:
         print(f"Configuration problem:\n{exc}", file=sys.stderr)
@@ -411,6 +441,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
     print(f"\n{len(structure.changes)} {'changed' if apply else 'to change'}, {len(structure.warnings)} warning(s).")
+    if structure.differing:
+        print(f"{len(structure.differing)} document(s) differ from the repository and were left as they are. "
+              "To take the repository's text for one, name it:")
+        for target in structure.differing:
+            print(f'  --replace "{target}"')
     return 0
 
 

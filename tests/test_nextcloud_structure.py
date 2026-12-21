@@ -1,10 +1,13 @@
 """Tests for nextcloud/configure.py against a stand-in for Nextcloud's occ command."""
+import contextlib
 import copy
+import io
 import importlib.util
 import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -37,6 +40,7 @@ class FakeNextcloud:
         self.name_key = name_key
         self.groups, self.users, self.folders, self.rules = {}, {"ncadmin": "Admin"}, [], {}
         self.dirs, self.files, self.calls, self.scans = set(), {}, [], 0
+        self.overwritten = []                    # existing files written again: only ever by --replace
         self.settings, self.tokens, self.passwords = {}, {}, {}
         self.apps = {"files": "1", "groupfolders": "21"}
         self.new_layout = new_layout
@@ -51,8 +55,11 @@ class FakeNextcloud:
             parts = args[2].split("/")
             self.dirs.update("/".join(parts[:i]) for i in range(2, len(parts) + 1))
         elif args[0] == "sh":
-            assert args[-1] not in self.files, "an existing file must never be overwritten"
+            if args[-1] in self.files:
+                self.overwritten.append(args[-1])
             self.files[args[-1]] = stdin
+        elif args[0] == "cat":
+            return self.files[args[-1]]
         return ""
 
     def setting(self, name):
@@ -139,9 +146,11 @@ class FakeNextcloud:
         return allowed
 
 
-def run(fake, cfg, apply):
-    structure = N.Structure(cfg, fake, apply, out=lambda line: None)
+def run(fake, cfg, apply, replace=None):
+    structure = N.Structure(cfg, fake, apply, out=lambda line: None, replace=replace)
     structure.run()
+    if not replace:
+        assert not fake.overwritten, "an existing file is never written again unless it is named with --replace"
     return structure
 
 
@@ -538,6 +547,80 @@ class Validation(unittest.TestCase):
         cfg = example_cfg()
         for area in cfg["documents"]["areas"]:
             self.assertTrue((REPO / "nextcloud" / "readme" / f"{area}.md").exists(), area)
+
+
+class DocumentsThatChanged(unittest.TestCase):
+    """A document that already exists is left alone, reported when it differs, and replaced
+    only when it is named."""
+
+    MANUAL, POLICY = "Handbook/GitLab manual.md", "Policies/Planning and tracking work.md"
+
+    def setUp(self):
+        self.cfg = N.load_config(EXAMPLE)
+        self.fake = FakeNextcloud()
+        run(self.fake, self.cfg, apply=True)
+        self.root = f"{DATA}/__groupfolders/1"
+        self.repo = dict(self.fake.files)
+        self.fake.files[f"{self.root}/{self.MANUAL}"] = "an older manual"
+        self.fake.files[f"{self.root}/{self.POLICY}"] = "a lead's own wording"
+
+    def test_a_differing_document_is_reported_and_left(self):
+        for apply in (False, True):
+            again = run(self.fake, self.cfg, apply=apply)
+            self.assertEqual(again.changes, [])
+            self.assertEqual(again.warnings, [])
+            self.assertEqual(again.differing, [self.MANUAL, self.POLICY])
+        self.assertEqual(self.fake.files[f"{self.root}/{self.MANUAL}"], "an older manual")
+
+    def test_only_the_named_document_is_replaced(self):
+        plan = run(self.fake, self.cfg, apply=False, replace=[self.MANUAL])
+        self.assertEqual(plan.changes, [f"file Engineering/{self.MANUAL}: replace with the repository's text (--replace)"])
+        self.assertEqual(self.fake.overwritten, [])                    # a preview writes nothing
+        scans = self.fake.scans
+        done = run(self.fake, self.cfg, apply=True, replace=[self.MANUAL])
+        self.assertEqual(self.fake.overwritten, [f"{self.root}/{self.MANUAL}"])
+        self.assertEqual(self.fake.files[f"{self.root}/{self.MANUAL}"], self.repo[f"{self.root}/{self.MANUAL}"])
+        self.assertEqual(self.fake.files[f"{self.root}/{self.POLICY}"], "a lead's own wording")
+        self.assertEqual(done.differing, [self.POLICY])
+        self.assertGreater(self.fake.scans, scans)                     # Nextcloud is told the file changed
+        again = run(self.fake, self.cfg, apply=True, replace=[self.MANUAL])   # naming it again changes nothing
+        self.assertEqual(again.changes, [])
+        self.assertEqual(len(self.fake.overwritten), 1)
+
+    def test_an_area_readme_follows_the_same_rule(self):
+        self.fake.files[f"{self.root}/Handbook/Readme.md"] = "edited"
+        self.assertIn("Handbook/Readme.md", run(self.fake, self.cfg, apply=False).differing)
+        run(self.fake, self.cfg, apply=True, replace=["Handbook/Readme.md"])
+        self.assertEqual(self.fake.files[f"{self.root}/Handbook/Readme.md"], self.repo[f"{self.root}/Handbook/Readme.md"])
+
+    def test_a_name_that_is_no_document_stops_the_run_before_anything_is_written(self):
+        for name in ("Handbook/No such page.md", "Handbook", f"Engineering/{self.MANUAL}"):
+            with self.assertRaises(N.ConfigError) as caught:
+                run(self.fake, self.cfg, apply=True, replace=[name])
+            self.assertIn("no such document", str(caught.exception))
+            self.assertIn(self.MANUAL, str(caught.exception))
+        self.assertEqual(self.fake.overwritten, [])
+
+    def test_the_command_line_says_what_differs_and_takes_the_option_several_times(self):
+        def command(*args):
+            with mock.patch.object(N, "Occ", lambda prefix: self.fake), contextlib.redirect_stdout(io.StringIO()) as printed:
+                code = N.main([*args, "--config", str(EXAMPLE)])
+            return code, printed.getvalue()
+
+        code, text = command("plan")
+        self.assertEqual(code, 0)
+        self.assertIn("0 to change, 0 warning(s).", text)
+        self.assertIn("2 document(s) differ from the repository", text)
+        self.assertIn(f'--replace "{self.MANUAL}"', text)
+        code, text = command("apply", "--replace", self.MANUAL, "--replace", self.POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("2 changed, 0 warning(s).", text)
+        self.assertNotIn("differ from the repository", text)
+        self.assertEqual(len(self.fake.overwritten), 2)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = command("apply", "--replace", "Handbook/No such page.md")
+        self.assertEqual(code, 1)
+        self.assertIn("no such document", errors.getvalue())
 
 
 if __name__ == "__main__":

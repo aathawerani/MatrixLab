@@ -66,9 +66,23 @@ Nextcloud refers to GitLab's inventory; it does not keep its own copy.
 
 ## Rules it follows
 
-- **It never deletes** a folder, a file, a group or an account, and never changes a file that
-  exists. Removing something from the file leaves it in Nextcloud; the tool reports members
-  and permission rules it finds that the file does not name.
+- **It never deletes** a folder, a file, a group or an account. Removing something from the
+  file leaves it in Nextcloud; the tool reports members and permission rules it finds that
+  the file does not name.
+- **A document that exists is left as it is**, because people may have edited it in
+  Nextcloud. When the handbook, a policy, a template or an area's Readme is no longer the
+  repository's text, the run says so (`differs`) and lists them at the end; that is not a
+  change and not a warning. To take the repository's text, name the document:
+
+  ```
+  sudo python3 nextcloud/configure.py plan  --config <file> --replace "Handbook/GitLab manual.md"
+  sudo python3 nextcloud/configure.py apply --config <file> --replace "Handbook/GitLab manual.md"
+  ```
+
+  The name is the path below the Team folder, as the run prints it; give the option once per
+  document. Only what is named is replaced, and what stood in Nextcloud for it is gone: open
+  the document there first if somebody may have edited it. A name that is not one of the
+  tool's documents stops the run before anything is written.
 - **Accounts.** A member who already has a Nextcloud account is added to the group. A member
   listed under `users` is created with a random password that is never shown; set one in
   Nextcloud. Anyone else is reported and skipped. Where a person's Nextcloud username differs
@@ -99,7 +113,7 @@ few files it writes. It runs only when the file says
 
 - `documents.readme_files: false` and `documents.templates: false` give folders only: no
   `Readme.md` in the areas and nothing in `Templates`. Switch them on later and apply again;
-  existing files are never overwritten.
+  a file that exists is not overwritten unless it is named with `--replace`.
 - Without a `documents.publish` section no account is created for release pipelines.
 
 - `documents.empty_home_for_new_accounts: true` stops Nextcloud from filling every new

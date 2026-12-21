@@ -61,6 +61,11 @@ itself, within seconds of the event, and nothing built so far has to change.
   Whether a person can rename themselves there, and what a run then does, has not been
   checked: GitLab lets people change their username unless that is switched off. To be looked
   at before it happens, not after.
+- **Documents already in Nextcloud go stale when the repository's text changes.** Since
+  21 December 2026 a run lists them and `--replace "<document>"` takes the repository's text
+  for the ones named. Still by hand: somebody has to read the list and decide. An edit made
+  in Nextcloud and a change in the repository to the same document cannot be merged; the
+  repository is where these documents are changed.
 - **The policy page and the tool must say the same.** `Policies/Planning and tracking work.md`
   in the documents is what people read about OpenProject: the two compulsory fields, who may
   do what, which role gives which status. A test holds its status table to the roles in
