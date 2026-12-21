@@ -148,6 +148,21 @@ the real environment the links are configured but have not carried a real event 
 no product has been added there. 319 of the 406 tests cover this layer, each tool against a
 stand-in server.
 
+Applied on the lab on 21 Dec 2026 and waiting to be applied on the real environment:
+
+- **Merge requests no longer say whether AI was used.** The `ai_assisted` line and the `ai::`
+  labels are gone; every change passes the same checks, and `allowed_paths` holds any merge
+  request that lists it (`documentation/gitlab-operating-policy.md`, section 11).
+- **A policy page for OpenProject** is placed in the documents: `Policies/Planning and
+  tracking work.md` (the two compulsory fields, who may do what, which role gives which
+  status). It is what to point people to.
+- **Documents that went stale in Nextcloud** are listed by `nextcloud/configure.py`, and
+  `--replace "<document>"` takes the repository's text for the ones named (`nextcloud/README.md`).
+
+What is planned and what is still undecided: [`documentation/backlog.md`](documentation/backlog.md).
+How a product's roadmap and specifications come in, and what a roadmap file must look like:
+[`documentation/runbooks/roadmap-and-specifications.md`](documentation/runbooks/roadmap-and-specifications.md).
+
 `generated/` is git-ignored. Regenerate it whenever the topology changes.
 
 The preview playbook is local-only. OpenProject and Nextcloud deployment roles generate Compose files but require Vault-supplied runtime values; OpenProject additionally requires a Caddy base image pinned by registry digest. Docker Engine/Compose must be preinstalled. Mattermost emits a JSON merge fragment and

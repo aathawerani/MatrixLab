@@ -27,6 +27,28 @@ and re-run with nothing to change, and the specification scenarios S1 to S11 of
   the roadmap and the specifications.
 - On each machine: `cd ~/matrixlab && git pull`
 
+## What a roadmap file must look like
+
+Whoever writes the file, a person or a model, these are the rules the tools hold it to.
+`openproject/roadmap.example.json` is a complete small example.
+
+| Rule | Why |
+|---|---|
+| Epics, features and user stories have IDs of the form `PAY-EP-01`, `PAY-F-01.02`, `PAY-US-01.02.03` (the product's prefix, then `EP`, `F` or `US`, then numbers joined by dots) | The ID is stored in the compulsory field "Roadmap ID", which accepts only this form |
+| The ID says where the item stands: `PAY-US-01.02.03` belongs to `PAY-F-01.02`, which belongs to `PAY-EP-01`. `parent_id` names that same parent | Items made in the browser are placed by their ID; a file that disagrees with its own IDs is moved |
+| A user story is under a feature, a feature under an epic. Nothing else is under an epic or a feature | The index reports a story that is not under a feature, and no specification can be written for it |
+| A task or a bug is under a **user story**, never under a feature or an epic | Its compulsory field "Belongs to" must name a user story |
+| Every `subject` starts with the item's ID and a space | That is how an item is found again on a later load |
+| An ID is never changed and never given to another item. A dropped item keeps its ID, unused | Specifications, the index and merge requests name items by ID |
+| Parents come before their children in the file; every `version` is in the file's `versions`, every `type` in its `types` | The file is refused otherwise |
+| An epic is a lasting part of the product, not a phase or a milestone. Releases are `versions` | "What is left for 1.0" is read by version across all epics |
+| `status` is used only when an item is created. Assignee, dates and progress are not in the file | Once loaded, those belong to the people who work in OpenProject |
+
+A second file for the same product **adds**: new IDs are created, and where an existing item's
+title, description, version or parent differs, OpenProject is kept and the difference listed.
+So a new release is written as new items with new IDs, not as a rewrite of the old ones.
+An item missing from a later file is not removed from OpenProject.
+
 ## 1 and 2. The product exists
 
 Add the product under `products:` in the platform file, then preview and apply each tool as
