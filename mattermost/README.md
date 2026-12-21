@@ -48,6 +48,21 @@ under the customer's `members`; GitLab ignores them there.
   simulation sets passwords; on a real server an administrator sets a first password or the
   person uses "forgot password" once outgoing email works.
 
+### Somebody renamed themselves in chat
+
+Mattermost lets people change their own username. The tool looks people up by the username in
+the file; when that is not found, it looks for the account with the person's email. If there
+is one, it is the same person: they keep their place in the team and channels, nothing is
+created, and the run says so (`dana is called d.developer in Mattermost ...`). To stop the
+note, record the name in the file: `chat.usernames: {dana: d.developer}`.
+
+Nothing else depends on the chat username. GitLab, Nextcloud and OpenProject have accounts of
+their own, and GitLab posts to a channel's address, not to a person. Only mentions change:
+people type the new name.
+
+If Mattermost refuses to create an account for some other reason, that person is left out of
+the run with a warning and everybody else is done as usual.
+
 ## Secrets it keeps
 
 Both are root-only files under `/etc/matrix-platform`, and neither is ever printed.

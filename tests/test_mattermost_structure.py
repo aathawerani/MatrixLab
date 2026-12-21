@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import yaml
@@ -44,6 +45,7 @@ class FakeMattermost:
         self.config = {"TeamSettings": {"EnableOpenServer": True}, "ServiceSettings": {"EnableIncomingWebhooks": False}}
         self.token, self.session_user, self.count = None, None, 0
         self.writes, self.local_calls = [], []
+        self.refused: set = set()            # usernames Mattermost will not create an account for
 
     def new_id(self, kind):
         self.count += 1
@@ -95,6 +97,9 @@ class FakeMattermost:
         found = None
         if m := re.fullmatch(r"/users/username/(.+)", path):
             found = self.by_name(m[1])
+        elif m := re.fullmatch(r"/users/email/(.+)", path):
+            email = urllib.parse.unquote(m[1])
+            found = next((u for u in self.users.values() if u.get("email") == email), None)
         elif m := re.fullmatch(r"/users/(\w+)", path):
             found = self.users.get(m[1])
         elif m := re.fullmatch(r"/teams/name/(.+)", path):
@@ -122,6 +127,8 @@ class FakeMattermost:
         self.writes.append(("POST", path))
         if path == "/users":
             assert not self.by_name(body["username"]), "account created twice"
+            if any(u.get("email") == body["email"] for u in self.users.values()) or body["username"] in self.refused:
+                raise M.ApiError(400, "POST", path, "an account with that email already exists")
             uid = self.new_id("u")
             self.users[uid] = {"id": uid, "username": body["username"], "email": body["email"],
                                "roles": "system_user", "delete_at": 0}
@@ -346,6 +353,41 @@ class Drift(unittest.TestCase):
                                           for u in ("ari", "dana", "devi", "pam", "pete", "rita", "sam", "sid", "sue")])
         # The tools' own account is not a person and is not chased.
         self.assertFalse([w for w in again.warnings if "matrix-tools" in w])
+
+    def test_somebody_who_renamed_themselves_in_chat_is_found_by_their_email_and_keeps_their_place(self):
+        dana = self.server.by_name("dana")
+        dana["username"] = "d.developer"                       # she changed it herself, in her profile
+        before = (dict(self.server.team_members), {k: set(v) for k, v in self.server.channel_members.items()})
+        self.server.writes.clear()
+        preview, _ = run(self.cfg, self.server, apply=False)
+        note = ("dana is called d.developer in Mattermost (the account with their email); used as it is. "
+                "To stop this note, record it in the file: chat.usernames: {dana: d.developer}")
+        self.assertEqual((preview.changes, preview.warnings), ([], [note]))
+        again, _ = run(self.cfg, self.server)
+        self.assertEqual((again.changes, again.warnings, self.server.writes), ([], [note], []))     # nobody created, nothing moved
+        self.assertEqual((dict(self.server.team_members), {k: set(v) for k, v in self.server.channel_members.items()}), before)
+        self.assertIsNone(self.server.by_name("dana"))
+        # Recorded in the file, the note goes; and somebody new is still added in the same run.
+        self.cfg["chat"]["usernames"] = {"dana": "d.developer"}
+        self.cfg["users"].append({"username": "dino", "name": "Dino Developer", "email": "dino@acme.example"})
+        self.cfg["teams"]["developers"]["members"].append("dino")
+        again, _ = run(self.cfg, self.server)
+        self.assertEqual(again.warnings, [])
+        self.assertIn("account dino: create (random password; set one in Mattermost or reset it)", again.changes)
+        self.assertIsNotNone(self.server.by_name("dino"))
+
+    def test_one_person_mattermost_refuses_does_not_stop_the_run_for_everybody_else(self):
+        for name in ("dino", "dora"):
+            self.cfg["users"].append({"username": name, "name": f"{name.title()} Developer", "email": f"{name}@acme.example"})
+            self.cfg["teams"]["developers"]["members"].append(name)
+        self.server.refused = {"dino"}
+        again, _ = run(self.cfg, self.server)
+        self.assertEqual(again.warnings, ["account dino: Mattermost refused to create it (HTTP 400); this person is left "
+                                          "out of this run, everybody else is done"])
+        self.assertIsNone(self.server.by_name("dino"))
+        dora = self.server.by_name("dora")
+        self.assertIn(dora["id"], next(iter(self.server.team_members.values())))
+        self.assertFalse(any("dino" in change and "add" in change for change in again.changes))
 
     def test_someone_without_an_account_is_reported(self):
         self.cfg["teams"]["leads"]["members"].append("lena")

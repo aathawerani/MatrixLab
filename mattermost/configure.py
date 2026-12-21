@@ -351,12 +351,32 @@ class Structure:
             if source is None:
                 self.warn(f"{username} has no Mattermost account and is not under `users`; skipped")
                 continue
+            # People may rename themselves in chat. The account is then found by its email, which
+            # they cannot change to somebody else's: it is the same person, and they keep their
+            # place. Without this, one rename would stop every later run for everybody.
+            renamed = self.api.get(f"/users/email/{urllib.parse.quote(source['email'])}", missing_ok=True) \
+                if self.signed_in and source.get("email") else None
+            if renamed:
+                self.ids[username] = renamed["id"]
+                self.warn(f"{username} is called {renamed['username']} in Mattermost (the account with their email); "
+                          f"used as it is. To stop this note, record it in the file: chat.usernames: "
+                          f"{{{username}: {renamed['username']}}}")
+                if renamed.get("delete_at"):
+                    self.warn(f"account {renamed['username']} ({username}) is deactivated in Mattermost but is in the file")
+                continue
             self.change(f"account {username}: create (random password; set one in Mattermost or reset it)")
             self.ids[username] = "(new)"
             if self.apply:
                 first, _, last = source["name"].partition(" ")
-                made = self.api.post("/users", {"username": username, "email": source["email"], "first_name": first,
-                                                "last_name": last, "password": strong_password()})
+                try:
+                    made = self.api.post("/users", {"username": username, "email": source["email"], "first_name": first,
+                                                    "last_name": last, "password": strong_password()})
+                except ApiError as exc:
+                    # One person Mattermost will not take must not stop the run for everybody else.
+                    del self.ids[username]
+                    self.warn(f"account {username}: Mattermost refused to create it (HTTP {exc.status}); "
+                              "this person is left out of this run, everybody else is done")
+                    continue
                 self.ids[username] = made["id"]
 
     def ensure_team(self) -> str | None:

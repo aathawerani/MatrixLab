@@ -56,6 +56,11 @@ itself, within seconds of the event, and nothing built so far has to change.
 - **The compulsory fields sit under "Other"** on every form, because that is where OpenProject
   itself puts a new field on a form left as it came, and a form of that kind did not keep a
   different place when the tool gave it one. The top of "Details" would be easier to find.
+- **A person who renames themselves in another tool.** The chat tool finds them by their
+  email (built 21 December 2026). The other three tools find people by username only.
+  Whether a person can rename themselves there, and what a run then does, has not been
+  checked: GitLab lets people change their username unless that is switched off. To be looked
+  at before it happens, not after.
 - **A testers team**, or developers testing for now. The Tester role is defined and no team
   has it yet.
 - **A developer cannot assign a task to themselves or correct its text**, because that needs
