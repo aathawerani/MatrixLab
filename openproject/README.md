@@ -177,6 +177,10 @@ on the next run):
 
 In the example, leads keep OpenProject's Project admin until there is a product owner.
 
+What people need to know of all this is written for them in the documents:
+`Policies/Planning and tracking work.md` (`nextcloud/content/common/Policies/`), put there by
+`nextcloud/configure.py`. A test keeps its table of roles and statuses the same as `ROLES` here.
+
 ### Tasks and bugs made by hand
 
 OpenProject cannot make a parent compulsory, and it cannot limit a work package type to a

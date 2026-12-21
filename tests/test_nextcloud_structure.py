@@ -484,6 +484,7 @@ class StarterStructure(unittest.TestCase):
         names = {f.split("/__groupfolders/1/")[1] for f in fake.files}
         self.assertIn("Templates/Root-cause report.md", names)       # templates, yes
         self.assertIn("Handbook/GitLab manual.md", names)            # and the manual
+        self.assertIn("Policies/Planning and tracking work.md", names)   # and the policy on OpenProject
         self.assertFalse([n for n in names if "fictional" in fake.files[f"{DATA}/__groupfolders/1/{n}"]])  # examples, no
         self.assertNotIn("publishers", fake.groups)                   # publishing is switched on later
 

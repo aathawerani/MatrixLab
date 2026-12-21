@@ -772,3 +772,28 @@ class PlanningSimulation(unittest.TestCase):
         server.close()
         self.assertEqual(calls, [("DELETE", "/work_packages/5"), ("DELETE", "/projects/9"), ("DELETE", "/work_packages/4"),
                                  ("inside", {"revoke": [11, 12]})])
+
+
+class PlanningPolicyPage(unittest.TestCase):
+    """The policy people read says what the tool enforces: the same roles, the same statuses."""
+
+    def setUp(self):
+        self.text = (REPO / "nextcloud/content/common/Policies/Planning and tracking work.md").read_text()
+
+    def test_the_status_table_is_the_one_the_tool_keeps(self):
+        kinds = ["Epic", "Feature", "User story", "Task", "Bug"]
+        for role, spec in O.ROLES.items():
+            cells = []
+            for kind in kinds:
+                may = spec["may_set"].get(kind)
+                cells.append("none" if not may else "all" if list(may) == O.TYPE_STATUSES[kind] else ", ".join(may))
+            self.assertIn(f"| {role} | " + " | ".join(cells) + " |", self.text, role)
+
+    def test_it_names_both_fields_and_every_role(self):
+        for word in (O.BELONGS_TO, O.ROADMAP_ID, *O.ROLES):
+            self.assertIn(f"**{word}**", self.text, word)
+
+    def test_nobody_it_describes_may_delete(self):
+        self.assertIn("Nobody deletes work packages", self.text)
+        for role, spec in O.ROLES.items():
+            self.assertNotIn("delete_work_packages", spec["permissions"], role)
