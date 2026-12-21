@@ -154,8 +154,6 @@ labels:
   - {name: "backport::needed",         color: "#dd2b0e"}
   - {name: "backport::done",           color: "#108548"}
   - {name: "backport::not-applicable", color: "#737278"}
-  - {name: "ai::assisted",           color: "#6e49cb"}
-  - {name: "ai::none",               color: "#737278"}
 
 # Documents in Nextcloud (nextcloud/configure.py). It uses the teams, products and customers
 # above, so a name means the same thing in GitLab and in Nextcloud.

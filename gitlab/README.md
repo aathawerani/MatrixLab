@@ -85,7 +85,7 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   The central file then includes the repository's own `.gitlab-ci.yml`.
 - Three jobs run on every merge request:
   - `merge-request-checks`: work item in branch and title, the merge request block, labels that
-    agree with it, agents staying within their allowed paths, declared database changes, and an
+    agree with it, changes staying within the paths their merge request allows, declared database changes, and an
     ADR accompanying any guardrail change.
   - `spec-checks`: every specification the merge request adds or changes is complete, rule by
     rule, fits the other rules, and names the roadmap items it is written for (the form is in

@@ -36,7 +36,7 @@ RULES = C.parse_rules((SKELETON / ".gitlab" / "protected-paths.yml").read_text()
 
 
 def description(**block):
-    base = {"work_item": "OP#42", "type": "feature", "risk": "low", "db": "none", "ai_assisted": False}
+    base = {"work_item": "OP#42", "type": "feature", "risk": "low", "db": "none"}
     base.update(block)
     return "```yaml\n" + yaml.safe_dump(base, sort_keys=False) + "```\n\n## What and why\n"
 
@@ -105,20 +105,18 @@ class RequestChecks(unittest.TestCase):
         fix["labels"].append("signal::gap")
         self.assertEqual(failures(C.check_request(facts(description=description(type="fix", signal="gap"), **fix))), [])
 
-    def test_agent_work_is_declared_and_stays_in_its_paths(self):
-        undeclared = facts(author="agent-coder")
-        self.assertIn("agent work is declared", failures(C.check_request(undeclared)))
-        labels = ["type::feature", "risk::low", "db::none", "ai::assisted"]
-        no_paths = facts(author="agent-coder", labels=labels, description=description(ai_assisted=True))
-        self.assertEqual(failures(C.check_request(no_paths)), ["agent task names its allowed paths"])
-        inside = facts(author="agent-coder", labels=labels,
-                       description=description(ai_assisted=True, allowed_paths=["backend/**"]))
-        self.assertEqual(failures(C.check_request(inside)), [])
-        outside = facts(author="agent-coder", labels=labels, changed=["backend/a.py", "web/b.js"],
-                        description=description(ai_assisted=True, allowed_paths=["backend/**"]))
-        self.assertEqual(failures(C.check_request(outside)), ["changes stay within the allowed paths"])
-        human_using_ai = facts(description=description(ai_assisted=True, allowed_paths=["backend/**"]))
-        self.assertEqual(failures(C.check_request(human_using_ai)), ["label ai::assisted matches the block"])
+    def test_a_change_is_held_to_the_paths_its_merge_request_names_whoever_wrote_it(self):
+        for author in ("dana", "agent-coder"):
+            self.assertEqual(failures(C.check_request(facts(author=author))), [], author)   # nothing to declare
+            inside = facts(author=author, description=description(allowed_paths=["backend/**"]))
+            self.assertEqual(failures(C.check_request(inside)), [], author)
+            outside = facts(author=author, changed=["backend/a.py", "web/b.js"],
+                            description=description(allowed_paths=["backend/**"]))
+            self.assertEqual(failures(C.check_request(outside)), ["changes stay within the allowed paths"], author)
+        # What the old block said about who wrote it is ignored, with or without the old label.
+        old = facts(description=description(ai_assisted=True))
+        self.assertEqual(failures(C.check_request(old)), [])
+        self.assertEqual(failures(C.check_request(facts(labels=old.labels + ["ai::assisted"]))), [])
 
     def test_database_changes_are_declared(self):
         hidden = facts(changed=["db/changelog/0042-hold.xml"])
@@ -453,7 +451,7 @@ class Skeleton(unittest.TestCase):
         labels = {label["name"] for label in cfg["labels"]}
         for scope, values in (("type", C.TYPES), ("risk", C.RISKS), ("db", C.DB), ("signal", C.SIGNALS)):
             self.assertLessEqual({f"{scope}::{v}" for v in values}, labels)
-        self.assertIn("ai::assisted", labels)
+        self.assertFalse([name for name in labels if name.startswith("ai::")])   # nobody declares who wrote it
 
     def test_the_product_pipeline_keeps_a_job_and_avoids_reserved_names(self):
         pipeline = yaml.safe_load((SKELETON / ".gitlab-ci.yml").read_text())
@@ -1322,9 +1320,8 @@ class Manual(unittest.TestCase):
         results = C.check_request(facts(description="no block"))
         results += C.check_request(facts(source="x", title="y", labels=[], author="agent-coder",
                                          changed=["db/changelog/1.xml", "web/x"], pipeline_keys=["approval-gate"],
-                                         description=description(type="fix", ai_assisted=True, allowed_paths=["a/**"])))
+                                         description=description(type="fix", allowed_paths=["a/**"])))
         results += C.check_request(facts(description=description(type="fix", signal="gap"), labels=["type::fix"]))
-        results += C.check_request(facts(description=description(ai_assisted=True)))
         results += C.check_approvals(facts())
         for name in {n for n, _, _ in results}:
             if name.startswith(("label ", "block: ")):

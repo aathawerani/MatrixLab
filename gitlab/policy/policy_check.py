@@ -235,20 +235,13 @@ def check_request(f: Facts) -> list[tuple[str, bool, str]]:
             add(f"label signal::{signal}", f.scoped("signal") == [signal],
                 f"the labels say {', '.join('signal::' + l for l in f.scoped('signal')) or 'nothing'}")
 
-    assisted = block.get("ai_assisted") is True
-    if f.is_agent(f.author):
-        add("agent work is declared", assisted, "the author is an agent account; set ai_assisted: true")
-    add("label ai::assisted matches the block", ("ai::assisted" in f.labels) == assisted,
-        f"ai_assisted is {str(assisted).lower()}, the ai::assisted label is "
-        f"{'present' if 'ai::assisted' in f.labels else 'absent'}")
-    if assisted:
-        allowed_paths = block.get("allowed_paths") or []
-        add("agent task names its allowed paths", bool(allowed_paths),
-            "ai_assisted merge requests list allowed_paths")
-        if allowed_paths:
-            outside = [p for p in f.changed if p not in matching(f.changed, list(allowed_paths))]
-            add("changes stay within the allowed paths", not outside,
-                "outside: " + ", ".join(outside[:10]) if outside else "")
+    # The same for everybody, whoever or whatever wrote the change: a merge request that says
+    # which paths its task may change is held to them.
+    allowed_paths = block.get("allowed_paths") or []
+    if allowed_paths:
+        outside = [p for p in f.changed if p not in matching(f.changed, list(allowed_paths))]
+        add("changes stay within the allowed paths", not outside,
+            "outside: " + ", ".join(outside[:10]) if outside else "")
 
     touched_db = matching(f.changed, DB_PATHS)
     if touched_db:

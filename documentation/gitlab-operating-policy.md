@@ -19,7 +19,7 @@ The examples use a fictional company and customers (`acme`, `bank-a`, `bank-b`).
 | Part of this policy | State |
 |---|---|
 | Structure, teams and access, instance settings, projects, customer forks, protected branches and tags, merge settings, labels, customer inventory, drift detection (sections 2, 4, 6.1, 8, 13) | **Implemented** in `gitlab/opentofu/`, with `gitlab/configure.py` as an independent check; being exercised on the local lab |
-| Repository skeleton, merge request templates, `approval-gate`, work-item and merge-request-block checks, protected paths, agent path check (sections 3.3, 4.4, 6.2, 7, 11) | **Implemented** in `gitlab/policy/` and `gitlab/skeleton/`; being exercised on the local lab |
+| Repository skeleton, merge request templates, `approval-gate`, work-item and merge-request-block checks, protected paths, allowed-paths check (sections 3.3, 4.4, 6.2, 7, 11) | **Implemented** in `gitlab/policy/` and `gitlab/skeleton/`; being exercised on the local lab |
 | Specifications at the level of the rule, held to the roadmap: facts per file and per rule, work packages checked against the roadmap's index, relations between rules, customers' deltas, approval by the decision owners of what a change touches (sections 3.3, 7.2) | **Implemented** in `gitlab/policy/spec_check.py`, `gitlab/policy/policy_check.py`, `openproject/roadmap.py` and `gitlab/skeleton/docs/specs/`; simulated by `gitlab/simulate.py --only specs`. Passed on the lab on 14 Dec 2026 (S1 to S11). How a product is brought in step by step: `documentation/runbooks/roadmap-and-specifications.md`. Whether two rules contradict each other in what they say is left to their owners |
 | Scenario simulations for access rules and merge request rules | **Implemented** in `gitlab/simulate.py`; being exercised on the local lab |
 | Release flow: release lines and versions, carrying them into customer repositories, customer branches, patches, the generated inventory, and their simulation (sections 4, 5.1, 13) | **Implemented** in `gitlab/release.py` and `gitlab/simulate.py`; being exercised on the local lab |
@@ -312,8 +312,7 @@ db: additive
 specs: [SPEC-017]
 signal: defect          # fixes only
 backport_to: [release/2.2, main]
-allowed_paths: [backend/settlement/**]
-ai_assisted: true
+allowed_paths: [backend/settlement/**]   # optional: the change is then held to these paths
 ```
 
 The pipeline validates the block against the labels and the changed paths.
@@ -400,7 +399,6 @@ pipeline flags such changes; the reviewer confirms.
 | `scope::` | product, customer-only |
 | `backport::` | needed, done, not-applicable |
 | `customer::` | one per customer |
-| `ai::` | assisted, none |
 
 On GitLab Free the `group::value` form is a naming convention; GitLab's enforcement of one value
 per group (scoped labels) is a paid feature, so the pipeline checks it instead.
@@ -441,7 +439,9 @@ per group (scoped labels) is a paid feature, so the pipeline checks it instead.
 - Agents log assumptions in `docs/decisions.md`. Load-bearing assumptions must be confirmed by the
   responsible person before the merge request is approved.
 - A failing protected test is a defect in the change, never in the test (section 7.2).
-- Merge requests written mainly by an agent carry `ai::assisted`.
+- A merge request does not say whether an agent or an assistant wrote it. Nearly all code is
+  written with one, so the answer told nobody anything: every change passes the same checks.
+  What stays different is the account: an agent's account never approves or merges.
 
 ### 11.1 AI services that read GitLab
 

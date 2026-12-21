@@ -138,7 +138,6 @@ page. Otherwise **Code > Merge requests > New merge request**.
   risk: low            # low | medium | high
   db: none             # none | additive | transformational | destructive
   specs: []
-  ai_assisted: false
   ```
   ````
 - **Labels:** one of each, saying the same as the block: `type::feature`, `risk::low`, `db::none`.
@@ -218,9 +217,6 @@ git branch -d feature/WP-123-hold-debits
 | `block names the same work item` | `work_item:` in the block differs from the title. |
 | `fix is classified` | For `type: fix` or `hotfix`, add `signal:` to the block (section 6). |
 | `label signal::…` | Add the matching `signal::` label. |
-| `agent work is declared` | The author is a coding assistant's account: set `ai_assisted: true`. |
-| `label ai::assisted matches the block` | Add the `ai::assisted` label if the block says `true`; remove it if `false`. |
-| `agent task names its allowed paths` | Add `allowed_paths:` to the block, listing the folders the task may change. |
 | `changes stay within the allowed paths` | A file outside `allowed_paths` changed. Take that change out, or widen the list if the task really includes it. |
 | `database change is declared` | Something under `db/changelog/` changed but the block says `db: none`. Say what kind of change it is, and set the matching label. |
 | `change to … carries its record` | You changed a guardrail (`docs/fitness/` or `tests/architecture/`) without the decision that allows it. Add or change a file under `docs/adr/` in the same merge request. |
@@ -302,14 +298,15 @@ a person.
 
 - The assistant reads `AGENTS.md` in the repository first. Keep that file true.
 - Give it one work package and say which folders it may change.
-- In the merge request block set `ai_assisted: true` and list those folders:
+- Nothing in the merge request says whether an assistant was used, and nothing needs to:
+  every change passes the same checks, whoever or whatever wrote it.
+- To hold a change to the folders of its task, with or without an assistant, list them in
+  the merge request block:
 
   ```yaml
-  ai_assisted: true
   allowed_paths: ["backend/settlement/**", "tests/unit/settlement/**"]
   ```
-  and add the label `ai::assisted`. The pipeline fails the merge request if a file outside
-  those folders changed.
+  The pipeline then fails the merge request if a file outside those folders changed.
 - An assistant never changes a protected test to make it pass, and never approves or merges.
   If it has its own GitLab account, its approval is ignored by the gate.
 - If it had to assume something, the assumption goes into `docs/decisions.md` and into the

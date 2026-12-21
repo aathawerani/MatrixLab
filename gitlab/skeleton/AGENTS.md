@@ -4,8 +4,8 @@ Read this file first, every time.
 
 ## Before changing anything
 1. Read the specification named in the task (`docs/specs/`) and the ADRs it lists (`docs/adr/`).
-2. Change only the paths the task allows. The merge request lists them as `allowed_paths`
-   and the pipeline compares them with what you changed.
+2. Change only the paths the task allows. When the task names them, list them in the merge
+   request as `allowed_paths`; the pipeline compares them with what you changed.
 3. If something is not specified, do not guess silently: add the assumption to
    `docs/decisions.md` and mention it in the merge request.
 
@@ -18,7 +18,7 @@ Read this file first, every time.
   and open a merge request titled `OP#<id> <description>`.
 
 ## Done means
-- The merge request block is filled in and true, with `ai_assisted: true` and the `ai::assisted` label.
+- The merge request block is filled in and true.
 - Build, tests and policy checks pass.
 - Specifications, ADRs or diagrams are updated when behaviour or structure changed.
 

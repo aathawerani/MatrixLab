@@ -4,8 +4,7 @@ type: tech-debt
 risk: low            # low | medium | high
 db: none             # none | additive | transformational | destructive
 specs: []            # SPEC-nnn this change implements or touches
-ai_assisted: false
-# allowed_paths: []  # required when ai_assisted is true
+# allowed_paths: []  # optional: the paths this task may change; the pipeline holds the change to them
 ```
 
 <!-- For changes to specifications, ADRs, fitness functions or protected tests.

@@ -5,8 +5,7 @@ risk: low            # low | medium | high
 db: none             # none | additive | transformational | destructive
 specs: []            # SPEC-nnn this change implements or touches
 signal: defect       # defect | gap | wrong-rule | hidden-dependency
-ai_assisted: false
-# allowed_paths: []  # required when ai_assisted is true
+# allowed_paths: []  # optional: the paths this task may change; the pipeline holds the change to them
 ```
 
 <!-- For patch/* branches in a customer repository: one product fix, one patch. -->

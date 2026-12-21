@@ -223,8 +223,7 @@ class Simulation:
                 self.sleep(5)
 
     def block(self, work_item: int, **extra) -> dict:
-        return {"work_item": f"OP#{work_item}", "type": "feature", "risk": "low", "db": "none",
-                "ai_assisted": False, **extra}
+        return {"work_item": f"OP#{work_item}", "type": "feature", "risk": "low", "db": "none", **extra}
 
     LABELS = ["type::feature", "risk::low", "db::none"]
 
@@ -289,15 +288,14 @@ class Simulation:
                                    {f"sim/P2-{rid}.txt": "x"})
         no_record = self.open_mr(dev, f"chore/WP-9003-guardrail-{rid}", "OP#9003 Relax a guardrail without an ADR",
                                  self.block(9003), self.LABELS, {f"tests/architecture/sim-{rid}.txt": "x"})
-        strayed = self.open_mr(self.agent, f"feature/WP-9004-agent-{rid}", "OP#9004 Agent changes a file outside its task",
-                               self.block(9004, ai_assisted=True, allowed_paths=["backend/**"]),
-                               self.LABELS + ["ai::assisted"],
+        strayed = self.open_mr(self.agent, f"feature/WP-9004-agent-{rid}", "OP#9004 A change outside the paths of its task",
+                               self.block(9004, allowed_paths=["backend/**"]), self.LABELS,
                                {f"backend/sim-{rid}.txt": "x", f"web/sim-{rid}.txt": "x"})
         self.status("P1", "branch name without a work item", CHECKS, "failed", self.job_status(bad_branch, CHECKS))
         self.status("P2", "labels that disagree with the merge request block", CHECKS, "failed",
                     self.job_status(wrong_label, CHECKS))
         self.status("P3", "guardrail test changed without an ADR", CHECKS, "failed", self.job_status(no_record, CHECKS))
-        self.status("P4", f"agent {self.agent} changes a file outside its allowed paths", CHECKS, "failed",
+        self.status("P4", f"{self.agent} changes a file outside the paths the merge request allows", CHECKS, "failed",
                     self.job_status(strayed, CHECKS))
 
         # A correct change, taken through approval to merge.

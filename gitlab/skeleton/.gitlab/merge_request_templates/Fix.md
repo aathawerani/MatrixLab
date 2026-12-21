@@ -6,8 +6,7 @@ db: none             # none | additive | transformational | destructive
 specs: []            # SPEC-nnn this change implements or touches
 signal: defect       # defect | gap | wrong-rule | hidden-dependency
 backport_to: []      # release branches that also need this fix
-ai_assisted: false
-# allowed_paths: []  # required when ai_assisted is true
+# allowed_paths: []  # optional: the paths this task may change; the pipeline holds the change to them
 ```
 
 <!-- Labels: type::fix, risk::, db::, signal::, and backport::needed or backport::not-applicable. -->
