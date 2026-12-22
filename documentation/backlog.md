@@ -76,8 +76,10 @@ itself, within seconds of the event, and nothing built so far has to change.
 - **A testers team**, or developers testing for now. The Tester role is defined and no team
   has it yet.
 - **A developer cannot assign a task to themselves or correct its text**, because that needs
-  the right to edit any work package. A scrum master or lead does it. With the automation
-  tool: taking a task into work assigns it to whoever did.
+  the right to edit any work package, the roadmap included. A scrum master or lead does it.
+  Decided 22 December 2026: it stays so until the automation tool is there. With it: taking
+  a task into work assigns it to whoever did, and a correction to one's own task is a
+  request the tool carries out.
 - **Leads keep OpenProject's Project admin role** until there is a product owner; then they
   become Lead-like members and the product owner holds the roadmap.
 - **A `product-owners` team** in the platform file, so that rules about business and

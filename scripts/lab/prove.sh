@@ -13,6 +13,9 @@
 #      The order matters: each tool leaves behind what the next ones need (an account, a
 #      posting address, a token), and GitLab, last, is given all of them.
 #   3. check      gitlab/configure.py: the independent checker must find nothing to change
+#      roadmap    openproject/roadmap.py: the example roadmap is loaded, a second run finds
+#                 nothing left to do, work is placed where it belongs, and the roadmap's
+#                 index is written from OpenProject
 #   4. simulate   gitlab/simulate.py: access rules, merge request rules, one release line,
 #                 that release arriving in Nextcloud and being announced in the chat, and a
 #                 merge request showing on its work package
@@ -21,7 +24,7 @@
 #                 openproject/simulate.py: who sees which project and who may create one
 #                 zammad/simulate.py: who sees which ticket, notices in chat, a ticket
 #                 becoming a work package
-#   5. check      every tool again, after the simulation
+#   5. check      every tool again, after the simulation, and the roadmap against its file
 #
 # Run on the lab VM, from the repository:   bash scripts/lab/prove.sh
 # It asks for your password twice near the start (sudo, then Ansible's "BECOME password") and
@@ -67,8 +70,27 @@ sudo python3 openproject/configure.py apply --config "$config"
 sudo python3 zammad/configure.py apply --config "$config"
 sudo MATRIX_AUTO_APPROVE=1 bash gitlab/opentofu/run.sh apply "$config" | grep --line-buffered -v 'known after apply'
 
-stage "3/5 Independent check"
+stage "3/5 Independent check, and the example roadmap"
 sudo python3 gitlab/configure.py plan --config "$config" | tail -8
+
+# The roadmap tools, as a product is brought in: load, load again (nothing may be left), place
+# tasks and stories, write the index. Each must end with the line that says all went well.
+roadmap=0
+road=openproject/roadmap.example.json
+index=/tmp/matrix-work-items.yaml
+settled='^0 to create, 0 to update, 0 other change\(s\), 0 that differ from the file and are left, 0 warning\(s\)\.$'
+roadmap_step() {   # roadmap_step <what must be in the output> <command...>
+  local wanted=$1; shift
+  local output
+  output=$("$@" 2>&1) || roadmap=1
+  printf '%s\n' "$output" | tail -6
+  printf '%s\n' "$output" | grep -Eq "$wanted" || { roadmap=1; echo "ROADMAP: expected a line matching: $wanted"; }
+}
+roadmap_step ' created, .* 0 warning\(s\)\.$' sudo python3 openproject/roadmap.py apply --config "$config" --roadmap "$road"
+roadmap_step "$settled" sudo python3 openproject/roadmap.py plan --config "$config" --roadmap "$road"
+roadmap_step ' placed where they belong, 0 that cannot be placed\.$' sudo python3 openproject/roadmap.py link --config "$config"
+roadmap_step '^Index of [1-9][0-9]* item\(s\) written to .*, 0 warning\(s\)\.$' \
+  sudo python3 openproject/roadmap.py index --config "$config" --project payments --index "$index"
 
 stage "4/5 Simulation"
 simulation=0
@@ -86,14 +108,23 @@ sudo python3 nextcloud/configure.py plan --config "$config" | tail -2
 sudo python3 mattermost/configure.py plan --config "$config" | tail -2
 sudo python3 openproject/configure.py plan --config "$config" | tail -2
 sudo python3 zammad/configure.py plan --config "$config" | tail -2
+roadmap_step "$settled" sudo python3 openproject/roadmap.py plan --config "$config" --roadmap "$road"
 
 printf '\n========== Result  (%s)\n' "$(date +%H:%M:%S)"
 # One line per simulation, as each of them reported it.
 sleep 2
 grep -E '^[0-9]+ of [0-9]+ scenarios' /tmp/matrix-prove.log || true
-if [ "$simulation" = 0 ]; then
+if [ "$roadmap" = 0 ]; then
+  echo "The example roadmap loaded, settled, was placed and indexed."
+else
+  echo "The roadmap steps did not all end as they should (search the log for ROADMAP)."
+fi
+if [ "$simulation" = 0 ] && [ "$roadmap" = 0 ]; then
   echo "PROVED: built from clean, applied in one run, and every scenario went as the policy says."
+elif [ "$simulation" = 0 ]; then
+  echo "NOT PROVED: the simulations passed, the roadmap steps did not (see above, or /tmp/matrix-prove.log)."
 else
   echo "NOT PROVED: the simulation reported failures (see above, or /tmp/matrix-prove.log)."
 fi
-exit "$simulation"
+[ "$simulation" != 0 ] && exit "$simulation"
+exit "$roadmap"
