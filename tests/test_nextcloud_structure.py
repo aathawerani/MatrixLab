@@ -572,6 +572,17 @@ class DocumentsThatChanged(unittest.TestCase):
             self.assertEqual(again.differing, [self.MANUAL, self.POLICY])
         self.assertEqual(self.fake.files[f"{self.root}/{self.MANUAL}"], "an older manual")
 
+    def test_what_an_editor_does_to_line_ends_is_not_a_difference(self):
+        manual, policy = f"{self.root}/{self.MANUAL}", f"{self.root}/{self.POLICY}"
+        self.fake.files[manual] = self.repo[manual].rstrip("\n")                       # Nextcloud's editor on save
+        self.fake.files[policy] = self.repo[policy].replace("\n", "  \r\n") + "\n\n"   # another editor
+        again = run(self.fake, self.cfg, apply=True)
+        self.assertEqual((again.changes, again.differing), ([], []))
+        run(self.fake, self.cfg, apply=True, replace=[self.MANUAL])                    # nothing to replace either
+        self.assertEqual(self.fake.overwritten, [])
+        self.fake.files[manual] = self.repo[manual].replace("merge request", "merge  request", 1)
+        self.assertEqual(run(self.fake, self.cfg, apply=False).differing, [self.MANUAL])   # inside a line it counts
+
     def test_only_the_named_document_is_replaced(self):
         plan = run(self.fake, self.cfg, apply=False, replace=[self.MANUAL])
         self.assertEqual(plan.changes, [f"file Engineering/{self.MANUAL}: replace with the repository's text (--replace)"])

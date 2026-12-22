@@ -71,8 +71,9 @@ Nextcloud refers to GitLab's inventory; it does not keep its own copy.
   the file does not name.
 - **A document that exists is left as it is**, because people may have edited it in
   Nextcloud. When the handbook, a policy, a template or an area's Readme is no longer the
-  repository's text, the run says so (`differs`) and lists them at the end; that is not a
-  change and not a warning. To take the repository's text, name the document:
+  repository's wording, the run says so (`differs`) and lists them at the end; that is not a
+  change and not a warning. A missing last line break, other line endings and spaces at the
+  end of a line do not count: Nextcloud's editor removes the last line break when it saves. To take the repository's text, name the document:
 
   ```
   sudo python3 nextcloud/configure.py plan  --config <file> --replace "Handbook/GitLab manual.md"

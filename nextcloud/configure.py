@@ -20,7 +20,9 @@ Run it on the machine where Nextcloud runs. It works through Nextcloud's own `oc
 a group or an account.
 
 A document that already exists is left as it is, because people may have edited it in
-Nextcloud. When its text is no longer the repository's, the run says so and counts it. It is
+Nextcloud. When its wording is no longer the repository's, the run says so and counts it (a
+missing last line break, other line endings or spaces at the end of a line are not a
+difference: Nextcloud's own editor makes those). It is
 replaced only when you name it with `--replace` (the path below the Team folder, as the run
 prints it; the option may be given several times). What stood in Nextcloud is then gone:
 look at the document there first if somebody may have edited it.
@@ -90,6 +92,15 @@ NAME_KEYS = ("mount_point", "mountPoint", "mount_name", "name")
 
 def folder_name(folder: dict) -> str:
     return str(next(folder[key] for key in NAME_KEYS if key in folder)).strip("/")
+
+
+def same_wording(a: str, b: str) -> bool:
+    """Two texts say the same. Nextcloud's editor drops the last line break when it saves, and
+    editors differ over line endings and spaces at the end of a line; none of that is a change
+    somebody made to a document."""
+    def tidy(text: str) -> str:
+        return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).rstrip()
+    return tidy(a) == tidy(b)
 
 
 def rule_text(rule: dict[str, bool]) -> str:
@@ -354,7 +365,7 @@ class Structure:
                     self.occ.call(["sh", "-c", 'cat > "$0"', f"{root}/{target}"], stdin=text)
                     touched = True
                 continue
-            if self.occ.call(["cat", f"{root}/{target}"]) == text:
+            if same_wording(self.occ.call(["cat", f"{root}/{target}"]), text):
                 self.replaced.add(target)
                 continue
             if target in self.replace:
