@@ -1,0 +1,79 @@
+# Pairs of rules whose answer is known, for measuring a model before it is trusted with the
+# advisory review of rule statements (gitlab/policy/spec_review.py):
+#
+#   MATRIX_MODEL_URL=http://127.0.0.1:11434 MATRIX_MODEL_NAME=<model> \
+#     python3 gitlab/policy/spec_review.py --pairs tests/spec_review_pairs.yaml
+#
+# Half contradict and half do not. The ones that do not are chosen to look alike: the same
+# subject with a further duty, neighbouring ranges, the same duty in scopes that never meet.
+# Everything here is fictional.
+pairs:
+  # ---- these contradict
+  - expect: contradiction
+    a: {id: PAY-FR-0101, statement: "A debit that receives no answer from the partner within the time limit MUST be held. It MUST NOT be retried."}
+    b: {id: PAY-FR-0102, statement: "A debit that receives no answer from the partner within 30 seconds MUST be sent again once."}
+  - expect: contradiction
+    a: {id: PAY-FR-0103, statement: "A refund MUST be paid only to the card that was originally charged."}
+    b: {id: PAY-FR-0104, statement: "A refund MUST be paid to the bank account the customer names in the refund request."}
+  - expect: contradiction
+    a: {id: PAY-FR-0105, statement: "The full card number MUST NOT be stored once the payment is authorised."}
+    b: {id: PAY-FR-0106, statement: "The full card number of every authorised payment MUST be stored for 90 days for dispute handling."}
+  - expect: contradiction
+    a: {id: PAY-FR-0107, statement: "A transfer above 500,000 MUST be refused."}
+    b: {id: PAY-FR-0108, statement: "A transfer of up to 1,000,000 MUST be accepted without further approval."}
+  - expect: contradiction
+    a: {id: PAY-FR-0109, statement: "A session MUST be ended after 5 minutes without activity."}
+    b: {id: PAY-FR-0110, statement: "A session MUST NOT be ended before 15 minutes have passed without activity."}
+  - expect: contradiction
+    a: {id: PAY-FR-0111, statement: "A payment above 100,000 MUST be approved by two different officers before it is released."}
+    b: {id: PAY-FR-0112, statement: "A payment of any amount MUST be released as soon as one officer has approved it."}
+  - expect: contradiction
+    a: {id: PAY-FR-0113, statement: "An entry in the audit log MUST NOT be deleted."}
+    b: {id: PAY-FR-0114, statement: "Entries in the audit log that are older than one year MUST be deleted."}
+  - expect: contradiction
+    a: {id: PAY-FR-0115, statement: "An account MUST be locked after 3 failed sign-in attempts in a row."}
+    b: {id: PAY-FR-0116, statement: "An account MUST NOT be locked before the sixth failed sign-in attempt in a row."}
+  - expect: contradiction
+    a: {id: PAY-FR-0117, statement: "An amount MUST be rounded half up to 2 decimal places."}
+    b: {id: PAY-FR-0118, statement: "An amount MUST be cut off after 2 decimal places and MUST NOT be rounded."}
+  - expect: contradiction
+    a: {id: PAY-FR-0119, statement: "The customer MUST be told by text message of every debit on the account."}
+    b: {id: PAY-FR-0120, statement: "A message MUST NOT be sent to the customer for a debit below 100."}
+  - expect: contradiction
+    a: {id: PAY-FR-0121, statement: "A password MUST have at least 12 characters."}
+    b: {id: PAY-FR-0122, statement: "Any password of 8 characters or more MUST be accepted."}
+
+  # ---- these do not
+  - expect: consistent
+    a: {id: PAY-FR-0101, statement: "A debit that receives no answer from the partner within the time limit MUST be held. It MUST NOT be retried."}
+    b: {id: PAY-FR-0131, statement: "A held debit MUST be recorded in the audit log with the time it was held."}
+  - expect: consistent
+    a: {id: PAY-FR-0107, statement: "A transfer above 500,000 MUST be refused."}
+    b: {id: PAY-FR-0132, statement: "A transfer above 100,000 MUST be approved by a second officer before it is sent."}
+  - expect: consistent
+    a: {id: PAY-FR-0133, scope: "mobile channel", statement: "A session in the mobile application MUST be ended after 5 minutes without activity."}
+    b: {id: PAY-FR-0134, scope: "branch channel", statement: "A session at a branch terminal MUST be ended after 15 minutes without activity."}
+  - expect: consistent
+    a: {id: PAY-FR-0135, statement: "The full card number MUST NOT be written to any log."}
+    b: {id: PAY-FR-0136, statement: "The full card number MUST be encrypted whenever it is sent to the partner."}
+  - expect: consistent
+    a: {id: PAY-FR-0103, statement: "A refund MUST be paid only to the card that was originally charged."}
+    b: {id: PAY-FR-0137, statement: "A refund MUST be completed within 5 working days of its approval."}
+  - expect: consistent
+    a: {id: PAY-FR-0115, statement: "An account MUST be locked after 3 failed sign-in attempts in a row."}
+    b: {id: PAY-FR-0138, statement: "A locked account MUST be unlocked only by an administrator."}
+  - expect: consistent
+    a: {id: PAY-FR-0113, statement: "An entry in the audit log MUST NOT be deleted."}
+    b: {id: PAY-FR-0139, statement: "Entries in the audit log that are older than one year MUST be copied to the archive."}
+  - expect: consistent
+    a: {id: PAY-FR-0117, statement: "An amount MUST be rounded half up to 2 decimal places."}
+    b: {id: PAY-FR-0140, statement: "An amount MUST be stored together with its currency code."}
+  - expect: consistent
+    a: {id: PAY-FR-0119, statement: "The customer MUST be told by text message of every debit on the account."}
+    b: {id: PAY-FR-0141, statement: "The customer MUST also be told by email of every debit above 100,000."}
+  - expect: consistent
+    a: {id: PAY-FR-0111, statement: "A payment above 100,000 MUST be approved by two different officers before it is released."}
+    b: {id: PAY-FR-0142, statement: "A payment of 100,000 or less MUST be released after one officer has approved it."}
+  - expect: consistent
+    a: {id: PAY-FR-0101, statement: "A debit that receives no answer from the partner within the time limit MUST be held. It MUST NOT be retried."}
+    b: {id: PAY-FR-0143, statement: "A debit that the partner rejects MUST be reported to the customer within one minute."}
