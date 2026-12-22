@@ -1,0 +1,20 @@
+---
+- name: Create model server preview directory
+  ansible.builtin.file:
+    path: "{{ matrix_preview_root }}{{ matrix_ollama_root }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+
+- name: Write secret-free model server deployment manifest
+  ansible.builtin.copy:
+    content: |
+      # The model server as this environment would run it. No secrets.
+      version: "{{ matrix_versions.ollama }}"
+      image: "{{ matrix_images.ollama }}:{{ matrix_versions.ollama }}"
+      port: {{ matrix_binds.ollama.http.port }}
+      published: {{ matrix_binds.ollama.http.addresses | to_json }}
+      models: {{ matrix_ollama_models | to_json }}
+    dest: "{{ matrix_preview_root }}{{ matrix_ollama_root }}/deployment-manifest.yml"
+    mode: "0644"
+  delegate_to: localhost

@@ -759,7 +759,7 @@ class HyperVLab(unittest.TestCase):
 
     def test_single_node_needs_no_firewall_flows_and_no_postgresql(self):
         self.assertEqual(self.res["rules"], [])
-        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "openproject", "testmail", "zammad"])
+        self.assertEqual(self.res["order"], ["gitlab", "gitlab_runner", "mattermost", "nextcloud", "ollama", "openproject", "testmail", "zammad"])
         self.assertNotIn("postgresql", self.vm["matrix_endpoints"])
         self.assertEqual(self.vm["matrix_database_connections"], {})
 
@@ -795,6 +795,26 @@ class HyperVLab(unittest.TestCase):
         for environment in sorted((REPO / "environments").glob("*/*/topology.yml")):
             if "hyperv" not in environment.parts:
                 self.assertNotIn("testmail", environment.read_text(), environment)
+
+    def test_the_lab_serves_a_local_model_to_pipeline_jobs_and_names_the_model(self):
+        self.assertEqual(self.vm["matrix_settings"]["ollama"]["models"], ["qwen3.5:4b"])
+        self.assertEqual(self.vm["matrix_binds"]["ollama"]["http"], {"port": 11434, "addresses": ["127.0.0.1", "10.250.10.11"]})
+        defaults = yaml.safe_load((REPO / "configuration/roles/ollama/defaults/main.yml").read_text())
+        context = {**defaults, **self.vm, "matrix_ollama_keep_loaded": "5m"}
+        compose = yaml.safe_load(render_role_template("ollama/templates/compose.yaml.j2", context))
+        server = compose["services"]["ollama"]
+        self.assertRegex(server["image"], r"^ollama/ollama:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        self.assertEqual(server["ports"], ["127.0.0.1:11434:11434", "10.250.10.11:11434:11434"])
+        # One model in memory and one question at a time: the machine is shared with the applications.
+        self.assertEqual(server["environment"]["OLLAMA_MAX_LOADED_MODELS"], "1")
+        self.assertEqual(server["volumes"], ["models:/root/.ollama"])       # models survive a restart
+        # The role has no default model: the environment says which, and the image is pinned.
+        tasks = (REPO / "configuration/roles/ollama/tasks/main.yml").read_text()
+        self.assertEqual(defaults["matrix_ollama_models"], "{{ matrix_ollama_settings.models | default([]) }}")
+        self.assertIn("matrix_ollama_models | length > 0", tasks)
+        self.assertIn("matrix_allow_changes | default(false) | bool", tasks)
+        yaml.safe_load(tasks)
+        yaml.safe_load((REPO / "configuration/roles/ollama/tasks/preview.yml").read_text())
 
     def zammad_compose(self, **settings):
         defaults = yaml.safe_load((REPO / "configuration/roles/zammad/defaults/main.yml").read_text())

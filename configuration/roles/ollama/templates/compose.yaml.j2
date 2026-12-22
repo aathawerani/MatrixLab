@@ -1,0 +1,19 @@
+# Managed by Ansible. A model server for the platform's own checks. It has no sign-in:
+# publish it on a private network only.
+name: ollama
+services:
+  ollama:
+    image: "{{ matrix_images.ollama }}:{{ matrix_versions.ollama }}{{ ('@' ~ matrix_image_digests.ollama) if (matrix_image_digests | default({})).get('ollama') else '' }}"
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: "{{ matrix_ollama_keep_loaded }}"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - models:/root/.ollama
+    ports:
+{% for address in matrix_binds.ollama.http.addresses %}
+      - "{{ address }}:{{ matrix_binds.ollama.http.port }}:11434"
+{% endfor %}
+volumes:
+  models:

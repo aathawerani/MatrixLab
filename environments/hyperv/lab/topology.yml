@@ -26,7 +26,15 @@ nodes:
     - openproject
     - zammad
     - testmail
+    - ollama
 app_settings:
+  ollama:
+    # http://<private_ip>:11434 on the lab network: pipeline jobs run in containers and reach
+    # the model there. The model is the one measured on this lab (22 December 2026): of 22
+    # pairs of rules with a known answer it missed no contradiction and raised 2 false alarms,
+    # at 23 seconds a pair on 4 processors. It takes about 4.5 GB of memory while it answers.
+    listen_private: true
+    models: [qwen3.5:4b]
   testmail:
     # A mail server that delivers nothing outside the lab: SMTP on 3025, IMAP on 3143, on the
     # lab network, so that Zammad's containers and the simulation can both reach it.

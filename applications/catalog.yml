@@ -214,6 +214,21 @@ applications:
       - trusted domains
       - PostgreSQL connection and secret-file settings
       - Redis host and port
+  ollama:
+    # A model server (Ollama) for the platform's own advisory checks: a local model compares
+    # the statements of related rules on a merge request (gitlab/policy/spec_review.py). The
+    # models run inside the environment; nothing is sent outside it. Which models it serves is
+    # a setting of the environment (app_settings.ollama.models), because the right one depends
+    # on the machine's memory and processors: configuration/roles/ollama/README.md.
+    # It has no sign-in. Publish it on a private network only.
+    kind: compose
+    version: 0.40.25
+    ports:
+      http: 11434
+    exposure: private
+    image: ollama/ollama
+    # The digest observed on the lab (22 December 2026).
+    observed_digest: sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
   testmail:
     # A mail server for labs only (GreenMail): it accepts mail for any address, keeps a mailbox
     # per address and delivers nothing to the outside world. Any password is accepted. It lets

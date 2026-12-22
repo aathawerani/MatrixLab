@@ -1,0 +1,10 @@
+---
+matrix_ollama_root: /srv/alitech/services/ollama
+matrix_ollama_compose_file: "{{ matrix_ollama_root }}/compose.yaml"
+matrix_ollama_settings: "{{ (matrix_settings | default({})).get('ollama') or {} }}"
+# The models this environment serves (app_settings.ollama.models). No default: which model
+# fits depends on the memory and processors of the machine (see the role's README).
+matrix_ollama_models: "{{ matrix_ollama_settings.models | default([]) }}"
+# One model in memory, one question at a time: on processors alone a second one only makes
+# both slow. A model is unloaded after this long without a question.
+matrix_ollama_keep_loaded: "{{ matrix_ollama_settings.keep_loaded | default('5m') }}"

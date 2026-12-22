@@ -1,0 +1,89 @@
+---
+- name: Require explicit approval before changing the model server
+  ansible.builtin.assert:
+    that: [matrix_allow_changes | default(false) | bool]
+    fail_msg: "Changes require -e matrix_allow_changes=true."
+
+- name: Require a pinned image and at least one model
+  ansible.builtin.assert:
+    that:
+      - matrix_versions.ollama is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+      - (matrix_image_digests | default({})).get('ollama', '') is match('^sha256:[0-9a-f]{64}$')
+      - matrix_ollama_models is sequence and matrix_ollama_models is not string
+      - matrix_ollama_models | length > 0
+      - matrix_ollama_models | reject('match', '^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$') | list | length == 0
+    fail_msg: >-
+      The model server needs its image pinned in applications/catalog.yml and the models to
+      serve in app_settings.ollama.models, for example [qwen3.5:4b]. Which model fits a
+      machine is described in configuration/roles/ollama/README.md.
+
+- name: Require Docker Engine and Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+- name: Create deployment directory
+  ansible.builtin.file:
+    path: "{{ matrix_ollama_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Render Compose definition
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ matrix_ollama_compose_file }}"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: Start the model server
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_ollama_root }}", -f, "{{ matrix_ollama_compose_file }}", up, -d]
+  register: matrix_ollama_up
+  changed_when: >-
+    'Started' in (matrix_ollama_up.stderr ~ matrix_ollama_up.stdout)
+    or 'Created' in (matrix_ollama_up.stderr ~ matrix_ollama_up.stdout)
+    or 'Recreated' in (matrix_ollama_up.stderr ~ matrix_ollama_up.stdout)
+
+- name: Wait for it to answer
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ matrix_binds.ollama.http.port }}/api/version"
+    return_content: true
+  register: matrix_ollama_version
+  until: matrix_ollama_version.status | default(0) == 200
+  retries: 30
+  delay: 2
+
+- name: See which models are already there
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_ollama_root }}", -f, "{{ matrix_ollama_compose_file }}", exec, -T, ollama, ollama, list]
+  register: matrix_ollama_list
+  changed_when: false
+
+# `ollama list` prints a heading and then one model a line, its name first. A name given
+# without a tag is listed with :latest.
+- name: Download the models that are missing (several GB each; this is the slow step of a first run)
+  ansible.builtin.command:
+    argv: [docker, compose, --project-directory, "{{ matrix_ollama_root }}", -f, "{{ matrix_ollama_compose_file }}", exec, -T, ollama, ollama, pull, "{{ item }}"]
+  loop: "{{ matrix_ollama_models }}"
+  when: (item if ':' in item else item ~ ':latest') not in (matrix_ollama_list.stdout_lines[1:] | map('split') | map('first') | list)
+
+- name: Read the size of each model and the memory that is free
+  ansible.builtin.shell: |
+    set -eu
+    docker compose --project-directory "{{ matrix_ollama_root }}" -f "{{ matrix_ollama_compose_file }}" exec -T ollama ollama list
+    awk '/^MemAvailable:/ {print "free-mb " int($2 / 1024)}' /proc/meminfo
+  args:
+    executable: /bin/bash
+  register: matrix_ollama_state
+  changed_when: false
+
+- name: Report
+  ansible.builtin.debug:
+    msg: >-
+      Model server {{ matrix_ollama_version.json.version | default(matrix_versions.ollama) }} is running on port
+      {{ matrix_binds.ollama.http.port }} ({{ matrix_binds.ollama.http.addresses | join(', ') }}) with
+      {{ matrix_ollama_models | join(', ') }}. A model takes its own size plus about 1 GB of
+      memory while it answers and leaves it {{ matrix_ollama_keep_loaded }} after the last question.
+      {{ matrix_ollama_state.stdout_lines | join(' | ') }}
