@@ -485,6 +485,27 @@ class ConfigurationValidation(unittest.TestCase):
                 self.load(mutate)
             self.assertIn(message, str(ctx.exception))
 
+    def test_the_review_model_is_an_address_and_a_name(self):
+        def model(value):
+            return lambda cfg: cfg["policy"].__setitem__("review_model", value)
+        good = {"url": "http://10.250.10.11:11434", "name": "qwen3.5:4b"}
+        self.load(model(good))
+        self.load(model({**good, "url": "https://models.acme.example", "name": "qwen3.5:9b", "max_pairs": 100}))
+        self.load(lambda cfg: cfg["policy"].pop("review_model"))                   # it is optional
+        cases = [
+            (model({**good, "url": "10.250.10.11:11434"}), "review_model.url must be the address"),
+            (model({**good, "url": "http://x' y"}), "review_model.url must be the address"),
+            (model({"url": good["url"]}), "review_model.name must be the model's name"),
+            (model({**good, "name": "qwen3.5:4b; rm"}), "review_model.name must be the model's name"),
+            (model({**good, "max_pairs": 0}), "max_pairs must be a number from 1 to 500"),
+            (model({**good, "token": "x"}), "review_model takes url, name"),
+            (model("qwen3.5:4b"), "review_model takes url, name"),
+        ]
+        for mutate, message in cases:
+            with self.assertRaises(P.ConfigError) as ctx:
+                self.load(mutate)
+            self.assertIn(message, str(ctx.exception))
+
     def test_example_uses_only_fictional_names(self):
         text = EXAMPLE.read_text()
         self.assertIn("acme.example", text)
@@ -509,8 +530,13 @@ class StarterFile(unittest.TestCase):
             self.assertNotIn(example_name, text)
 
     def test_everything_else_is_the_example(self):
-        for key in ("groups", "access", "branches", "merge", "policy", "labels", "customer_default_team"):
+        for key in ("groups", "access", "branches", "merge", "labels", "customer_default_team"):
             self.assertEqual(self.cfg[key], self.example[key], key)
+        # The model server's address belongs to one environment: the example names the lab's,
+        # the starter names none until its own is known.
+        self.assertNotIn("review_model", self.cfg["policy"])
+        self.assertEqual(self.cfg["policy"], {k: v for k, v in self.example["policy"].items() if k != "review_model"})
+        self.assertIn("# review_model:", self.path.read_text())
         self.assertEqual(set(self.cfg["teams"]), set(self.example["teams"]))
 
     def test_it_applies_to_an_empty_gitlab_and_creates_only_structure(self):

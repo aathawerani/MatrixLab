@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import ssl
 import sys
@@ -212,6 +213,19 @@ def load_config(path: Path) -> dict:
                           'for example ["docs/specs/**"]')
         elif any(c in p for p in paths for c in "'\\\n"):
             errors.append(f"policy.own_approval {person}: a path may not contain a quote, a backslash or a line break")
+    model = policy.get("review_model")
+    if model is not None:
+        if not isinstance(model, dict) or set(model) - {"url", "name", "max_pairs"}:
+            errors.append("policy.review_model takes url, name and (optionally) max_pairs")
+        else:
+            if not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?", str(model.get("url") or "")):
+                errors.append("policy.review_model.url must be the address of the model server, "
+                              "for example http://10.250.10.11:11434")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._/\-]*(:[A-Za-z0-9._\-]+)?", str(model.get("name") or "")):
+                errors.append("policy.review_model.name must be the model's name on that server, for example qwen3.5:4b")
+            pairs = model.get("max_pairs", 40)
+            if isinstance(pairs, bool) or not isinstance(pairs, int) or not 1 <= pairs <= 500:
+                errors.append("policy.review_model.max_pairs must be a number from 1 to 500")
     for user in cfg.get("users") or []:
         for key in ("username", "name", "email"):
             if not user.get(key):

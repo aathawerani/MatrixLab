@@ -28,6 +28,7 @@ def load(name, path):
 
 C = load("matrix_policy_check", GITLAB / "policy" / "policy_check.py")
 SPEC = load("matrix_spec_check", GITLAB / "policy" / "spec_check.py")
+REVIEW = load("matrix_spec_review", GITLAB / "policy" / "spec_review.py")
 sys.path.insert(0, str(GITLAB))
 S = load("matrix_simulate", GITLAB / "simulate.py")
 
@@ -328,7 +329,10 @@ class GeneratedPipeline(unittest.TestCase):
         publish = (GITLAB / "policy" / "publish_documents.py").read_text().strip()
         announce = (GITLAB / "policy" / "announce_release.py").read_text().strip()
         spec = (GITLAB / "policy" / "spec_check.py").read_text().strip()
+        review = (GITLAB / "policy" / "spec_review.py").read_text().strip()
         values = {"announce_script": announce.replace("\n", "\n" + " " * 6),
+                  "review_script": review.replace("\n", "\n" + " " * 6),
+                  "model_url": "http://10.250.10.11:11434", "model_name": "qwen3.5:4b", "model_max_pairs": "40",
                   "spec_script": spec.replace("\n", "\n" + " " * 6),
                   "image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
                   "own_approval_json": json.dumps([{"person": "ari", "paths": ["docs/**"]}]),
@@ -366,6 +370,34 @@ class GeneratedPipeline(unittest.TestCase):
         self.assertIn("spec-checks", C.RESERVED_PIPELINE_KEYS)
         self.assertIn('spec_script = indent(6, trimspace(file("${local.policy_dir}/spec_check.py")))',
                       re.sub(r" +", " ", (REPO / "gitlab/opentofu/main.tf").read_text()))
+
+    def test_the_model_review_is_advice_that_follows_the_specification_check_and_carries_its_script(self):
+        _, pipeline = self.render()
+        job = pipeline["spec-review"]
+        # Whatever it ends with, it cannot stop a merge request; and it waits for spec-checks.
+        self.assertIs(job["allow_failure"], True)
+        self.assertEqual((job["stage"], job["needs"]), (".pre", [{"job": "spec-checks"}]))
+        self.assertEqual(job["rules"], [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"',
+                                         "changes": ["docs/specs/**/*", "customer/specs/deltas/**/*"]}])
+        self.assertEqual(job["variables"]["MATRIX_MODEL_URL"], "http://10.250.10.11:11434")
+        self.assertEqual(job["variables"]["MATRIX_MODEL_NAME"], "qwen3.5:4b")
+        self.assertEqual(job["variables"]["MATRIX_MODEL_MAX_PAIRS"], "40")       # a string: GitLab variables are
+        for key in ("image", "cache", "before_script", "after_script", "timeout"):
+            self.assertIn(key, job)  # set here so the product pipeline cannot supply them
+        body = job["script"][1].split("<<'MATRIX_REVIEW_EOF'\n", 1)[1].rsplit("\nMATRIX_REVIEW_EOF", 1)[0]
+        source = (GITLAB / "policy" / "spec_review.py").read_text().strip()
+        self.assertEqual([line.rstrip() for line in body.split("\n")], source.split("\n"))
+        self.assertNotIn("MATRIX_REVIEW_EOF", source)
+        self.assertNotIn("${", source)                                  # nothing OpenTofu would try to fill in
+        compile(body, "spec_review.py", "exec")
+        self.assertIn("spec-review", C.RESERVED_PIPELINE_KEYS)
+        main = re.sub(r" +", " ", (REPO / "gitlab/opentofu/main.tf").read_text())
+        self.assertIn('review_script = indent(6, trimspace(file("${local.policy_dir}/spec_review.py")))', main)
+        # Without the setting the address is empty, and the job says no model is configured.
+        self.assertIn('model_url = try(tostring(local.cfg.policy.review_model.url), "")', main)
+        lines = []
+        self.assertEqual(REVIEW.main([], {"MATRIX_MODEL_URL": "", "MATRIX_MODEL_NAME": ""}, lines.append), 0)
+        self.assertIn("No local model is configured", lines[0])
 
     def test_the_documents_password_is_never_printed_by_a_preview(self):
         source = (REPO / "gitlab/opentofu/main.tf").read_text()
@@ -486,8 +518,25 @@ class FakeLab:
             return "success"
         if name == S.SPECS:
             return "failed" if self.spec_log(iid)[0] else "success"
+        if name == S.REVIEW:
+            return "failed" if self.review_log(iid)[0] else "success"
         results = C.check_request(f) if name == S.CHECKS else C.check_approvals(f)
         return "failed" if failures(results) else "success"
+
+    def review_log(self, iid):
+        """The real review, with a stand-in that sees a contradiction between "held" and "sent again"."""
+        files = self.contents[self.mrs[iid]["source_branch"]]
+        lines = []
+
+        def ask(prompt):
+            clash = "MUST NOT be retried" in prompt and "MUST be sent again" in prompt
+            return "One holds the debit, the other sends it again.\nVERDICT: " + ("CONTRADICTION" if clash else "CONSISTENT")
+        changed = {path for path in files if REVIEW.is_spec(path)}
+        code = REVIEW.review(REVIEW.read_rules(files), changed, ask, 40, lines.append, clock=lambda: 0)
+        return code, "\n".join(lines)
+
+    def job_log(self, job):
+        return (self.review_log if job % 10 == 4 else self.spec_log)(job // 10)[1]
 
     def spec_log(self, iid):
         files = self.contents[self.mrs[iid]["source_branch"]]
@@ -585,12 +634,13 @@ class FakeLab:
                 found = re.match(r"^/projects/1/pipelines/(\d+)/jobs$", path)
                 if found:
                     iid = int(found.group(1))
-                    return [{"id": iid * 10 + n, "name": name, "status": lab.job_status(iid, name)}
-                            for n, name in enumerate((S.CHECKS, S.GATE, "build", S.SPECS))]
+                    return [{"id": iid * 10 + n, "name": name, "status": lab.job_status(iid, name),
+                             "allow_failure": name == S.REVIEW}
+                            for n, name in enumerate((S.CHECKS, S.GATE, "build", S.SPECS, S.REVIEW))]
                 found = re.match(r"^/projects/1/jobs/(\d+)(/retry)?$", path)
                 if found:
                     job = int(found.group(1))
-                    name = (S.CHECKS, S.GATE, "build", S.SPECS)[job % 10]
+                    name = (S.CHECKS, S.GATE, "build", S.SPECS, S.REVIEW)[job % 10]
                     return {"id": job, "status": lab.job_status(job // 10, name)}
                 raise AssertionError(f"unexpected request: {method} {path}")
 
@@ -602,7 +652,7 @@ class SimulationScenarios(unittest.TestCase):
         cfg = yaml.safe_load(EXAMPLE.read_text())
         lab, lines = FakeLab(cfg, enforce), []
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
-                           job_log=lambda pid, job: lab.spec_log(job // 10)[1])
+                           job_log=lambda pid, job: lab.job_log(job))
         return sim, sim.run(), lab, "\n".join(lines)
 
     def test_a_merge_request_that_names_a_work_package_is_looked_for_in_the_planning_tool(self):
@@ -656,11 +706,32 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 12)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 15)])
         self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
         self.assertEqual(sorted(lab.deleted), sorted(lab.files))  # its work branches are removed; main is not
+
+    def test_the_models_review_is_proven_only_where_a_model_is_configured(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        self.assertEqual(cfg["policy"]["review_model"]["name"], "qwen3.5:4b")      # the lab proves it
+        del cfg["policy"]["review_model"]
+        lab, lines = FakeLab(cfg, True), []
+        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
+                           job_log=lambda pid, job: lab.job_log(job))
+        self.assertEqual(sim.run("specs"), 0, "\n".join(lines))
+        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)])
+        self.assertIn("No local model is configured", "\n".join(lines))
+
+    def test_a_review_that_could_stop_a_merge_request_or_finds_nothing_is_caught(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        lab, lines = FakeLab(cfg, True), []
+        lab.review_log = lambda iid: (0, "0 possible contradiction(s)")
+        sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
+                           job_log=lambda pid, job: lab.job_log(job))
+        self.assertEqual(sim.run("specs"), 1)
+        failed = [r[0] for r in sim.results if not r[4]]
+        self.assertEqual(failed, ["S13", "S14"])
 
     def test_a_product_that_has_its_roadmap_index_gets_the_simulations_own_on_the_branch(self):
         for has_index, action in ((False, "create"), (True, "update")):
@@ -668,7 +739,7 @@ class SimulationScenarios(unittest.TestCase):
             lab, lines = FakeLab(cfg), []
             lab.has_index = has_index
             sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
-                               job_log=lambda pid, job: lab.spec_log(job // 10)[1])
+                               job_log=lambda pid, job: lab.job_log(job))
             self.assertEqual(sim.run(only="specs"), 0, "\n".join(lines))
             self.assertEqual({a for a, path in lab.actions if path == "docs/specs/work-items.yaml"}, {action})
             self.assertEqual({a for a, path in lab.actions if path != "docs/specs/work-items.yaml"}, {"create"})

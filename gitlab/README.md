@@ -90,6 +90,17 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   - `spec-checks`: every specification the merge request adds or changes is complete, rule by
     rule, fits the other rules, and names the roadmap items it is written for (the form is in
     `skeleton/docs/specs/README.md`); what is missing is listed by name in the job's log.
+- One more job gives advice and can stop nothing. `spec-review` runs when a merge request
+  changes a specification and `spec-checks` has nothing missing: a local model reads each
+  changed rule next to the rules it could meet (the invariants, the rules of its feature, what
+  it depends on, what varies by the same setting) and lists the pairs that may contradict,
+  with its reason. The job then ends with a warning. A person decides: change a rule, or record
+  the conflict and its resolution under `conflictsWith`. The model runs inside the environment
+  (the `ollama` application); its address and name are `policy.review_model` in the platform
+  file, and without them the job says that no model is configured. A model that does not
+  answer is reported in the log and holds nothing up. How well a model does is measured, not
+  assumed: `python3 gitlab/policy/spec_review.py --pairs tests/spec_review_pairs.yaml` asks it
+  22 pairs with a known answer (`configuration/roles/ollama/README.md`).
   - `approval-gate`: approval by a person who is not the author and not an agent, and by a member
     of the owning team for each protected path (`.gitlab/protected-paths.yml`, read from the
     target branch). Run it again after approving. `policy.own_approval` in the platform file can

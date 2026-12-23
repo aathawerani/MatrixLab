@@ -83,6 +83,40 @@ spec-checks:
       MATRIX_SPEC_EOF
     - python3 /tmp/matrix_spec_check.py
 
+# Advice, never a gate. A local model reads each changed rule next to the rules it could meet
+# and lists the pairs that may contradict, with its reason. A person decides. The job ends
+# with a warning when it lists something or when the model could not be asked; it cannot stop
+# a merge request, and it does not run while spec-checks still has something missing. The
+# model's address and name come from the platform configuration (policy.review_model); with
+# none configured the job says so and passes.
+spec-review:
+  stage: .pre
+  image: ${image}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - docs/specs/**/*
+        - customer/specs/deltas/**/*
+  allow_failure: true
+  timeout: 30 minutes
+  needs:
+    - job: spec-checks
+  cache: {}
+  before_script: []
+  after_script: []
+  variables:
+    GIT_DEPTH: "1"
+    MATRIX_MODEL_URL: '${model_url}'
+    MATRIX_MODEL_NAME: '${model_name}'
+    MATRIX_MODEL_MAX_PAIRS: '${model_max_pairs}'
+  script:
+    - pip install --quiet --disable-pip-version-check --root-user-action=ignore pyyaml
+    - |
+      cat > /tmp/matrix_spec_review.py <<'MATRIX_REVIEW_EOF'
+      ${review_script}
+      MATRIX_REVIEW_EOF
+    - python3 /tmp/matrix_spec_review.py
+
 # Publishes what goes out with a release to the documents system: the support pack and the
 # change log of a product version, or the delivery record of a customer build. Runs only on
 # version tags, which only release managers can create, and only where the platform

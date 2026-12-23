@@ -114,6 +114,15 @@ policy:
   # says in its log that it was used. Remove the entry when a second reviewer joins.
   # own_approval:
   #   - {person: <username>, paths: ["docs/specs/**"]}
+  # A local model compares the statements of related rules on a merge request and lists the
+  # pairs that may contradict (the spec-review job). Advice only: it never stops a merge
+  # request, and a model that does not answer is reported, not failed. `url` is the model
+  # server as pipeline jobs reach it (the `ollama` application), `name` the model it serves.
+  # Which model suits a machine: configuration/roles/ollama/README.md.
+  # review_model:
+  #   url: http://<address of the model server>:11434
+  #   name: <model>
+  #   max_pairs: 40
 
 labels:
   - {name: "type::feature",          color: "#1f75cb"}

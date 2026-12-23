@@ -4,22 +4,35 @@ The list of what was decided but not built yet, kept so that nothing agreed on t
 by the time its turn comes. Each item says what exists today, so that the later piece replaces
 a manual step and does not reinvent it. Newest decisions are added here when they are made.
 
-Last brought up to date: 16 December 2026.
+Last brought up to date: 22 December 2026.
 
 Built since this list was started, and so no longer on it: roles and status rules in OpenProject,
 stories and features placed by their ID, the compulsory fields in the same place on every form
 (`openproject/README.md`). Proven on the lab on 16 December 2026: `openproject/simulate.py`, 30 of 30.
+
+Built on 22 December 2026 (item 5 of the list below, as it was): **a local model compares rule
+statements.** The `spec-review` job of the central pipeline, advice only
+(`gitlab/policy/spec_review.py`, `gitlab/README.md`); the model server as an application of the
+environment (`ollama`); the model's address and name as `policy.review_model`. Measured on the lab:
+`qwen3.5:4b` got 20 of 22 pairs with a known answer right, missed no contradiction, raised 2 false
+alarms, at 23 seconds a pair on 4 processors; `phi4-mini` missed 2 contradictions. The simulation
+proves it with scenarios S12 to S14 (`gitlab/simulate.py --only specs`).
 
 ## 1. Planned next, in this order
 
 | # | What | State today |
 |---|---|---|
 | 4 | **Bugs created from failing acceptance tests.** A test named after an acceptance test of a specification fails on the main branch: one bug appears under the user story that owns that test, and is reused while it stays open | Not built. The specification format already ties every acceptance test to a story |
-| 5 | **A local model compares rule statements** of related specifications and lists possible contradictions. It never blocks; findings go to the job's log with a warning mark | Not built. The lab has 4 cores for it. The model's address and name will be two settings, so a larger model replaces a small one without other change |
 | 6 | **The same gates for all code**, whoever or whatever wrote it: a change names a task's work package and its specification, stays inside the paths the task allows, and does not edit a protected acceptance test to make it pass | Merge request rules exist (`documentation/gitlab-operating-policy.md`); since 21 December 2026 they no longer ask whether a change was AI-assisted: the `ai_assisted` line and the `ai::` labels are gone, and `allowed_paths` holds any merge request that lists it. Still to build: the task's specification named and checked, protected acceptance tests |
 | 7 | **Static analysis and secret scanning (SAST), then dependency scanning and a component list (SCA)**, before any deployment work | Not built |
 | 8 | **Architecture rules that fail the build** | Not built |
 | 9 | Packaging, deployment to test machines, dynamic testing (DAST) | Not started; no deployment machines yet |
+
+**For whoever rolls the local model out to a real environment.** Do not copy the lab's model.
+Read the machine's free memory and processors first and recommend the largest model that fits,
+then measure it there on the 22 pairs before it is trusted: `configuration/roles/ollama/README.md`,
+"Choosing the model for an environment". Where the model's machine goes and when it may be
+switched off: `documentation/cost-and-availability.md`.
 
 ## 2. What the automation tool (n8n) takes over
 
@@ -89,6 +102,19 @@ itself, within seconds of the event, and nothing built so far has to change.
   acceptance test.
 - **Statements in a fixed sentence shape** (WHEN ..., THE ... MUST ...), so that "same
   situation, different obligation" can be searched for without a model.
+- **Which machines run at every hour and which only while people work**, to lower the cost of a
+  real environment: the reasoning, the rules that keep a stopped machine harmless, and what to ask
+  the holder of the cloud account are written down (`documentation/cost-and-availability.md`).
+  Nothing is automated, and only the lab has been measured. To decide per company: Nextcloud and
+  OpenProject at night; whether GitLab must run at night.
+- **A single-machine lab on a cloud account** (for teaching, or to try the platform without a
+  Hyper-V host), created for a test and deleted by hand afterwards. Not built: the lab is
+  described for Hyper-V only and the cloud stacks have never created a machine. An estimate of
+  the cost is in `documentation/cost-and-availability.md`, section 6. No automatic deletion is
+  wanted in the scripts.
+- **The model's review, further.** It compares every rule of a changed file, not only the rules
+  that changed; comparing against the target branch would ask fewer questions. The model server
+  has no sign-in and relies on the private network. Larger models have not been measured.
 - **The support desk and its email** run on the lab only. On the real environment they wait
   for more machines; email then needs a real shared mailbox.
 

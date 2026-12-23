@@ -339,6 +339,14 @@ and each of its user stories then name their work package, and the `spec-checks`
 them to the index: the number must be that item's, and a user story must belong to the feature
 that specifies it. A number alone is not enough.
 
+Whether two rules contradict each other in what they say is not something a check can decide.
+A local model is asked, and its answer is advice (`spec-review`): it lists the pairs of related
+rules that may contradict, with its reason, in the job's log, and the job ends with a warning.
+It never stops a merge request, it is not asked while `spec-checks` still has something
+missing, and a model that is switched off or does not answer is reported and holds nothing
+up. The model runs inside the environment and nothing is sent outside it. Its address and name
+are settings (`policy.review_model`).
+
 Every rule and invariant has an ID of its own and carries its authority, origin, decision
 owner, scope and what proves it. The same job lists by name what a file or a rule is missing,
 and holds rules to each other: a rule is replaced only by naming it under `supersedes`, and the

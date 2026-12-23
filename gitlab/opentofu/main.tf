@@ -138,6 +138,11 @@ locals {
   policy_file    = "policy.gitlab-ci.yml"
   policy_image   = try(local.cfg.policy.image, "python:3.12-alpine")
   agent_team     = try(local.cfg.policy.agent_team, "agents")
+  # The local model that compares rule statements (policy.review_model). Without it the
+  # spec-review job says that no model is configured, and passes.
+  model_url       = try(tostring(local.cfg.policy.review_model.url), "")
+  model_name      = try(tostring(local.cfg.policy.review_model.name), "")
+  model_max_pairs = try(tostring(local.cfg.policy.review_model.max_pairs), "40")
   # People who may approve their own merge requests, each for the paths named (default: nobody).
   own_approval = [for e in try(local.cfg.policy.own_approval[*], []) :
   { person = tostring(e.person), paths = [for p in e.paths : tostring(p)] }]
@@ -453,6 +458,10 @@ resource "gitlab_repository_file" "ci_policy" {
     own_approval_json = jsonencode(local.own_approval)
 
     spec_script     = indent(6, trimspace(file("${local.policy_dir}/spec_check.py")))
+    review_script   = indent(6, trimspace(file("${local.policy_dir}/spec_review.py")))
+    model_url       = local.model_url
+    model_name      = local.model_name
+    model_max_pairs = local.model_max_pairs
     publish_script  = indent(6, trimspace(file("${local.policy_dir}/publish_documents.py")))
     announce_script = indent(6, trimspace(file("${local.policy_dir}/announce_release.py")))
     products_group  = local.g.products

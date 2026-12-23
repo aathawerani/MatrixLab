@@ -153,6 +153,12 @@ names the entry of `docs/decisions.md` that holds the default until it is settle
   is not that item's, a user story that belongs to another feature, an acceptance test nobody
   defines, a rule replaced without being marked, a delta outside a rule's bounds. The merge
   request cannot merge until nothing is missing. Things only an owner can judge are notes.
+- The `spec-review` job then gives advice. A model that runs inside the company reads each
+  rule you changed next to the rules it could meet and lists the pairs that may contradict,
+  with its reason. It ends with a warning and cannot stop the merge request. A model can be
+  wrong both ways: read the reason. Where it is right, change one of the rules, or record
+  the conflict and how it was resolved under `conflictsWith`; a recorded pair is not asked
+  about again.
 - The `approval-gate` job asks for the approval of the architects team
   (`.gitlab/protected-paths.yml`), of the file's decision owner, and of the decision owner of
   every rule the change adds, alters or removes. For what already exists, the owner is the

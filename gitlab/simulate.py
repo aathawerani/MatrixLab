@@ -38,7 +38,7 @@ NOT_MERGEABLE = {405, 406, 422}   # the merge request is not in a state that can
 NOT_PERMITTED = {401, 403}        # this user may not merge it
 NOT_ALLOWED = {400, 403}          # seen, but refused
 FINISHED = {"success", "failed", "canceled", "skipped"}
-CHECKS, GATE, SPECS = "merge-request-checks", "approval-gate", "spec-checks"
+CHECKS, GATE, SPECS, REVIEW = "merge-request-checks", "approval-gate", "spec-checks", "spec-review"
 # Work packages 9000-9199 belong to the simulation.
 SIMULATION_BRANCH = re.compile(r"^(feature|fix|chore|patch)/(WP-9[01]\d\d-.+|no-work-item-.+)$")
 
@@ -446,6 +446,36 @@ class Simulation:
         self.record("S11", "the job's log says why, and whom to ask", "names the rule and its owner",
                     "named" if said else "not named", said)
 
+    def spec_review(self) -> None:
+        """Two complete rules that cannot both be obeyed. The specification check has nothing to
+        say against either; the local model is asked, and its answer is advice."""
+        model = (self.cfg.get("policy") or {}).get("review_model")
+        if not model:
+            self.out("\nNo local model is configured (policy.review_model): its review of rule statements is not simulated")
+            return
+        self.out(f"\nA local model compares rule statements ({model['name']}; waits for a pipeline and for the model)")
+        number = 9027
+        files = self.spec_files(number, rules=[
+            self.spec_rule(number),
+            self.spec_rule(number, id=f"SIM-FR-{number}9",
+                           statement="A debit that receives no answer in time MUST be sent again once.")])
+        clash = self.spec_request(number, "Two rules that cannot both be obeyed", files)
+        jobs = self.jobs(clash)
+        self.status("S12", "two complete rules that contradict each other: the specification check has nothing missing",
+                    SPECS, "success", jobs.get(SPECS, jobs.get("", {})).get("status", "missing"))
+        job = jobs.get(REVIEW, {})
+        log = self.job_log(self.pid, job["id"]) if job.get("id") else ""
+        wanted = ("possible contradiction", f"SIM-FR-{number} ", f"SIM-FR-{number}9 ")
+        named = [word.strip() for word in wanted if word in log]
+        self.record("S13", "the model's review lists the pair as a possible contradiction, with both rules",
+                    "lists both rules", "lists both rules" if len(named) == 3 else "lists " + (", ".join(named) or "nothing"),
+                    len(named) == 3)
+        allowed = job.get("allow_failure") is True
+        self.record("S14", "the review ends with a warning and cannot stop the merge request",
+                    f"{REVIEW} failed, allowed to fail",
+                    f"{REVIEW} {job.get('status', 'missing')}, {'allowed to fail' if allowed else 'NOT allowed to fail'}",
+                    job.get("status") == "failed" and allowed)
+
     def release(self) -> None:
         """One release line from product to a customer's production: release, deliver, fix, patch."""
         tool, rm, lead, dev, rid = self.releases, self.release_manager, self.lead, self.developer, self.run_id
@@ -649,6 +679,7 @@ class Simulation:
             if only in (None, "specs"):
                 self.specs()
                 self.spec_relations()
+                self.spec_review()
             if only in (None, "release"):
                 self.release()
         finally:
