@@ -1,3 +1,7 @@
 ---
 matrix_docker_keyring: /etc/apt/keyrings/docker.asc
 matrix_docker_repository: https://download.docker.com/linux/ubuntu
+matrix_docker_daemon_file: /etc/docker/daemon.json
+# Set from docker_network in the topology; empty leaves Docker's own ranges untouched.
+matrix_docker_network: {}
+matrix_docker_ranges: []

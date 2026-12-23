@@ -72,10 +72,11 @@
   ansible.builtin.command:
     argv: [docker, compose, --project-directory, "{{ matrix_openproject_root }}", -f, "{{ matrix_openproject_compose_file }}", up, -d]
   register: matrix_openproject_up
+  # the seeder runs once and exits, so every `up` starts it again; that alone is not a change.
   changed_when: >-
-    'Started' in (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
-    or 'Created' in (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
-    or 'Recreated' in (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
+    (matrix_openproject_up.stderr ~ matrix_openproject_up.stdout)
+    | regex_findall('(?:Container|Network|Volume)\s+"?([^\s"]+)"?\s+(?:Started|Created|Recreated)')
+    | reject('search', 'seeder') | list | length > 0
   no_log: true
 
 - name: Wait for OpenProject to answer

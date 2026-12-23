@@ -17,6 +17,12 @@
           - "'docker-ce' in matrix_docker_versions"
         fail_msg: "applications/catalog.yml has no host_packages.docker versions."
 
+    # The address ranges Docker may use, where the environment names them (docker_network in
+    # the topology). Written before Docker is installed so that a new machine starts with them.
+    - name: Docker address ranges
+      ansible.builtin.include_tasks: address_ranges.yml
+      when: matrix_docker_network | default({}) | length > 0
+
     - name: Create apt keyring directory
       ansible.builtin.file:
         path: /etc/apt/keyrings
@@ -61,3 +67,11 @@
         name: docker
         enabled: true
         state: started
+
+    # New ranges take effect when Docker restarts: its bridge moves, and every container stops
+    # and starts again. A network a Compose project made earlier keeps its old addresses, so
+    # such a project is taken down (its data stays); its own role, later in this run, starts
+    # it again on a network from the new ranges.
+    - name: Move Docker to its address ranges
+      ansible.builtin.include_tasks: move_networks.yml
+      when: matrix_docker_network | default({}) | length > 0

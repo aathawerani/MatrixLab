@@ -54,7 +54,18 @@ cd ~/matrixlab && bash scripts/lab/build.sh
 
 On a network that blocks outside DNS servers the VM cannot resolve names. `bash
 scripts/lab/dns.sh office <address>` points it at that network's own server (and remembers the
-address on the VM); `bash scripts/lab/dns.sh home` goes back to the public ones.
+address on the VM); `bash scripts/lab/dns.sh home` goes back to the public ones. A rebuild
+from the clean checkpoint loses the saved address; give it again, or start the proof run with
+`MATRIX_LAB_DNS=<address>`, which saves it.
+
+The script also checks the containers, because the VM resolving names is not enough: pipeline
+jobs and the applications run in containers. It stops with an explanation when the DNS server's
+address lies inside one of Docker's own networks, and it asks a container to resolve a name
+when an image that can is on the machine. The lab keeps Docker in `10.251.0.0/16`
+(`docker_network` in `environments/hyperv/lab/topology.yml`), away from the `172.16.0.0/12`
+and `192.168.0.0/16` addresses that office and home networks use; if a network you meet uses
+`10.251.x.x`, choose another range there and run `bash scripts/lab/build.sh`
+(`documentation/topology-model.md`, "The addresses Docker uses on the machines").
 
 To build and prove everything in one run (about an hour, lab only: it applies without asking
 and writes simulation data), use `bash scripts/lab/prove.sh` instead of the last command. It

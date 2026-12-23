@@ -45,6 +45,8 @@ network() {
   # A runtime DNS setting is lost whenever the network service restarts; set it before each stage.
   [ -z "${MATRIX_LAB_DNS:-}" ] || sudo resolvectl dns "${MATRIX_LAB_DNS_IF:-eth0}" "$MATRIX_LAB_DNS"
 }
+# Remember the address for scripts/lab/dns.sh office: a machine rebuilt from clean has lost it.
+[ -z "${MATRIX_LAB_DNS:-}" ] || printf '%s\n' "$MATRIX_LAB_DNS" > "$HOME/.matrix-lab-dns"
 
 sudo -v
 ( while sudo -n true 2>/dev/null; do sleep 60; done ) &

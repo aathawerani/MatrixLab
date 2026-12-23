@@ -52,6 +52,33 @@ in the git-ignored `generated/` directory.
 `caddy:` options (`bind`, `tls`, `redirect_http`, `hsts_apps`) are described in
 `configuration/roles/caddy/README.md`. `tls: acme` on a loopback-only `bind` is rejected.
 
+## The addresses Docker uses on the machines
+
+Left to itself Docker takes `172.17.0.0/16` for its bridge and the networks after it, one for
+each Compose project. That is harmless until a machine sits on a network that uses those
+addresses: a container then looks for such an address on Docker's own network and never
+reaches it. One DNS server there is enough to stop every pipeline job at its first download,
+while the machine itself still resolves names.
+
+An environment that needs to names the ranges in its topology:
+
+```yaml
+docker_network:
+  bridge: 10.251.0.1/24                        # the bridge's own address, with its network
+  pools:
+  - {base: 10.251.128.0/17, size: 24}          # one /24 from here for each Compose project
+```
+
+The renderer refuses ranges that overlap `network.cidr`, a node's address or each other. An
+environment that does not name them keeps Docker's defaults, and its machines are not touched.
+
+Setting or changing them is not a quiet change. On the next run the Docker role writes them
+into `/etc/docker/daemon.json` (other settings in that file are kept), restarts Docker, which
+stops and starts every container on the machine, and takes down each Compose project whose
+network is outside the ranges; the project's own role, later in the same run, starts it again
+on a network from the new ranges. Data volumes are not removed. Run the whole playbook, not a
+part of it, or what was taken down stays down.
+
 ## Validation (errors stop the run)
 
 - An application placed twice, or an unknown application.

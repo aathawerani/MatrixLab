@@ -1,0 +1,34 @@
+---
+# Writes the address ranges Docker may use into its daemon settings. Other settings already in
+# the file are kept. Registers matrix_docker_daemon_written; the caller restarts Docker.
+- name: Create the Docker settings directory
+  ansible.builtin.file:
+    path: "{{ matrix_docker_daemon_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Look for Docker daemon settings that are already there
+  ansible.builtin.stat:
+    path: "{{ matrix_docker_daemon_file }}"
+  register: matrix_docker_daemon_stat
+
+- name: Read the Docker daemon settings that are already there
+  ansible.builtin.slurp:
+    src: "{{ matrix_docker_daemon_file }}"
+  register: matrix_docker_daemon_now
+  when: matrix_docker_daemon_stat.stat.exists
+
+- name: Set Docker's address ranges
+  ansible.builtin.copy:
+    dest: "{{ matrix_docker_daemon_file }}"
+    content: "{{ matrix_docker_daemon_kept | combine(matrix_docker_network) | to_nice_json(indent=2) }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    matrix_docker_daemon_kept: >-
+      {{ ((matrix_docker_daemon_now.content | b64decode | trim) or '{}') | from_json
+         if matrix_docker_daemon_stat.stat.exists else {} }}
+  register: matrix_docker_daemon_written

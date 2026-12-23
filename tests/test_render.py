@@ -457,9 +457,6 @@ class PlaybookOrder(unittest.TestCase):
         self.assertEqual(set(hosts), set(order))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class Stage3RoleStructure(unittest.TestCase):
     def test_postgresql_role_has_explicit_approval_gate(self):
@@ -994,3 +991,107 @@ class HyperVLab(unittest.TestCase):
         names = [p["name"] for p in plays]
         self.assertLess(names.index("Docker"), names.index("PostgreSQL"))
         self.assertEqual(plays[names.index("Docker")]["roles"], ["docker"])
+
+
+class DockerAddressRanges(unittest.TestCase):
+    """An environment may name the ranges Docker uses, so that they stay clear of the networks
+    its machines sit on; an environment that says nothing keeps Docker's own."""
+
+    def render(self, wanted):
+        topo = copy.deepcopy(LAB)
+        topo.pop("docker_network", None)
+        if wanted is not None:
+            topo["docker_network"] = wanted
+        return render_topology(topo)[0]["host_vars"]["matrix-vm01"]
+
+    def refused(self, wanted):
+        with self.assertRaises(R.TopologyError) as ctx:
+            self.render(wanted)
+        return str(ctx.exception)
+
+    def test_the_lab_keeps_docker_away_from_its_own_network_and_from_dockers_defaults(self):
+        import ipaddress
+        vm = render_topology(copy.deepcopy(LAB))[0]["host_vars"]["matrix-vm01"]
+        self.assertEqual(vm["matrix_docker_network"], {"bip": "10.251.0.1/24",
+                                                       "default-address-pools": [{"base": "10.251.128.0/17", "size": 24}]})
+        self.assertEqual(vm["matrix_docker_ranges"], ["10.251.0.0/24", "10.251.128.0/17"])
+        for used in ("10.250.10.0/24", "172.16.0.0/12", "192.168.0.0/16"):     # the lab, Docker's defaults, home and office
+            for mine in vm["matrix_docker_ranges"]:
+                self.assertFalse(ipaddress.ip_network(mine).overlaps(ipaddress.ip_network(used)), (mine, used))
+
+    def test_an_environment_that_names_none_leaves_docker_alone(self):
+        vm = self.render(None)
+        self.assertEqual((vm["matrix_docker_network"], vm["matrix_docker_ranges"]), ({}, []))
+        for name in ("environments/gcp/reference/topology.yml", "environments/gcp/development/topology.yml"):
+            self.assertNotIn("docker_network", yaml.safe_load((REPO / name).read_text()), name)
+
+    def test_ranges_that_would_cut_the_machines_off_are_refused(self):
+        pools = [{"base": "10.251.128.0/17", "size": 24}]
+        self.assertIn("overlaps network.cidr", self.refused({"bridge": "10.250.10.129/25", "pools": pools}))
+        self.assertIn("overlaps network.cidr", self.refused({"bridge": "10.251.0.1/24", "pools": [{"base": "10.250.0.0/16", "size": 24}]}))
+        self.assertIn("overlaps docker_network.bridge", self.refused({"bridge": "10.251.128.1/24", "pools": pools}))
+        self.assertIn("pools[2]", self.refused({"bridge": "10.251.0.1/24", "pools": pools + [{"base": "10.251.200.0/24", "size": 24}]}))
+
+    def test_what_is_not_an_address_range_is_refused_by_name(self):
+        pools = [{"base": "10.251.128.0/17", "size": 24}]
+        for bridge in ("10.251.0.0/24", "10.251.0.255/24", "10.251.0.1", "bridge0", "fd00::1/64"):
+            self.assertIn("docker_network.bridge must be", self.refused({"bridge": bridge, "pools": pools}), bridge)
+        for pool in ({"base": "10.251.128.0/17"}, {"base": "10.251.128.0/17", "size": 16}, {"base": "10.251.128.1/17", "size": 24},
+                     {"base": "10.251.128.0/17", "size": 30}, "10.251.128.0/17"):
+            self.assertIn("docker_network.pools[1] must be", self.refused({"bridge": "10.251.0.1/24", "pools": [pool]}), pool)
+        for wanted in ({"bridge": "10.251.0.1/24"}, {"pools": pools}, {"bridge": "10.251.0.1/24", "pools": pools, "dns": ["1.1.1.1"]}, "auto"):
+            self.assertIn("docker_network needs bridge", self.refused(wanted), wanted)
+
+    def test_the_role_sets_the_ranges_only_where_they_are_named_and_keeps_other_settings(self):
+        role = REPO / "configuration/roles/docker"
+        main = yaml.safe_load((role / "tasks/main.yml").read_text())[0]["block"]
+        named = {task["name"]: task for task in main}
+        for name in ("Docker address ranges", "Move Docker to its address ranges"):
+            self.assertEqual(named[name]["when"], "matrix_docker_network | default({}) | length > 0")
+        order = [task["name"] for task in main]
+        self.assertLess(order.index("Docker address ranges"), order.index("Install pinned Docker packages"))
+        self.assertGreater(order.index("Move Docker to its address ranges"), order.index("Enable and start Docker"))
+        write = (role / "tasks/address_ranges.yml").read_text()
+        self.assertIn("matrix_docker_daemon_kept | combine(matrix_docker_network)", write)
+        move = yaml.safe_load((role / "tasks/move_networks.yml").read_text())
+        self.assertEqual(move[0]["when"], "matrix_docker_daemon_written is changed")       # no restart without a change
+        self.assertEqual(move[2]["ansible.builtin.command"]["argv"], ["docker", "compose", "-p", "{{ item }}", "down"])
+        defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+        self.assertEqual((defaults["matrix_docker_network"], defaults["matrix_docker_ranges"]), ({}, []))
+
+    def test_which_networks_must_move(self):
+        sys.path.insert(0, str(REPO / "configuration/roles/docker/files"))
+        import networks_outside as N
+
+        def network(name, subnet, project=None, driver="bridge"):
+            return {"Name": name, "Driver": driver, "Labels": {"com.docker.compose.project": project} if project else {},
+                    "IPAM": {"Config": [{"Subnet": subnet}] if subnet else []}}
+
+        allowed = ["10.251.0.0/24", "10.251.128.0/17"]
+        found = N.outside([network("bridge", "172.17.0.0/16"), network("host", None, driver="host"),
+                           network("zammad_default", "172.19.0.0/16", "zammad"),
+                           network("zammad_other", "172.20.0.0/16", "zammad"),
+                           network("nextcloud_default", "10.251.130.0/24", "nextcloud"),
+                           network("byhand", "172.30.0.0/16"), network("v6", "fd00::/64", "six"),
+                           network("overlay", "172.31.0.0/16", "swarm", driver="overlay")], allowed)
+        self.assertEqual(found, {"projects": ["zammad"], "others": ["byhand"]})
+        self.assertEqual(N.outside([network("nextcloud_default", "10.251.130.0/24", "nextcloud")], allowed),
+                         {"projects": [], "others": []})
+
+
+class RunOnceContainersAreNotAChange(unittest.TestCase):
+    """`up` starts a container that runs once and exits every time; a second build must not call that a change."""
+
+    def test_the_two_roles_with_such_a_container_leave_it_out_of_what_counts(self):
+        for path, once in (("openproject/tasks/bundled.yml", "seeder"), ("zammad/tasks/main.yml", "zammad-init")):
+            tasks = yaml.safe_load((REPO / "configuration/roles" / path).read_text())
+            start = next(t for t in tasks if str(t.get("name", "")).startswith("Start ") and t["name"].endswith(" services"))
+            rule = start["changed_when"]
+            self.assertIn(f"reject('search', '{once}')", rule, path)
+            self.assertIn("(?:Started|Created|Recreated)", rule, path)
+            template = "compose.bundled.yaml.j2" if "openproject" in path else "compose.yaml.j2"
+            self.assertIn(f"  {once}:", (REPO / "configuration/roles" / path.split("/")[0] / "templates" / template).read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -58,6 +58,81 @@ class TopologyError(Exception):
     pass
 
 
+def docker_network(topo: dict) -> tuple[dict, list[str]]:
+    """The address ranges Docker may use on this environment's machines, and what is wrong with them.
+
+    Left to itself Docker takes 172.17.0.0/16 for its bridge and the networks after it for every
+    Compose project. Where the machines sit on a network that uses those addresses (a DNS server
+    there is enough), containers cannot reach it: to them the address is on the bridge. An
+    environment that needs to names its own ranges:
+
+        docker_network:
+          bridge: 10.251.0.1/24                        # the bridge's own address and its network
+          pools: [{base: 10.251.128.0/17, size: 24}]   # one /24 from here for each Compose project
+    """
+    wanted = topo.get("docker_network")
+    if wanted is None:
+        return {}, []
+    errors: list[str] = []
+    if not isinstance(wanted, dict) or set(wanted) - {"bridge", "pools"} or not wanted.get("bridge") or not wanted.get("pools"):
+        return {}, ["docker_network needs bridge (an address with its prefix, like 10.251.0.1/24) and pools "
+                    "(a list of {base, size}), and nothing else"]
+    taken: list[tuple[str, ipaddress.IPv4Network]] = []
+    try:
+        bridge = ipaddress.ip_interface(str(wanted["bridge"]))
+        if bridge.version != 4 or bridge.ip in (bridge.network.network_address, bridge.network.broadcast_address) \
+                or bridge.network.prefixlen > 30:
+            raise ValueError
+        taken.append(("docker_network.bridge", bridge.network))
+    except ValueError:
+        errors.append(f"docker_network.bridge must be the bridge's own IPv4 address with its prefix, like 10.251.0.1/24, "
+                      f"got {wanted['bridge']!r}")
+        bridge = None
+    pools = []
+    for number, pool in enumerate(wanted["pools"] if isinstance(wanted["pools"], list) else [None], 1):
+        try:
+            base = ipaddress.ip_network(str(pool["base"]))
+            size = pool["size"]
+            if base.version != 4 or isinstance(size, bool) or not isinstance(size, int) or not base.prefixlen <= size <= 28:
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            errors.append(f"docker_network.pools[{number}] must be {{base: <IPv4 network>, size: <prefix of each network, "
+                          f"from the base's own up to 28>}}, got {pool!r}")
+            continue
+        taken.append((f"docker_network.pools[{number}]", base))
+        pools.append({"base": str(base), "size": size})
+    for index, (name, network) in enumerate(taken):
+        for other_name, other in taken[:index]:
+            if network.overlaps(other):
+                errors.append(f"{name} ({network}) overlaps {other_name} ({other})")
+    # Docker must stay clear of what the machines themselves use, or they stop reaching each other.
+    used = []
+    cidr = (topo.get("network") or {}).get("cidr")
+    try:
+        used += [("network.cidr", ipaddress.ip_network(cidr))] if cidr else []
+    except ValueError:
+        pass                                             # reported by the network checks
+    for key, node in (topo.get("nodes") or {}).items():
+        try:
+            used.append((f"nodes.{key}.private_ip", ipaddress.ip_network(str(node.get("private_ip")))))
+        except ValueError:
+            pass
+    for name, network in taken:
+        for used_name, there in used:
+            if network.version == there.version and network.overlaps(there):
+                errors.append(f"{name} ({network}) overlaps {used_name} ({there}); choose a range the machines do not use")
+    if errors or bridge is None:
+        return {}, errors
+    return {"bip": str(bridge), "default-address-pools": pools}, []
+
+
+def docker_ranges(daemon: dict) -> list[str]:
+    """Every network Docker may use under these daemon settings: the bridge's, then the pools."""
+    if not daemon:
+        return []
+    return [str(ipaddress.ip_interface(daemon["bip"]).network), *(pool["base"] for pool in daemon["default-address-pools"])]
+
+
 def load_yaml(path: Path) -> dict:
     with path.open() as fh:
         return yaml.safe_load(fh) or {}
@@ -90,6 +165,7 @@ def validate(topo: dict, catalog: dict, sizing: dict) -> list[str]:
             errors.append(f"app_settings.{app}.database must be bundled or external, got {db_mode!r}")
         if db_mode == BUNDLED and not (apps.get(app) or {}).get("supports_bundled_database"):
             errors.append(f"app_settings.{app}.database: {app} has no bundled database")
+    errors += docker_network(topo)[1]
     cidr = (topo.get("network") or {}).get("cidr")
     net = None
     if cidr:
@@ -318,6 +394,9 @@ def resolve(topo: dict, catalog: dict, sizing: dict) -> dict:
             "matrix_extend_root_lvm": bool(node.get("extend_root_lvm", False)),
             "matrix_docker_required": any(needs_docker(a, apps, settings) for a in local_apps),
             "matrix_docker_versions": docker_versions,
+            # What goes into Docker's daemon settings, and the same ranges as plain networks.
+            "matrix_docker_network": docker_network(topo)[0],
+            "matrix_docker_ranges": docker_ranges(docker_network(topo)[0]),
             "matrix_versions": {a: apps[a].get("version") for a in local_apps},
             "matrix_images": {a: apps[a].get("image") for a in local_apps if apps[a].get("image")},
             "matrix_image_digests": {a: apps[a].get("observed_digest") for a in local_apps

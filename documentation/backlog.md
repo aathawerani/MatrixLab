@@ -115,6 +115,12 @@ itself, within seconds of the event, and nothing built so far has to change.
 - **The model's review, further.** It compares every rule of a changed file, not only the rules
   that changed; comparing against the target branch would ask fewer questions. The model server
   has no sign-in and relies on the private network. Larger models have not been measured.
+- **Docker's address ranges on the real environment.** The lab names its own
+  (`docker_network`, 23 December 2026) because an office network used Docker's default
+  addresses and no pipeline job could resolve a name. The real environment's machines keep
+  Docker's defaults. Naming ranges there restarts Docker and every application on each
+  machine, so it is done only if its network turns out to use `172.17.0.0/16` and the
+  networks after it, and then in an agreed window.
 - **The support desk and its email** run on the lab only. On the real environment they wait
   for more machines; email then needs a real shared mailbox.
 

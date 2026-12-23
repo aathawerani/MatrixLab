@@ -1,0 +1,28 @@
+---
+# After address_ranges.yml: makes Docker and what runs on it use the ranges.
+- name: Restart Docker with the new address ranges
+  ansible.builtin.systemd_service:
+    name: docker
+    state: restarted
+  when: matrix_docker_daemon_written is changed
+
+- name: Find networks outside Docker's address ranges
+  ansible.builtin.script:
+    cmd: "networks_outside.py {{ matrix_docker_ranges | join(' ') }}"
+    executable: python3
+  register: matrix_docker_outside
+  changed_when: false
+
+- name: Take down Compose projects whose network is outside the ranges
+  ansible.builtin.command:
+    argv: [docker, compose, -p, "{{ item }}", down]
+  loop: "{{ (matrix_docker_outside.stdout | from_json).projects }}"
+  changed_when: true
+
+- name: Report networks outside the ranges that no Compose project owns
+  ansible.builtin.debug:
+    msg: >-
+      These Docker networks are outside the ranges of docker_network and were left as they are,
+      because no Compose project owns them:
+      {{ (matrix_docker_outside.stdout | from_json).others | join(', ') }}
+  when: (matrix_docker_outside.stdout | from_json).others | length > 0

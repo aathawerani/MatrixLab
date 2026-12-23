@@ -95,10 +95,11 @@
   ansible.builtin.command:
     argv: [docker, compose, --project-directory, "{{ matrix_zammad_root }}", -f, "{{ matrix_zammad_compose_file }}", up, -d]
   register: matrix_zammad_up
+  # zammad-init runs once and exits, so every `up` starts it again; that alone is not a change.
   changed_when: >-
-    'Started' in (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
-    or 'Created' in (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
-    or 'Recreated' in (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
+    (matrix_zammad_up.stderr ~ matrix_zammad_up.stdout)
+    | regex_findall('(?:Container|Network|Volume)\s+"?([^\s"]+)"?\s+(?:Started|Created|Recreated)')
+    | reject('search', 'zammad-init') | list | length > 0
   no_log: true
 
 - name: Wait for Zammad to answer
