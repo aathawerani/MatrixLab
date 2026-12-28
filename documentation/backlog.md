@@ -4,7 +4,7 @@ The list of what was decided but not built yet, kept so that nothing agreed on t
 by the time its turn comes. Each item says what exists today, so that the later piece replaces
 a manual step and does not reinvent it. Newest decisions are added here when they are made.
 
-Last brought up to date: 22 December 2026.
+Last brought up to date: 28 December 2026.
 
 Built since this list was started, and so no longer on it: roles and status rules in OpenProject,
 stories and features placed by their ID, the compulsory fields in the same place on every form
@@ -23,10 +23,28 @@ proves it with scenarios S12 to S14 (`gitlab/simulate.py --only specs`).
 | # | What | State today |
 |---|---|---|
 | 4 | **Bugs created from failing acceptance tests.** A test named after an acceptance test of a specification fails on the main branch: one bug appears under the user story that owns that test, and is reused while it stays open | Not built. The specification format already ties every acceptance test to a story |
-| 6 | **The same gates for all code**, whoever or whatever wrote it: a change names a task's work package and its specification, stays inside the paths the task allows, and does not edit a protected acceptance test to make it pass | Merge request rules exist (`documentation/gitlab-operating-policy.md`); since 21 December 2026 they no longer ask whether a change was AI-assisted: the `ai_assisted` line and the `ai::` labels are gone, and `allowed_paths` holds any merge request that lists it. Still to build: the task's specification named and checked, protected acceptance tests |
+| 6 | **The same gates for all code**, whoever or whatever wrote it: a change names a task's work package and its specification, stays inside the paths the task allows, and does not edit a protected acceptance test to make it pass | Merge request rules exist (`documentation/gitlab-operating-policy.md`); since 21 December 2026 they no longer ask whether a change was AI-assisted: the `ai_assisted` line and the `ai::` labels are gone, and `allowed_paths` holds any merge request that lists it. Still to build: the task's specification named and checked, protected acceptance tests. Agreed on 28 December 2026: code may implement only rules whose status is `accepted`; a rule that is still `proposed` holds the merge request |
 | 7 | **Static analysis and secret scanning (SAST), then dependency scanning and a component list (SCA)**, before any deployment work | Not built |
 | 8 | **Architecture rules that fail the build** | Not built |
 | 9 | Packaging, deployment to test machines, dynamic testing (DAST) | Not started; no deployment machines yet |
+
+Agreed on 28 December 2026 and not built, after reading PDD Kit (Proof-Driven Development Kit, a
+research prototype from Microsoft Research and GitHub Next, MIT licence,
+`github.com/githubnext/pdd-kit` at commit `b5f39dd`). What MatrixLab takes from it, what it
+already had, and what does not fit:
+
+| What | Decided | Where it comes from |
+|---|---|---|
+| **A glossary for each product**: every term with its meaning and the words to avoid for it. Read by people, by whichever model drafts a specification and by the `spec-review` job; a rule that uses an avoided word is found by a text search, without a model | To build first. It is the vocabulary half of the relations between rules: two rules can be recognised as being about the same thing only when they use the same words. One of the local model's two false alarms on 22 December came from reading "rejected" as a kind of "no answer" | The shared language of a domain is from domain-driven design (Evans). The list of words to avoid, written for agents as well as people, is PDD Kit's |
+| **Only accepted rules are implemented** | Part of item 6 above | MatrixLab's own statuses; PDD Kit's "ready to prove" asks the same question |
+| **A review record for a specification.** Before a rule is proposed, two reviewers that do not see each other's findings challenge it: one for what is unclear, missing or undefined, one for contradictions and for behaviour that meets the words and defeats the intent. Every finding names a concrete situation. The reviews are done outside the pipeline (today by two different models, by hand); the reviewer fills in a fixed format, which is kept beside the specification, and the pipeline checks the format: two reviewers named, every finding decided by the rule's decision owner | To build after the glossary, as a gate: a merge request that adds or changes a rule cannot merge without a complete record. The check proves that a record exists and is complete, not that the review was good | The two reviewers and their separate briefs are PDD Kit's. Automating them in the pipeline waits for a model that can do it inside the environment (item G below needs the same token) |
+| **Evidence labels on every rule, for each release**: Proven, Tested, Trusted (it rests on something nobody checks, such as a partner's behaviour), Not applicable, and a fifth of our own, No evidence yet, for an accepted rule whose test does not exist. Published with the release documents | After acceptance tests exist and report by their IDs. Kept apart from enforced, detected, trusted, which says how a rule about teams is upheld, not how well a claim is evidenced | The four labels are PDD Kit's; the fifth is a change of ours |
+| **Formal proofs in the pipeline** | Not now. PDD Kit proves Lean, Rust, TypeScript, C, C# and Go; a payment rule here will be in Java, which it does not cover, and it is a prototype that installs itself into coding agents. Reopen when a payment-critical rule lives in TypeScript, when a proof tool for Java has been evaluated, or to model one protocol (a debit's states) in TLA+, which proves the model and not the code | PDD Kit, as related work |
+
+Already in MatrixLab and not taken again: a specification is not loosened to make code pass
+(`AGENTS.md`, protected paths, the decision owner's approval), and specifications, decisions and
+architecture rules already have their own places (`docs/specs`, `docs/adr`, `docs/fitness`), so
+no second tree of plans and research is added.
 
 **For whoever rolls the local model out to a real environment.** Do not copy the lab's model.
 Read the machine's free memory and processors first and recommend the largest model that fits,
