@@ -75,6 +75,7 @@ spec-checks:
   variables:
     GIT_DEPTH: "1"
     MATRIX_TEAMS: '${teams_json}'
+    MATRIX_REVIEW_RECORD: '${review_record}'
   script:
     - pip install --quiet --disable-pip-version-check --root-user-action=ignore pyyaml
     - |

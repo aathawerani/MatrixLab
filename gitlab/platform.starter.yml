@@ -114,6 +114,12 @@ policy:
   # says in its log that it was used. Remove the entry when a second reviewer joins.
   # own_approval:
   #   - {person: <username>, paths: ["docs/specs/**"]}
+  # A rule that a merge request adds or changes must be covered by a review record beside its
+  # specification (<file>.review.yaml): two reviewers, one for gaps and one for contradictions,
+  # and the decision owner's decision on every finding. The reviews are done outside the
+  # pipeline; spec-checks refuses the merge request until the record is there and complete.
+  # Rules that are not touched need none. documentation/runbooks/reviewing-a-specification.md
+  # review_record: true
   # A local model compares the statements of related rules on a merge request and lists the
   # pairs that may contradict (the spec-review job). Advice only: it never stops a merge
   # request, and a model that does not answer is reported, not failed. `url` is the model

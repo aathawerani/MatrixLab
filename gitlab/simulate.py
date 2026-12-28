@@ -336,7 +336,8 @@ class Simulation:
                         "shown", "shown" if shown else "NOT SHOWN", shown)
 
     def spec_files(self, number: int, rules: list[dict] | None = None, story_parent: str | None = None,
-                   work_item: bool = True, extra: dict | None = None, dropped: bool = False) -> dict[str, str]:
+                   work_item: bool = True, extra: dict | None = None, dropped: bool = False,
+                   review: list | None | bool = True) -> dict[str, str]:
         """A feature specification in the form of docs/specs/README.md, with the roadmap index
         that goes with it: one epic, one feature, one user story with one acceptance test."""
         epic, feature, story, test = f"SIM-EP-{number}", f"SIM-F-{number}.01", f"SIM-US-{number}.01.01", f"SIM-AT-{number}"
@@ -364,7 +365,24 @@ class Simulation:
             listing["items"] = {epic: index[epic]}
             listing["rejected"] = {feature: {"work_item": number * 10 + 1, "type": "Feature"},
                                    story: {"work_item": number * 10 + 2, "type": "User story", "under": feature}}
-        return {"docs/specs/work-items.yaml": yaml.safe_dump(listing, sort_keys=False), path: text, **(extra or {})}
+        files = {"docs/specs/work-items.yaml": yaml.safe_dump(listing, sort_keys=False), path: text, **(extra or {})}
+        # Its review record, complete unless a scenario asks otherwise (False: none; a list: those entries).
+        if review is not False:
+            entries = self.review_of(rules) if review is True else review
+            files[path[:-len(".md")] + ".review.yaml"] = yaml.safe_dump({"reviews": entries}, sort_keys=False)
+        return files
+
+    def review_of(self, rules: list[dict], **change) -> list[dict]:
+        """One review of the rules, as docs/specs/README.md asks: two reviewers, a finding decided by the owner."""
+        covers = [rule["id"] for rule in rules if rule.get("id")]
+        finding = {"rule": covers[0] if covers else "?", "situation": "The partner answers one second after the time limit.",
+                   "decision": "dismissed", "decidedBy": self.owner or self.architect,
+                   "note": "A late answer is no answer; the rule already says so."}
+        entry = {"date": datetime.date.today().isoformat(), "covers": covers,
+                 "reviewers": [{"by": "reviewer-one", "brief": "gaps", "findings": [finding]},
+                               {"by": "reviewer-two", "brief": "contradictions", "findings": []}]}
+        entry.update(change)
+        return [{key: value for key, value in entry.items() if value is not None}]
 
     def spec_rule(self, number: int, **facts) -> dict:
         rule = {"id": f"SIM-FR-{number}", "statement": "A debit that receives no answer in time MUST be held. It MUST NOT be retried.",
@@ -494,6 +512,40 @@ class Simulation:
         said = f"SIM-F-{number}.01 was dropped from the roadmap" in log and "No specification is written for it" in log
         self.record("S16", "the job's log says the feature was dropped from the roadmap, and what to do",
                     "says it was dropped", "says it was dropped" if said else "not said", said)
+
+    def spec_record(self) -> None:
+        """A changed rule needs a review record, where the platform asks for one (policy.review_record)."""
+        if not (self.cfg.get("policy") or {}).get("review_record"):
+            self.out("\nNo review record is asked for (policy.review_record): it is not simulated")
+            return
+        self.out("\nThe review record (each waits for a pipeline)")
+        none = self.spec_request(9031, "A new rule without a review record", self.spec_files(9031, review=False))
+        rule = self.spec_rule(9032)
+        thin = self.review_of([rule])
+        thin[0]["reviewers"] = [{"by": "reviewer-one", "brief": "gaps", "findings": [
+            {"rule": rule["id"], "situation": "The partner answers late.", "decidedBy": self.agent}]}]
+        half = self.spec_request(9032, "A review by one reviewer, with a finding nobody decided", self.spec_files(9032, review=thin))
+        reworded = self.review_of([self.spec_rule(9033)], kind="wording", note="A comma, no change of meaning.", reviewers=None)
+        wording = self.spec_request(9033, "A change of wording only", self.spec_files(9033, review=reworded))
+        jobs = self.jobs(none)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        said = "SIM-FR-9031: review: this merge request adds it" in log
+        self.status("S21", "a new rule with no review record", SPECS, "failed", specs.get("status", "missing"))
+        self.record("S22", "the job's log names the rule and says what a review record needs", "named",
+                    "named" if said else "not named", said)
+        jobs = self.jobs(half)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        wanted = ("two different reviewers are needed", "nobody had the brief 'contradictions'", "decision: is None",
+                  f"decidedBy: '{self.agent}' may not decide")
+        named = [text for text in wanted if text in log]
+        self.status("S23", "a review by one reviewer, whose finding the agent decided and left without a decision",
+                    SPECS, "failed", specs.get("status", "missing"))
+        self.record("S24", "the job's log names each of the four faults", "names all four",
+                    "names all four" if len(named) == 4 else f"names {len(named)} of 4", len(named) == 4)
+        self.status("S25", "a rule recorded as reworded only, with a note and no reviewers", SPECS, "success",
+                    self.job_status(wording, SPECS))
 
     GLOSSARY = "docs/specs/glossary.yaml"
 
@@ -735,6 +787,7 @@ class Simulation:
                 self.spec_review()
                 self.spec_dropped()
                 self.spec_glossary()
+                self.spec_record()
             if only in (None, "release"):
                 self.release()
         finally:

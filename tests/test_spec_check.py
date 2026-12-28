@@ -169,6 +169,194 @@ class TheGlossary(unittest.TestCase):
         self.assertEqual(K.read_glossary(yaml.safe_dump(example))[2], ["held debit: see: 'reconciliation' is not a term of the glossary"])
 
 
+RECORD = FEATURE[:-3] + ".review.yaml"
+
+
+def finding(**facts):
+    return {"rule": "PAY-FR-0001", "situation": "The partner answers one second after the time limit.",
+            "decision": "changed", "decidedBy": TEAMS["security"][0], "note": "The rule now says a late answer is ignored.", **facts}
+
+
+def review(*findings, **facts):
+    entry = {"date": "2026-12-29", "covers": ["PAY-FR-0001"],
+             "reviewers": [{"by": "claude", "brief": "gaps", "findings": list(findings)},
+                           {"by": "chatgpt", "brief": "contradictions", "findings": []}], **facts}
+    return {key: value for key, value in entry.items() if value is not None}
+
+
+def record(*entries):
+    return yaml.safe_dump({"reviews": list(entries)}, sort_keys=False)
+
+
+class TheReviewRecord(unittest.TestCase):
+    """Where the platform asks for it, a rule that is added or changed has been reviewed by two,
+    and its owner has decided every finding. The pipeline checks the record, not the review."""
+
+    def owed(self, new_record=None, old_spec=None, old_record=None, new_spec=None, teams=TEAMS):
+        files = repo(**{FEATURE: new_spec or feature(), RECORD: new_record})
+        judged, _ = K.check_all(files, {FEATURE}, lambda path: False, teams, before={FEATURE: old_spec, RECORD: old_record})
+        return next(lines for path, lines, _ in judged if path == FEATURE)
+
+    def test_it_is_asked_for_only_where_the_platform_requires_it(self):
+        self.assertEqual(missing(repo(**{FEATURE: feature()})), [])                    # no `before`: not asked
+        self.assertEqual(len(self.owed()), 1)
+
+    def test_a_new_rule_and_a_changed_one_need_an_entry_added_with_them(self):
+        self.assertEqual(self.owed(), [
+            f"PAY-FR-0001: review: this merge request adds it, and no entry it adds to {RECORD} covers it. Two reviewers, "
+            "one for gaps and one for contradictions, and the owner's decision on each finding "
+            '(docs/specs/README.md, "The review record")'])
+        self.assertEqual(self.owed(record(review(finding()))), [])
+        # The rule was there and says something else now: the earlier review does not cover the change.
+        earlier = record(review(finding()))
+        before = feature(rules=[rule(statement="A debit that receives no answer MUST be held.")])
+        found = self.owed(earlier, old_spec=before, old_record=earlier)
+        self.assertEqual(len(found), 1)
+        self.assertIn("PAY-FR-0001: review: this merge request changes it", found[0])
+        both = record(review(finding()), review(date="2026-12-30"))
+        self.assertEqual(self.owed(both, old_spec=before, old_record=earlier), [])
+        # What a customer may vary is part of what the rule says.
+        varied = feature(rules=[rule(variesBy={"setting": "debit.answer_seconds", "bounds": "10 to 120"})])
+        self.assertEqual(len(self.owed(earlier, old_spec=feature(), old_record=earlier, new_spec=varied)), 1)
+
+    def test_a_rule_nobody_touched_owes_nothing(self):
+        same = feature()
+        self.assertEqual(self.owed(old_spec=same), [])
+        # Its owner or its status changed: the approval gate's business, not a new review.
+        moved = feature(rules=[rule(status="accepted", decisionOwner="architects")])
+        self.assertEqual(self.owed(old_spec=same, new_spec=moved), [])
+        # A second rule is added: only that one is owed.
+        two = feature(rules=[rule(), rule(id="PAY-FR-0002", statement="A held debit MUST be recorded.")])
+        found = self.owed(old_spec=same, new_spec=two)
+        self.assertEqual([line.split(":")[0] for line in found], ["PAY-FR-0002"])
+
+    def test_an_earlier_entry_is_not_judged_again_and_cannot_stand_in(self):
+        old = record({"date": "2026-01-01", "covers": ["PAY-FR-0001"], "reviewers": []})        # as it was approved then
+        self.assertEqual(self.owed(old, old_spec=feature(), old_record=old), [])
+        found = self.owed(old, old_record=old)                                                  # the rule is new here
+        self.assertEqual(len(found), 1)
+        self.assertIn("no entry it adds", found[0])
+
+    def test_two_different_reviewers_with_the_two_briefs(self):
+        one = review()
+        one["reviewers"] = [{"by": "claude", "brief": "gaps", "findings": []}, {"by": " Claude ", "brief": "gaps", "findings": []}]
+        self.assertEqual(self.owed(record(one)), [
+            "review of 2026-12-29: reviewers: two different reviewers are needed; 1 named",
+            "review of 2026-12-29: reviewers: nobody had the brief 'contradictions' (the two briefs are gaps and contradictions)"])
+        odd = review()
+        odd["reviewers"][1].update(brief="style", checked="everything")
+        del odd["reviewers"][0]["findings"]
+        found = self.owed(record(odd))
+        self.assertIn("review of 2026-12-29: chatgpt: brief: is 'style'; use gaps or contradictions", found)
+        self.assertIn("review of 2026-12-29: chatgpt: has checked; a reviewer is by, brief, findings", found)
+        self.assertIn("review of 2026-12-29: claude: findings: a list; write [] when nothing was found", found)
+
+    def test_every_finding_has_a_situation_and_the_owners_decision(self):
+        self.assertEqual(self.owed(record(review(finding(), finding(decision="dismissed", note="Out of scope.")))), [])
+        bad = finding(rule="PAY-FR-0009", situation=" ", decision="later", note=None, decidedBy="agent-coder", severity="high")
+        self.assertEqual(self.owed(record(review(bad))), [
+            "review of 2026-12-29: claude: finding 1: rule: names 'PAY-FR-0009', which this review does not cover",
+            "review of 2026-12-29: claude: finding 1: situation: the concrete situation in which the rule fails or is unclear",
+            "review of 2026-12-29: claude: finding 1: decision: is 'later'; the rule's owner writes changed or dismissed",
+            "review of 2026-12-29: claude: finding 1: note: what was changed, or why the finding is dismissed",
+            "review of 2026-12-29: claude: finding 1: decidedBy: 'agent-coder' may not decide for PAY-FR-0009; its decision "
+            f"owner does ({', '.join(sorted(TEAMS['architects']))})",
+            "review of 2026-12-29: claude: finding 1: has severity; a finding is rule, situation, decision, decidedBy, note"])
+        # The rule's owner is the team security: an architect may not decide for them, a member may.
+        outsider = next(p for p in TEAMS["architects"] if p not in TEAMS["security"])
+        found = self.owed(record(review(finding(decidedBy=outsider))))
+        self.assertEqual(found, [f"review of 2026-12-29: claude: finding 1: decidedBy: {outsider!r} may not decide for "
+                                 f"PAY-FR-0001; its decision owner does ({', '.join(sorted(TEAMS['security']))})"])
+        # While nobody owns the rule, an architect decides. Without the platform's teams, nobody is checked.
+        unowned = feature(rules=[rule(decisionOwner="unassigned")])
+        self.assertEqual(self.owed(record(review(finding(decidedBy=outsider))), new_spec=unowned), [])
+        self.assertEqual(self.owed(record(review(finding(decidedBy="anybody"))), teams={}), [])
+
+    def test_a_change_of_wording_needs_a_note_and_no_reviewers(self):
+        wording = {"date": "2026-12-29", "covers": ["PAY-FR-0001"], "kind": "wording", "note": "A comma."}
+        self.assertEqual(self.owed(record(wording)), [])
+        self.assertEqual(self.owed(record({**wording, "kind": "typo", "note": ""})), [
+            "review of 2026-12-29: kind: is 'typo'; the only kind is wording, for a change that alters no meaning",
+            "review of 2026-12-29: note: what was reworded, in a line"])
+        self.assertIn("has both kind: wording and reviewers", self.owed(record(review(kind="wording", note="x")))[0])
+
+    def test_what_is_wrong_with_the_record_itself_is_said(self):
+        self.assertEqual(self.owed("reviews: [unclosed"), [f"review: {RECORD} is not readable YAML (while parsing a flow sequence)"])
+        self.assertIn("has no list of reviews", self.owed("- a list\n")[0])
+        found = self.owed(record("words", {"date": "29 December", "covers": "PAY-FR-0001", "by": "claude"},
+                                 review(covers=["PAY-FR-0001", "PAY-FR-0007"])))
+        self.assertEqual(found, [
+            "review entry 1: is not an entry (date, covers, reviewers)",
+            "review of 29 December: date: the day of the review, as YYYY-MM-DD",
+            "review of 29 December: has by; an entry is date, covers, reviewers (or kind and note)",
+            "review of 29 December: covers: the IDs of the rules this review is about, as a list",
+            "review of 29 December: reviewers: two reviewers, each with by, brief and findings",
+            "review of 2026-12-29: covers: PAY-FR-0007 is not a rule or invariant of this file"])
+        # A date written without quotes is a date to YAML, and is one.
+        self.assertEqual(self.owed("reviews:\n" + yaml.safe_dump([review()]).replace("'2026-12-29'", "2026-12-29")), [])
+
+    def test_the_job_reads_the_target_branch_and_judges_a_record_changed_on_its_own(self):
+        calls = []
+
+        def get(base, path, header, ctx):
+            calls.append(path)
+            return {"pipeline": {"project_id": 7, "ref": "refs/merge-requests/12/head"}} if path == "/job" else {"target_branch": "release/1.0"}
+
+        def text(base, path, header, ctx):
+            calls.append(path)
+            return None if path.endswith("review.yaml/raw?ref=release%2F1.0") else "old"
+        env = {"CI_API_V4_URL": "https://gitlab.example/api/v4", "CI_JOB_TOKEN": "job", "MATRIX_GATE_TOKEN": "gate"}
+        self.assertEqual(K.texts_before(env, {FEATURE, RECORD}, get, text), {FEATURE: "old", RECORD: None})
+        quoted = "docs%2Fspecs%2FPAY-EP-01%2FPAY-F-01.01"
+        self.assertEqual(calls, ["/job", "/projects/7/merge_requests/12",
+                                 f"/projects/7/repository/files/{quoted}.md/raw?ref=release%2F1.0",
+                                 f"/projects/7/repository/files/{quoted}.review.yaml/raw?ref=release%2F1.0"])
+        self.assertEqual((K.review_path(FEATURE), K.spec_of_review(RECORD), K.spec_of_review("docs/specs/glossary.yaml")),
+                         (RECORD, FEATURE, None))
+        asked = []
+        originals = K.changed_paths, K.texts_before
+        K.changed_paths = lambda env: ({RECORD}, set())
+        K.texts_before = lambda env, paths: asked.append(paths) or {path: None for path in paths}
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                for path, body in repo(**{FEATURE: feature(), RECORD: record(review(finding()))}).items():
+                    (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / path).write_text(body)
+                lines = []
+                self.assertEqual(K.main({"MATRIX_TEAMS": json.dumps(TEAMS), "MATRIX_REVIEW_RECORD": "required"}, Path(tmp), lines.append), 0)
+                self.assertEqual(asked, [{FEATURE, RECORD}])
+                (Path(tmp) / RECORD).write_text(record(review(finding(decision=None))))
+                lines = []
+                self.assertEqual(K.main({"MATRIX_TEAMS": json.dumps(TEAMS), "MATRIX_REVIEW_RECORD": "required"}, Path(tmp), lines.append), 1)
+                self.assertIn("decision: is None", "\n".join(lines))
+                asked.clear()
+                self.assertEqual(K.main({"MATRIX_TEAMS": json.dumps(TEAMS)}, Path(tmp), lambda line: None), 0)     # not asked for
+                self.assertEqual(asked, [])
+        finally:
+            K.changed_paths, K.texts_before = originals
+
+
+class TheReviewRunbook(unittest.TestCase):
+    def test_its_examples_are_records_the_pipeline_accepts_and_the_guide_shows_the_same_form(self):
+        text = (REPO / "documentation/runbooks/reviewing-a-specification.md").read_text()
+        part = text.split("## 5. The record", 1)[1].split("## 6.", 1)[0]
+        full, wording = (block.split("```", 1)[0] for block in part.split("```yaml\n")[1:3])
+        guide = (REPO / "gitlab/skeleton/docs/specs/README.md").read_text().split("## The review record", 1)[1]
+        teams = {**TEAMS, "security": ["ari"]}
+        two = feature(rules=[rule(), rule(id="PAY-FR-0002", statement="A held debit MUST be recorded.")])
+        for example in (full, "reviews:\n" + wording, guide.split("```yaml\n", 1)[1].split("```", 1)[0]):
+            files = repo(**{FEATURE: two, RECORD: example})
+            judged, _ = K.check_all(files, {FEATURE}, lambda path: False, teams, before={FEATURE: None, RECORD: None})
+            owed = [line for line in judged[0][1] if "review" in line and "PAY-FR-0002: review: this merge request adds" not in line]
+            self.assertEqual(owed, [], example)
+        # Each brief asks for exactly what a reviewer writes into the record.
+        for brief in K.BRIEFS:
+            asked = text.split(f"> brief: {brief}", 1)[0].rsplit("```yaml", 1)[1] + text.split(f"> brief: {brief}", 1)[1].split("```", 1)[0]
+            self.assertIn("> by: <", asked)
+            self.assertIn(">   - rule: <ID>\n>     situation: <", asked)
+        self.assertIn("policy.review_record: true", text)
+
+
 class TheGlossaryRunbook(unittest.TestCase):
     def test_its_example_is_a_glossary_the_pipeline_accepts_and_its_brief_asks_for_the_same_form(self):
         text = (REPO / "documentation/runbooks/product-glossary.md").read_text()

@@ -136,6 +136,12 @@ policy:
   # request, and a model that does not answer is reported, not failed. `url` is the model
   # server as pipeline jobs reach it (the `ollama` application), `name` the model it serves.
   # Which model suits a machine: configuration/roles/ollama/README.md.
+  # A rule that a merge request adds or changes must be covered by a review record beside its
+  # specification (<file>.review.yaml): two reviewers, one for gaps and one for contradictions,
+  # and the decision owner's decision on every finding. The reviews are done outside the
+  # pipeline; spec-checks refuses the merge request until the record is there and complete.
+  # Rules that are not touched need none. documentation/runbooks/reviewing-a-specification.md
+  review_record: true
   review_model:
     url: http://10.250.10.11:11434
     name: qwen3.5:4b

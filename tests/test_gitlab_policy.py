@@ -333,6 +333,7 @@ class GeneratedPipeline(unittest.TestCase):
         values = {"announce_script": announce.replace("\n", "\n" + " " * 6),
                   "review_script": review.replace("\n", "\n" + " " * 6),
                   "model_url": "http://10.250.10.11:11434", "model_name": "qwen3.5:4b", "model_max_pairs": "40",
+                  "review_record": "required",
                   "spec_script": spec.replace("\n", "\n" + " " * 6),
                   "image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
                   "own_approval_json": json.dumps([{"person": "ari", "paths": ["docs/**"]}]),
@@ -398,6 +399,17 @@ class GeneratedPipeline(unittest.TestCase):
         lines = []
         self.assertEqual(REVIEW.main([], {"MATRIX_MODEL_URL": "", "MATRIX_MODEL_NAME": ""}, lines.append), 0)
         self.assertIn("No local model is configured", lines[0])
+
+    def test_the_specification_job_is_told_whether_a_review_record_is_required(self):
+        _, pipeline = self.render()
+        self.assertEqual(pipeline["spec-checks"]["variables"]["MATRIX_REVIEW_RECORD"], "required")
+        self.assertNotIn("MATRIX_REVIEW_RECORD", pipeline["spec-review"]["variables"])
+        main = re.sub(r" +", " ", (REPO / "gitlab/opentofu/main.tf").read_text())
+        # Off unless the platform file says true: an environment switches it on when its people know the form.
+        self.assertIn('review_record = try(local.cfg.policy.review_record, false) == true ? "required" : ""', main)
+        self.assertIn("review_record = local.review_record", main)
+        self.assertIn('if (env.get("MATRIX_REVIEW_RECORD") or "").strip() == "required":',
+                      (GITLAB / "policy" / "spec_check.py").read_text())
 
     def test_the_documents_password_is_never_printed_by_a_preview(self):
         source = (REPO / "gitlab/opentofu/main.tf").read_text()
@@ -542,7 +554,9 @@ class FakeLab:
         files = self.contents[self.mrs[iid]["source_branch"]]
         lines = []
         changed = {path for path in files if SPEC.is_spec(path) or path in (SPEC.INDEX, SPEC.GLOSSARY)}
-        code = SPEC.report(*SPEC.check_all(files, changed, lambda path: path in files, self.teams), out=lines.append)
+        # None of the simulation's files is on main: every rule is new. Asked for only where the platform requires it.
+        before = {path: None for path in files} if (self.cfg.get("policy") or {}).get("review_record") else None
+        code = SPEC.report(*SPEC.check_all(files, changed, lambda path: path in files, self.teams, before=before), out=lines.append)
         return code, "\n".join(lines)
 
     def api(self, user):
@@ -706,7 +720,7 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 21)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 26)])
         self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
@@ -720,7 +734,7 @@ class SimulationScenarios(unittest.TestCase):
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
                            job_log=lambda pid, job: lab.job_log(job))
         self.assertEqual(sim.run("specs"), 0, "\n".join(lines))
-        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)] + [f"S{n}" for n in range(15, 21)])
+        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)] + [f"S{n}" for n in range(15, 26)])
         self.assertIn("No local model is configured", "\n".join(lines))
 
     def test_a_review_that_could_stop_a_merge_request_or_finds_nothing_is_caught(self):

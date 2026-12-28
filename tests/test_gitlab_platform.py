@@ -492,6 +492,10 @@ class ConfigurationValidation(unittest.TestCase):
         self.load(model(good))
         self.load(model({**good, "url": "https://models.acme.example", "name": "qwen3.5:9b", "max_pairs": 100}))
         self.load(lambda cfg: cfg["policy"].pop("review_model"))                   # it is optional
+        self.load(lambda cfg: cfg["policy"].pop("review_record"))                  # and so is the review record
+        with self.assertRaises(P.ConfigError) as ctx:
+            self.load(lambda cfg: cfg["policy"].__setitem__("review_record", "yes"))
+        self.assertIn("policy.review_record is true or false", str(ctx.exception))
         cases = [
             (model({**good, "url": "10.250.10.11:11434"}), "review_model.url must be the address"),
             (model({**good, "url": "http://x' y"}), "review_model.url must be the address"),
@@ -535,8 +539,12 @@ class StarterFile(unittest.TestCase):
         # The model server's address belongs to one environment: the example names the lab's,
         # the starter names none until its own is known.
         self.assertNotIn("review_model", self.cfg["policy"])
-        self.assertEqual(self.cfg["policy"], {k: v for k, v in self.example["policy"].items() if k != "review_model"})
+        # A review record for every changed rule is switched on per environment, once people know the form.
+        self.assertNotIn("review_record", self.cfg["policy"])
+        self.assertEqual(self.cfg["policy"], {k: v for k, v in self.example["policy"].items()
+                                              if k not in ("review_model", "review_record")})
         self.assertIn("# review_model:", self.path.read_text())
+        self.assertIn("# review_record: true", self.path.read_text())
         self.assertEqual(set(self.cfg["teams"]), set(self.example["teams"]))
 
     def test_it_applies_to_an_empty_gitlab_and_creates_only_structure(self):

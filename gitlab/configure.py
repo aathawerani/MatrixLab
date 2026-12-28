@@ -213,6 +213,8 @@ def load_config(path: Path) -> dict:
                           'for example ["docs/specs/**"]')
         elif any(c in p for p in paths for c in "'\\\n"):
             errors.append(f"policy.own_approval {person}: a path may not contain a quote, a backslash or a line break")
+    if not isinstance(policy.get("review_record", False), bool):
+        errors.append("policy.review_record is true or false")
     model = policy.get("review_model")
     if model is not None:
         if not isinstance(model, dict) or set(model) - {"url", "name", "max_pairs"}:

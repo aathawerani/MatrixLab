@@ -164,6 +164,40 @@ for two different terms, or `see` names a term that is not there.
 A rule that uses a word to avoid is not refused: it gets a note naming the term. A word search
 cannot tell "client" the customer from "client certificate", so a person reads the note.
 
+## The review record
+
+Before a rule is proposed, two reviewers challenge it, without seeing each other's findings:
+one looks for **gaps** (what the rule leaves open), one for **contradictions** (what it says
+that cannot hold). Every finding names a rule and one concrete situation. The rule's decision
+owner then decides each finding: the rule is `changed`, or the finding is `dismissed`, with a
+note. All of it is kept beside the specification, in a file of the same name ending in
+`.review.yaml`:
+
+```yaml
+reviews:
+  - date: 2026-12-29
+    covers: [PAY-FR-0001]
+    reviewers:
+      - by: claude
+        brief: gaps
+        findings:
+          - rule: PAY-FR-0001
+            situation: The partner answers one second after the time limit.
+            decision: changed
+            decidedBy: ari
+            note: The rule now says a late answer is ignored.
+      - by: chatgpt
+        brief: contradictions
+        findings: []
+```
+
+A correction that alters no meaning needs no reviewers: an entry with `date`, `covers`,
+`kind: wording` and a `note`.
+
+Where the company has switched it on, a merge request that adds or changes a rule (its
+statement, or what a customer may vary) is refused until an entry added in the same merge
+request covers that rule and is complete. Rules nobody touched need nothing.
+
 ## Open points
 
 `[NEEDS CLARIFICATION D-<number>: ...]` marks a point a decision owner must settle. The number

@@ -344,6 +344,13 @@ keeps a glossary (`docs/specs/glossary.yaml`): one meaning for each term, and th
 for it. A change to it is approved like a specification. The pipeline refuses a faulty glossary
 and notes, without refusing, a rule that uses a word to avoid.
 
+Before a rule is proposed it is challenged by two reviewers who do not see each other's
+findings, one looking for what it leaves open and one for what cannot hold. What they found,
+and what the rule's decision owner decided on each finding, is kept beside the specification.
+Where the platform asks for it (`policy.review_record`), a merge request that adds or changes a
+rule cannot merge without that record. The pipeline checks that the record is complete; whether
+the review was good is the owner's judgement.
+
 Whether two rules contradict each other in what they say is not something a check can decide.
 A local model is asked, and its answer is advice (`spec-review`): it lists the pairs of related
 rules that may contradict, with its reason, in the job's log, and the job ends with a warning.

@@ -31,6 +31,13 @@ Anything missing fails the job, so the merge request cannot merge. Things only a
 judge are listed as notes. A merge request that breaks a specification it does not itself
 touch (it removes an acceptance test a rule relies on) is refused as well.
 
+Where the platform asks for it (`policy.review_record`), a rule that the merge request adds
+or changes must be covered by a review record: `<specification>.review.yaml` beside the file,
+with an entry added in the same merge request that names two reviewers, one who looked for
+gaps and one who looked for contradictions, and for every finding a concrete situation and
+what the rule's decision owner decided. The reviews are done outside the pipeline; this job
+checks that the record is there and complete, not that the review was good.
+
 A rule whose statement uses a word the glossary says to avoid gets a note naming the term to
 use. It is a note and not a refusal: a word search cannot tell "client" the customer from
 "client certificate".
@@ -44,12 +51,14 @@ Needs Python 3 and PyYAML.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
 import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -59,6 +68,9 @@ SPEC_DIR, DELTA_DIR = "docs/specs/", "customer/specs/deltas/"
 INDEX, DECISIONS, SUPERSEDED = "docs/specs/work-items.yaml", "docs/decisions.md", "docs/adr/SUPERSEDED.md"
 GLOSSARY = "docs/specs/glossary.yaml"
 GLOSSARY_KEYS = ("term", "means", "avoid", "see")
+REVIEW_SUFFIX = ".review.yaml"
+BRIEFS = ("gaps", "contradictions")          # what each of the two reviewers looked for
+DECISIONS_ON_A_FINDING = ("changed", "dismissed")
 FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", re.S)
 YAML_BLOCK = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 STORY = re.compile(r"^###[ \t]+([A-Z][A-Z0-9]*-US-[\d.]+)\b(.*)$", re.M)
@@ -294,6 +306,163 @@ class Repository:
             return None
         spec, entry, kind = found
         return str(entry.get("status") or (spec.facts or {}).get("status") or "accepted") if kind == "rule" else "accepted"
+
+
+# ------------------------------------------------------------------ the review record
+
+def review_path(spec_path: str) -> str:
+    return spec_path[:-len(".md")] + REVIEW_SUFFIX
+
+
+def spec_of_review(path: str) -> str | None:
+    """The specification a review record belongs to, or None if the path is no review record."""
+    spec = path[:-len(REVIEW_SUFFIX)] + ".md" if path.endswith(REVIEW_SUFFIX) else None
+    return spec if spec and is_spec(spec) else None
+
+
+def said_by(spec: Spec) -> dict[str, str]:
+    """What each rule and invariant of a file says: its statement and what a customer may vary.
+    A change to either is a change to the rule; a change of owner or status is not."""
+    found = {}
+    for entry in [*spec.rules, *spec.invariants]:
+        if isinstance(entry.get("id"), str):
+            found[entry["id"]] = json.dumps([" ".join(str(entry.get("statement") or "").split()), entry.get("variesBy")],
+                                            sort_keys=True, default=str)
+    return found
+
+
+def review_entries(text: str | None) -> tuple[list, str | None]:
+    """(the entries of a review record, what is wrong with the file as a whole)."""
+    if text is None:
+        return [], None
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return [], f"is not readable YAML ({str(exc).splitlines()[0]})"
+    entries = data.get("reviews") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return [], "has no list of reviews; it starts with `reviews:` and one entry per review (docs/specs/README.md)"
+    return entries, None
+
+
+def may_decide(spec: Spec, rule: str, teams: dict[str, list[str]]) -> set[str] | None:
+    """Who may decide a finding on a rule: its decision owner, a member of the owning team, or
+    an architect while nobody owns it. None when the platform's teams are not known here."""
+    if not teams:
+        return None
+    entry = next((e for e in [*spec.rules, *spec.invariants] if e.get("id") == rule), {})
+    owner = entry.get("decisionOwner") or (spec.facts or {}).get("decisionOwner")
+    if isinstance(owner, str) and owner in teams:
+        return set(teams[owner])
+    people = {member for members in teams.values() for member in members}
+    if isinstance(owner, str) and owner in people:
+        return {owner}
+    return set(teams.get("architects") or [])
+
+
+def check_review_entry(spec: Spec, entry, number: int, teams: dict[str, list[str]]) -> tuple[set[str], list[str]]:
+    """One entry of a review record: (the rules it covers, what is wrong with it)."""
+    if not isinstance(entry, dict):
+        return set(), [f"review entry {number}: is not an entry (date, covers, reviewers)"]
+    when = entry.get("date")
+    label = f"review of {when}: " if isinstance(when, (str, datetime.date)) and str(when).strip() else f"review entry {number}: "
+    wrong: list[str] = []
+    if isinstance(when, datetime.datetime) or not (isinstance(when, datetime.date)
+                                                   or (isinstance(when, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", when.strip()))):
+        wrong.append(f"{label}date: the day of the review, as YYYY-MM-DD")
+    extra = sorted(set(entry) - {"date", "covers", "reviewers", "kind", "note"})
+    if extra:
+        wrong.append(f"{label}has {', '.join(extra)}; an entry is date, covers, reviewers (or kind and note)")
+    known = said_by(spec)
+    covers = [str(name) for name in as_list(entry.get("covers")) if isinstance(name, str)]
+    if not covers or not isinstance(entry.get("covers"), list):
+        wrong.append(f"{label}covers: the IDs of the rules this review is about, as a list")
+    for name in covers:
+        if name not in known:
+            wrong.append(f"{label}covers: {name} is not a rule or invariant of this file")
+    if "kind" in entry:
+        if entry.get("kind") != "wording":
+            wrong.append(f"{label}kind: is {entry.get('kind')!r}; the only kind is wording, for a change that alters no meaning")
+        if not filled(entry.get("note")) or not isinstance(entry.get("note"), str):
+            wrong.append(f"{label}note: what was reworded, in a line")
+        if "reviewers" in entry:
+            wrong.append(f"{label}has both kind: wording and reviewers; a reworded rule needs no reviewers, a changed one needs two")
+        return set(covers), wrong
+    reviewers = entry.get("reviewers")
+    if not isinstance(reviewers, list) or not all(isinstance(r, dict) for r in reviewers):
+        wrong.append(f"{label}reviewers: two reviewers, each with by, brief and findings")
+        return set(covers), wrong
+    names = {" ".join(str(r.get("by")).lower().split()) for r in reviewers if filled(r.get("by"))}
+    if len(names) < 2:
+        wrong.append(f"{label}reviewers: two different reviewers are needed; {len(names)} named")
+    for brief in BRIEFS:
+        if not any(r.get("brief") == brief for r in reviewers):
+            wrong.append(f"{label}reviewers: nobody had the brief {brief!r} (the two briefs are {' and '.join(BRIEFS)})")
+    for reviewer in reviewers:
+        who = f"{label}{reviewer.get('by') if filled(reviewer.get('by')) else 'a reviewer without a name'}: "
+        if not filled(reviewer.get("by")):
+            wrong.append(f"{who}by: who or what did the review")
+        if reviewer.get("brief") not in BRIEFS:
+            wrong.append(f"{who}brief: is {reviewer.get('brief')!r}; use {' or '.join(BRIEFS)}")
+        extra = sorted(set(reviewer) - {"by", "brief", "findings"})
+        if extra:
+            wrong.append(f"{who}has {', '.join(extra)}; a reviewer is by, brief, findings")
+        findings = reviewer.get("findings")
+        if not isinstance(findings, list):
+            wrong.append(f"{who}findings: a list; write [] when nothing was found")
+            continue
+        for index, finding in enumerate(findings, 1):
+            at = f"{who}finding {index}: "
+            if not isinstance(finding, dict):
+                wrong.append(f"{at}is not a finding (rule, situation, decision, decidedBy, note)")
+                continue
+            rule = finding.get("rule")
+            if not isinstance(rule, str) or rule not in covers:
+                wrong.append(f"{at}rule: names {rule!r}, which this review does not cover")
+            if not isinstance(finding.get("situation"), str) or not finding["situation"].strip():
+                wrong.append(f"{at}situation: the concrete situation in which the rule fails or is unclear")
+            if finding.get("decision") not in DECISIONS_ON_A_FINDING:
+                wrong.append(f"{at}decision: is {finding.get('decision')!r}; the rule's owner writes "
+                             f"{' or '.join(DECISIONS_ON_A_FINDING)}")
+            if not isinstance(finding.get("note"), str) or not finding["note"].strip():
+                wrong.append(f"{at}note: what was changed, or why the finding is dismissed")
+            decider, allowed = finding.get("decidedBy"), may_decide(spec, rule, teams) if isinstance(rule, str) else None
+            if not filled(decider):
+                wrong.append(f"{at}decidedBy: who decided it")
+            elif allowed is not None and decider not in allowed:
+                wrong.append(f"{at}decidedBy: {decider!r} may not decide for {rule}; its decision owner does "
+                             f"({', '.join(sorted(allowed)) or 'nobody is named'})")
+            extra = sorted(set(finding) - {"rule", "situation", "decision", "decidedBy", "note"})
+            if extra:
+                wrong.append(f"{at}has {', '.join(extra)}; a finding is rule, situation, decision, decidedBy, note")
+    return set(covers), wrong
+
+
+def check_review(files: dict[str, str], spec: Spec, before: dict[str, str | None], teams: dict[str, list[str]]) -> list[str]:
+    """What this merge request owes the review record of one specification. `before` holds the
+    file and its record as they are on the target branch (None: not there)."""
+    path, record = spec.path, review_path(spec.path)
+    old = before.get(path)
+    was = said_by(Spec(path, old)) if old is not None else {}
+    now = said_by(spec)
+    owed = {name: ("adds" if name not in was else "changes") for name, said in now.items() if was.get(name) != said}
+    entries, broken = review_entries(files.get(record))
+    if broken:
+        return [f"review: {record} {broken}"]
+    earlier, _ = review_entries(before.get(record))
+    covered: set[str] = set()
+    wrong: list[str] = []
+    for number, entry in enumerate(entries, 1):
+        if entry in earlier:
+            continue                              # an earlier review: it stands as it was approved
+        covers, found = check_review_entry(spec, entry, number, teams)
+        covered |= covers
+        wrong += found
+    for name in sorted(set(owed) - covered):
+        wrong.append(f"{name}: review: this merge request {owed[name]} it, and no entry it adds to {record} covers it. "
+                     "Two reviewers, one for gaps and one for contradictions, and the owner's decision on each finding "
+                     "(docs/specs/README.md, \"The review record\")")
+    return wrong
 
 
 # ------------------------------------------------------------------ one file
@@ -610,7 +779,7 @@ def check_delta(repo: Repository, spec: Spec) -> list[tuple[str, set[str]]]:
 # ------------------------------------------------------------------ the whole repository
 
 def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str, list[str]],
-              deleted: set[str] | frozenset = frozenset()):
+              deleted: set[str] | frozenset = frozenset(), before: dict[str, str | None] | None = None):
     """Every specification in the repository is read; the ones this merge request touches are
     judged in full. One it does not touch is judged only for what this merge request did to
     it: an acceptance test it removed, a rule it changed or took away that another relies on.
@@ -636,7 +805,9 @@ def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str,
         if spec.kind == "delta":
             wrong += check_delta(repo, spec)
         if path in changed:
-            judged.append((path, missing + [message for message, _ in wrong], notes))
+            # The review record is asked for only where the platform requires it (`before` is given).
+            owed = check_review(files, spec, before, teams) if before is not None and spec.kind != "delta" else []
+            judged.append((path, missing + [message for message, _ in wrong] + owed, notes))
             continue
         caused = [message for message, involved in wrong
                   if (involved - {path}) & touched or ("(gone)" in involved and spec_deleted)]
@@ -683,6 +854,34 @@ def api_get(base: str, path: str, header: tuple[str, str], ctx):
             return json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"specification check: GET {path.split('?')[0]} -> HTTP {exc.code}") from None
+
+
+def api_text(base: str, path: str, header: tuple[str, str], ctx) -> str | None:
+    """A file's text, or None where it does not exist."""
+    request = urllib.request.Request(base.rstrip("/") + path)
+    request.add_header(*header)
+    try:
+        with urllib.request.urlopen(request, context=ctx, timeout=60) as response:
+            return response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise SystemExit(f"specification check: GET {path.split('?')[0]} -> HTTP {exc.code}") from None
+
+
+def texts_before(env: dict, paths: set[str], get=api_get, text=api_text) -> dict[str, str | None]:
+    """Each of the files as it is on the branch the merge request goes into (None: not there)."""
+    ctx = ssl.create_default_context()
+    ca_file = env.get("CI_SERVER_TLS_CA_FILE")
+    if ca_file and os.path.exists(ca_file):
+        ctx.load_verify_locations(cafile=ca_file)
+    base, gate = env["CI_API_V4_URL"], ("PRIVATE-TOKEN", env["MATRIX_GATE_TOKEN"])
+    job = get(base, "/job", ("JOB-TOKEN", env["CI_JOB_TOKEN"]), ctx)
+    number = re.match(r"^refs/merge-requests/(\d+)/", job["pipeline"]["ref"]).group(1)
+    project = f"/projects/{job['pipeline']['project_id']}"
+    target = urllib.parse.quote(get(base, f"{project}/merge_requests/{number}", gate, ctx)["target_branch"], safe="")
+    return {path: text(base, f"{project}/repository/files/{urllib.parse.quote(path, safe='')}/raw?ref={target}", gate, ctx)
+            for path in sorted(paths)}
 
 
 def changed_paths(env: dict, get=api_get) -> tuple[set[str], set[str]]:
@@ -739,7 +938,13 @@ def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
         return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
 
     wanted = {p for p in changed if is_spec(p) or p in (INDEX, GLOSSARY)}
-    judged, old = check_all(read_files(root), wanted, exists, teams, deleted)
+    # A review record changed on its own is judged with the specification it belongs to.
+    wanted |= {spec for spec in map(spec_of_review, changed) if spec and (root / spec).is_file()}
+    before = None
+    if (env.get("MATRIX_REVIEW_RECORD") or "").strip() == "required":
+        specs = {p for p in wanted if is_spec(p)}
+        before = texts_before(env, specs | {review_path(p) for p in specs})
+    judged, old = check_all(read_files(root), wanted, exists, teams, deleted, before)
     return report(judged, old, out)
 
 

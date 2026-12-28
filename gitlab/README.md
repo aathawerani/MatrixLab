@@ -100,6 +100,16 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   the term, because a word search cannot tell two uses of a word apart. The `spec-review` job
   gives the model the meaning of each term the two rules use. How a glossary is written, with a
   brief to hand to whoever writes it: `documentation/runbooks/product-glossary.md`.
+- With `policy.review_record: true`, `spec-checks` also asks for a review record. A rule that a
+  merge request adds or changes (its statement, or what a customer may vary) must be covered by
+  an entry, added in the same merge request, of `<specification>.review.yaml`: two reviewers
+  with different names, one with the brief `gaps` and one with `contradictions`, and on every
+  finding a concrete situation and the decision of somebody who may decide for that rule (its
+  owning team; an architect while it is `unassigned`). A change of wording only is recorded as
+  `kind: wording` with a note. Rules nobody touched need no record, and an entry approved
+  earlier is not judged again. The reviews themselves are done outside the pipeline; the job
+  proves a record is there and complete, not that the review was good. The briefs for the two
+  reviewers: `documentation/runbooks/reviewing-a-specification.md`.
 - One more job gives advice and can stop nothing. `spec-review` runs when a merge request
   changes a specification and `spec-checks` has nothing missing: a local model reads each
   changed rule next to the rules it could meet (the invariants, the rules of its feature, what
