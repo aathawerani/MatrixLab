@@ -98,7 +98,8 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   or without a meaning, a word that is both a term and to be avoided, a word to avoid that
   points at two terms). A rule that uses a word to avoid is not refused; it gets a note naming
   the term, because a word search cannot tell two uses of a word apart. The `spec-review` job
-  gives the model the meaning of each term the two rules use.
+  gives the model the meaning of each term the two rules use. How a glossary is written, with a
+  brief to hand to whoever writes it: `documentation/runbooks/product-glossary.md`.
 - One more job gives advice and can stop nothing. `spec-review` runs when a merge request
   changes a specification and `spec-checks` has nothing missing: a local model reads each
   changed rule next to the rules it could meet (the invariants, the rules of its feature, what

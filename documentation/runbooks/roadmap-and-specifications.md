@@ -146,7 +146,10 @@ One merge request per feature, or a few related ones. For each feature specifica
   both taken from the index;
 - every `[NEEDS CLARIFICATION ...]` marker carries the number of its entry in
   `docs/decisions.md`;
-- every rule says MUST, MUST NOT or MAY.
+- every rule says MUST, MUST NOT or MAY;
+- the rules use the product's terms. The glossary (`docs/specs/glossary.yaml`) is written
+  from the specifications and goes in by a merge request of its own, before or with the
+  first of them: `documentation/runbooks/product-glossary.md`.
 
 The `spec-checks` job lists by name whatever is missing; nothing merges until the list is
 empty. `approval-gate` then needs an architect, the file's decision owner, the owner of each

@@ -169,6 +169,18 @@ class TheGlossary(unittest.TestCase):
         self.assertEqual(K.read_glossary(yaml.safe_dump(example))[2], ["held debit: see: 'reconciliation' is not a term of the glossary"])
 
 
+class TheGlossaryRunbook(unittest.TestCase):
+    def test_its_example_is_a_glossary_the_pipeline_accepts_and_its_brief_asks_for_the_same_form(self):
+        text = (REPO / "documentation/runbooks/product-glossary.md").read_text()
+        example = text.split("## 2. The file", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0]
+        terms, avoid, wrong = K.read_glossary(example)
+        self.assertEqual((wrong, len(terms), avoid["timeout"]), ([], 3, "no answer"))
+        brief = text.split("## 6. A brief", 1)[1].split("## 7.", 1)[0]
+        for field in K.GLOSSARY_KEYS:
+            self.assertRegex(brief, rf"(?m)^>   (- |  ){field}: [<\\[]")
+        self.assertIn("docs/specs/glossary.yaml", text)
+
+
 class FactsOnAFile(unittest.TestCase):
     def test_a_complete_feature_passes(self):
         files = repo(**{FEATURE: feature()})
