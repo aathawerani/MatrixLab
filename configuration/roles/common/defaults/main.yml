@@ -1,0 +1,4 @@
+---
+# Set from hold_service_restarts in the topology; false leaves the machine as Ubuntu set it up.
+matrix_hold_service_restarts: false
+matrix_needrestart_conf: /etc/needrestart/conf.d/90-matrix.conf

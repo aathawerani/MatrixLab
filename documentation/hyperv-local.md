@@ -58,6 +58,11 @@ address on the VM); `bash scripts/lab/dns.sh home` goes back to the public ones.
 from the clean checkpoint loses the saved address; give it again, or start the proof run with
 `MATRIX_LAB_DNS=<address>`, which saves it.
 
+The lab holds the service restarts that follow Ubuntu's automatic updates
+(`hold_service_restarts` in the topology): a few minutes after a boot an update used to restart
+GitLab, and whatever was running against it failed with "connection refused". Updates are
+still installed; restarting the VM now and then puts them into use.
+
 The script also checks the containers, because the VM resolving names is not enough: pipeline
 jobs and the applications run in containers. It stops with an explanation when the DNS server's
 address lies inside one of Docker's own networks, and it asks a container to resolve a name

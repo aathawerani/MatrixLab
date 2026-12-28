@@ -29,6 +29,34 @@
       - python3-apt
     state: present
 
+# Ubuntu's automatic updates run "needrestart" after installing packages, and unattended it
+# restarts every service that uses an updated library: GitLab, databases, Docker, at whatever
+# moment the update happens to run. An environment that sets hold_service_restarts keeps the
+# updates and takes the restarts into its own hands: needrestart lists what needs one
+# (`sudo needrestart`), and somebody restarts it when it suits.
+- name: Hold the service restarts that follow automatic updates
+  when: matrix_hold_service_restarts | default(false) | bool
+  block:
+    - name: Create the needrestart settings directory
+      ansible.builtin.file:
+        path: "{{ matrix_needrestart_conf | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Tell needrestart to list services, not restart them
+      ansible.builtin.copy:
+        dest: "{{ matrix_needrestart_conf }}"
+        content: |
+          # Managed by MatrixLab (configuration/roles/common, hold_service_restarts in the topology).
+          # 'l' lists the services that need a restart after an update; nothing is restarted
+          # automatically. Ubuntu's default here is 'a': restart them all at once.
+          $nrconf{restart} = 'l';
+        owner: root
+        group: root
+        mode: "0644"
+
 - name: Kernel settings required by applications placed on this host
   ansible.builtin.template:
     src: 90-matrix.conf.j2

@@ -11,6 +11,10 @@ network:
   switch: MatrixLab-Internal
   cidr: 10.250.10.0/24
   gateway: 10.250.10.1
+# Ubuntu installs updates by itself and then restarts every service that uses an updated
+# library. A few minutes after the VM boots that restarted GitLab under a running simulation.
+# With this, updates are still installed; what needs a restart is listed and waits for one.
+hold_service_restarts: true
 # Docker's own ranges, away from the lab's network and from the networks a laptop meets. Left
 # to its defaults Docker takes 172.17.0.0/16 and the networks after it; on an office network
 # that uses those addresses, containers (every pipeline job among them) could not reach its

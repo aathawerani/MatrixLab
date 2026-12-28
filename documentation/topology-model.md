@@ -79,6 +79,26 @@ network is outside the ranges; the project's own role, later in the same run, st
 on a network from the new ranges. Data volumes are not removed. Run the whole playbook, not a
 part of it, or what was taken down stays down.
 
+## Service restarts after automatic updates
+
+Ubuntu installs security updates by itself, and then its `needrestart` restarts every service
+that uses an updated library, at whatever moment the update runs: GitLab, a database, Docker.
+On the lab that restarted GitLab a few minutes after the VM had booted, under a running
+simulation.
+
+```yaml
+hold_service_restarts: true
+```
+
+With this the updates are still installed. What needs a restart afterwards is listed
+(`sudo needrestart` shows it) and waits until somebody restarts it or the machine. The role
+writes one file, `/etc/needrestart/conf.d/90-matrix.conf`, and changes nothing else. An
+environment that does not set it is left as Ubuntu set it up. A package that restarts its own
+service when it is upgraded still does.
+
+Holding restarts has a price: an updated library is not in use until the service restarts. So
+an environment that sets this also needs a time when restarts happen.
+
 ## Validation (errors stop the run)
 
 - An application placed twice, or an unknown application.

@@ -151,6 +151,12 @@ itself, within seconds of the event, and nothing built so far has to change.
 - **The model's review, further.** It compares every rule of a changed file, not only the rules
   that changed; comparing against the target branch would ask fewer questions. The model server
   has no sign-in and relies on the private network. Larger models have not been measured.
+- **Service restarts after automatic updates, on the real environment.** Ubuntu restarts
+  every service that uses a library an automatic update replaced, at the moment the update
+  runs. The lab holds those restarts since 28 December 2026 (`hold_service_restarts`). The
+  real environment does not set it, so its GitLab and databases can be restarted that way at
+  any hour. Setting it there needs the other half as well: an agreed time when services are
+  restarted, or the updates are installed and never used.
 - **Docker's address ranges on the real environment.** The lab names its own
   (`docker_network`, 23 December 2026) because an office network used Docker's default
   addresses and no pipeline job could resolve a name. The real environment's machines keep

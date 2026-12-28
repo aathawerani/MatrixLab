@@ -166,6 +166,8 @@ def validate(topo: dict, catalog: dict, sizing: dict) -> list[str]:
         if db_mode == BUNDLED and not (apps.get(app) or {}).get("supports_bundled_database"):
             errors.append(f"app_settings.{app}.database: {app} has no bundled database")
     errors += docker_network(topo)[1]
+    if not isinstance(topo.get("hold_service_restarts", False), bool):
+        errors.append(f"hold_service_restarts must be true or false, got {topo.get('hold_service_restarts')!r}")
     cidr = (topo.get("network") or {}).get("cidr")
     net = None
     if cidr:
@@ -392,6 +394,8 @@ def resolve(topo: dict, catalog: dict, sizing: dict) -> dict:
             "matrix_binds": binds,
             "matrix_sysctls": sysctls,
             "matrix_extend_root_lvm": bool(node.get("extend_root_lvm", False)),
+            # Automatic updates are installed, but services are restarted by people, not by the update.
+            "matrix_hold_service_restarts": topo.get("hold_service_restarts", False) is True,
             "matrix_docker_required": any(needs_docker(a, apps, settings) for a in local_apps),
             "matrix_docker_versions": docker_versions,
             # What goes into Docker's daemon settings, and the same ranges as plain networks.

@@ -1079,6 +1079,44 @@ class DockerAddressRanges(unittest.TestCase):
                          {"projects": [], "others": []})
 
 
+class ServiceRestartsAfterUpdates(unittest.TestCase):
+    """Ubuntu restarts services after an automatic update; an environment may hold those
+    restarts, and one that says nothing is left as Ubuntu set it up."""
+
+    def test_the_lab_holds_them_and_the_other_environments_are_not_touched(self):
+        vm = render_topology(copy.deepcopy(LAB))[0]["host_vars"]["matrix-vm01"]
+        self.assertIs(vm["matrix_hold_service_restarts"], True)
+        for name in ("environments/gcp/reference/topology.yml", "environments/gcp/development/topology.yml"):
+            topo = yaml.safe_load((REPO / name).read_text())
+            self.assertNotIn("hold_service_restarts", topo, name)
+            for host, host_vars in render_topology(topo)[0]["host_vars"].items():
+                self.assertIs(host_vars["matrix_hold_service_restarts"], False, host)
+
+    def test_only_true_or_false_is_accepted(self):
+        for value in ("yes", 1, ["gitlab"]):
+            topo = copy.deepcopy(LAB)
+            topo["hold_service_restarts"] = value
+            with self.assertRaises(R.TopologyError) as ctx:
+                render_topology(topo)
+            self.assertIn("hold_service_restarts must be true or false", str(ctx.exception))
+
+    def test_the_role_only_tells_needrestart_to_list_and_only_where_asked(self):
+        role = REPO / "configuration/roles/common"
+        tasks = yaml.safe_load((role / "tasks/main.yml").read_text())
+        hold = next(t for t in tasks if t.get("name") == "Hold the service restarts that follow automatic updates")
+        self.assertEqual(hold["when"], "matrix_hold_service_restarts | default(false) | bool")
+        written = hold["block"][-1]["ansible.builtin.copy"]
+        self.assertEqual(written["dest"], "{{ matrix_needrestart_conf }}")
+        settings = [line for line in written["content"].splitlines() if line and not line.startswith("#")]
+        self.assertEqual(settings, ["$nrconf{restart} = 'l';"])              # nothing else is changed
+        defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+        self.assertEqual(defaults, {"matrix_hold_service_restarts": False,
+                                    "matrix_needrestart_conf": "/etc/needrestart/conf.d/90-matrix.conf"})
+        text = (role / "tasks/main.yml").read_text()                          # updates themselves stay on
+        for word in ("unattended-upgrades", "apt-daily", "APT::Periodic"):
+            self.assertNotIn(word, text)
+
+
 class RunOnceContainersAreNotAChange(unittest.TestCase):
     """`up` starts a container that runs once and exits every time; a second build must not call that a change."""
 
