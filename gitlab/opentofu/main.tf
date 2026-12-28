@@ -162,7 +162,6 @@ locals {
     "docs/adr/README.md",
     "docs/fitness/README.md",
     "docs/specs/SPEC-000-example.md",
-    "docs/specs/glossary.yaml",
     "docs/adr/ADR-000-example.md",
     "docs/fitness/FF-000-example.md",
     "docs/decisions.md",

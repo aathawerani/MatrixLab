@@ -144,7 +144,8 @@ remove a rule whose authority is `regulation` or `product-invariant`.
 ## The glossary
 
 `docs/specs/glossary.yaml` holds the product's words: for each term its one meaning, the words
-to avoid for it, and related terms.
+to avoid for it, and related terms. A product starts without the file; the first merge request
+that needs a term adds it, in this form:
 
 ```yaml
 terms:

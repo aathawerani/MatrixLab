@@ -91,8 +91,10 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
     rule, fits the other rules, and names the roadmap items it is written for (the form is in
     `skeleton/docs/specs/README.md`); what is missing is listed by name in the job's log.
 - Each product has a glossary, `docs/specs/glossary.yaml`: for every term its one meaning, the
-  words to avoid for it, and related terms. It is seeded empty and changed through merge
-  requests like a specification. `spec-checks` refuses a faulty glossary (a term defined twice
+  words to avoid for it, and related terms. A product starts without the file; it is added and changed
+  through merge requests like a specification (it is not part of the skeleton: the tool cannot
+  add a file to a repository whose `main` is already closed to pushes, and an apply would fail
+  on every existing product). `spec-checks` refuses a faulty glossary (a term defined twice
   or without a meaning, a word that is both a term and to be avoided, a word to avoid that
   points at two terms). A rule that uses a word to avoid is not refused; it gets a note naming
   the term, because a word search cannot tell two uses of a word apart. The `spec-review` job

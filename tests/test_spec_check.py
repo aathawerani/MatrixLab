@@ -157,9 +157,12 @@ class TheGlossary(unittest.TestCase):
         files[FEATURE] = feature(rules=[rule(statement=fine)])
         self.assertEqual([line for line in notes(files) if "glossary" in line], [])
 
-    def test_the_job_judges_a_changed_glossary_and_the_skeleton_starts_with_an_empty_one(self):
-        seeded = (REPO / "gitlab/skeleton/docs/specs/glossary.yaml").read_text()
-        self.assertEqual(K.read_glossary(seeded), ([], {}, []))
+    def test_the_job_judges_a_changed_glossary_and_a_product_starts_without_one(self):
+        # Not in the skeleton: the tool cannot add a file to a repository whose main is closed
+        # to pushes, so a new skeleton file fails the apply for every product that exists.
+        self.assertFalse((REPO / "gitlab/skeleton/docs/specs/glossary.yaml").exists())
+        self.assertNotIn("glossary", (REPO / "gitlab/opentofu/main.tf").read_text())
+        self.assertEqual(K.read_glossary(None), ([], {}, []))
         self.assertIn("wanted = {p for p in changed if is_spec(p) or p in (INDEX, GLOSSARY)}", (REPO / "gitlab/policy/spec_check.py").read_text())
         guide = (REPO / "gitlab/skeleton/docs/specs/README.md").read_text()
         example = yaml.safe_load(guide.split("## The glossary", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0])

@@ -122,7 +122,11 @@ itself, within seconds of the event, and nothing built so far has to change.
   every environment (the numbers differ between installations, the IDs do not). Not urgent
   while the script exists; decide when it is in the way.
 - **A repository that exists is never brought up to a newer skeleton.** The tool seeds a
-  repository once. After every change to `gitlab/skeleton/`, existing products are updated by
+  repository once, before `main` is closed to pushes. A file added to `gitlab/skeleton/` later
+  cannot be created in a product that exists: the apply fails with "not allowed to push into
+  this branch" (seen on the lab on 28 December 2026, when the glossary was first put in the
+  skeleton and then taken out again). Until the tool can open a merge request, the skeleton
+  gets no new files. After every change to `gitlab/skeleton/`, existing products are updated by
   hand through a merge request (`gitlab/README.md`). Nothing lists which products are behind.
 - **The guide that travels with a roadmap file** is written outside this repository. It must
   say what the runbook says: load in place, never empty a project first
