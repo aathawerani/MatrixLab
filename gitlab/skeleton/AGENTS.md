@@ -8,6 +8,9 @@ Read this file first, every time.
    request as `allowed_paths`; the pipeline compares them with what you changed.
 3. If something is not specified, do not guess silently: add the assumption to
    `docs/decisions.md` and mention it in the merge request.
+4. Use the product's words. `docs/specs/glossary.yaml` gives each term one meaning and lists
+   the words to avoid for it: use the term, in specifications, code and messages alike. A
+   word you need that is not there is proposed as a new entry, not quietly introduced.
 
 ## Never
 - Never change a test under `tests/acceptance/` or `tests/architecture/` to make it pass.

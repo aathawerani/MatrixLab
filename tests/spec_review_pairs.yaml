@@ -7,6 +7,23 @@
 # Half contradict and half do not. The ones that do not are chosen to look alike: the same
 # subject with a further duty, neighbouring ranges, the same duty in scopes that never meet.
 # Everything here is fictional.
+#
+# `terms` is a small glossary in the form of docs/specs/glossary.yaml. The model is given the
+# meaning of each term a pair uses, as it is in a merge request; --plain asks without them, to
+# see what the glossary changes.
+terms:
+  - term: no answer
+    means: The partner sent nothing at all before the time limit passed. A rejection is an answer, not the lack of one.
+    avoid: [no response, timeout]
+  - term: rejected
+    means: The partner answered and refused the debit. A rejected debit was answered in time and is never held.
+    avoid: [declined]
+  - term: held
+    means: Kept by the product without being sent again, until reconciliation decides what becomes of it.
+    avoid: [parked, pending]
+  - term: refused
+    means: Not accepted by the product. A refused transfer is not sent, and no later step applies to it.
+    avoid: [blocked]
 pairs:
   # ---- these contradict
   - expect: contradiction

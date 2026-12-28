@@ -4,6 +4,7 @@
     python3 spec_review.py                  inside a merge request pipeline, in a checkout
     python3 spec_review.py --all [folder]   by hand: every rule of a checkout against its relatives
     python3 spec_review.py --pairs <file>   by hand: pairs whose answer is known, to measure a model
+                                            (add --plain to ask without the file's glossary)
 
 `spec_check.py` decides what can be decided: missing facts, broken links, a delta outside its
 bounds. Whether two statements contradict each other in what they say cannot be decided by a
@@ -23,6 +24,10 @@ is compared with what it could meet:
   - the other rules of its feature,
   - the rules it depends on, and the rules that depend on it,
   - the rules that vary by the same setting.
+
+With each question the model is given the product's own meaning of the words the two rules
+use, from the glossary (`docs/specs/glossary.yaml`), where there is one: a small model
+otherwise guesses what "held" or "rejected" means here, and guesses differently each time.
 
 Rules that are superseded or retired are left out, and so is a pair where one replaces the
 other (`supersedes`) or where the conflict is already recorded (`conflictsWith`).
@@ -47,6 +52,7 @@ from pathlib import Path
 import yaml
 
 SPEC_DIR, DELTA_DIR = "docs/specs/", "customer/specs/deltas/"
+GLOSSARY = "docs/specs/glossary.yaml"
 FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", re.S)
 YAML_BLOCK = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 VERDICT = re.compile(r"VERDICT\s*:\s*\**\s*(CONTRADICTION|CONSISTENT)\b", re.I)
@@ -57,7 +63,7 @@ DEFAULT_PAIRS, DEFAULT_SECONDS = 40, 180
 # The order matters. A small model asked for the verdict first guesses it and then argues for
 # its guess; asked to describe both rules first, it reaches the verdict from what it wrote.
 QUESTION = """You check two rules of a software product. They contradict only if there is one concrete situation in which obeying one rule forces breaking the other. A rule that adds a separate duty the other rule does not mention is not a contradiction. Rules for different scopes that never meet do not contradict.
-
+{words}
 Rule {a_id}{a_scope}: {a_statement}
 
 Rule {b_id}{b_scope}: {b_statement}
@@ -163,12 +169,46 @@ class NoAnswer(Exception):
     """The model could not be asked."""
 
 
-def question(a: dict, b: dict) -> str:
+def read_terms(source) -> list[dict]:
+    """The glossary's terms that can be used: [{term, means, avoid}]. What is wrong with the
+    glossary is spec_check's to say; an entry that cannot be read is left out here."""
+    try:
+        data = yaml.safe_load(source) if isinstance(source, str) else source
+    except yaml.YAMLError:
+        return []
+    found = []
+    for entry in (data.get("terms") if isinstance(data, dict) else None) or []:
+        if isinstance(entry, dict) and isinstance(entry.get("term"), str) and isinstance(entry.get("means"), str) \
+                and entry["term"].strip() and entry["means"].strip():
+            found.append({"term": " ".join(entry["term"].split()), "means": " ".join(entry["means"].split()),
+                          "avoid": [" ".join(w.split()) for w in as_list(entry.get("avoid")) if isinstance(w, str) and w.strip()]})
+    return found
+
+
+def words_used(terms: list[dict], *statements: str) -> str:
+    """The meaning of each glossary term the statements use, as lines for the question."""
+    text = " ".join(statements)
+
+    def said(word: str) -> bool:
+        inside = r"\s+".join(re.escape(part) for part in word.split())
+        return bool(re.search(r"(?<![\w-])" + inside + r"(?![\w-])", text, re.I))
+    lines = []
+    for entry in terms:
+        other = next((word for word in entry["avoid"] if said(word)), None)
+        if said(entry["term"]):
+            lines.append(f"- {entry['term']}: {entry['means']}")
+        elif other:
+            lines.append(f"- {other} (the product's term is {entry['term']}): {entry['means']}")
+    return ("\nWords as this product uses them:\n" + "\n".join(lines) + "\n") if lines else ""
+
+
+def question(a: dict, b: dict, terms: list[dict] | tuple = ()) -> str:
     def scope(rule: dict) -> str:
         value = rule.get("facts", {}).get("scope")
         return f" (scope: {value})" if isinstance(value, str) and value.strip() else ""
     return QUESTION.format(a_id=a["id"], a_scope=scope(a), a_statement=a["statement"],
-                           b_id=b["id"], b_scope=scope(b), b_statement=b["statement"])
+                           b_id=b["id"], b_scope=scope(b), b_statement=b["statement"],
+                           words=words_used(list(terms), a["statement"], b["statement"]))
 
 
 def ask_ollama(url: str, model: str, prompt: str, seconds: int) -> str:
@@ -205,7 +245,8 @@ def reason(answer: str) -> str:
 
 # ------------------------------------------------------------------ a merge request, or a checkout
 
-def review(rules: list[dict], changed: set[str] | None, ask, limit: int, out=print, clock=time.monotonic) -> int:
+def review(rules: list[dict], changed: set[str] | None, ask, limit: int, out=print, clock=time.monotonic,
+           terms: list[dict] | tuple = ()) -> int:
     pairs = pairs_for(rules, changed)
     if not pairs:
         out("No rule this merge request touches has a related rule to compare it with." if changed is not None
@@ -215,7 +256,7 @@ def review(rules: list[dict], changed: set[str] | None, ask, limit: int, out=pri
     started, findings, unclear, done = clock(), 0, 0, 0
     for a, b, why in pairs[:limit]:
         try:
-            answer = ask(question(a, b))
+            answer = ask(question(a, b, terms))
         except NoAnswer as exc:
             out(f"note     The review stopped after {done} of {min(len(pairs), limit)} pair(s): {exc}.")
             out("         Nothing is wrong with the merge request because of this. Tell whoever runs the platform.")
@@ -244,18 +285,22 @@ def review(rules: list[dict], changed: set[str] | None, ask, limit: int, out=pri
     return FOUND if findings else 0
 
 
-def measure(path: Path, ask, out=print, clock=time.monotonic) -> int:
+def measure(path: Path, ask, out=print, clock=time.monotonic, plain: bool = False) -> int:
     """Pairs whose answer is known: how often is this model right, and how long does it take?"""
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     pairs = data.get("pairs") if isinstance(data, dict) else None
     if not isinstance(pairs, list) or not pairs:
         raise SystemExit(f"specification review: {path} has no list of pairs")
+    terms = [] if plain else read_terms(data)
+    if terms:
+        out(f"With the meaning of {len(terms)} term(s) from the file's own glossary (--plain asks without them).")
+        out("")
     started, right, wrong = clock(), 0, []
     for number, pair in enumerate(pairs, 1):
         a, b = ({"id": side["id"], "statement": " ".join(str(side["statement"]).split()),
                  "facts": {"scope": side.get("scope")}} for side in (pair["a"], pair["b"]))
         try:
-            answer = ask(question(a, b))
+            answer = ask(question(a, b, terms))
         except NoAnswer as exc:
             out(f"Stopped at pair {number}: {exc}.")
             return NOT_DONE
@@ -311,6 +356,8 @@ def read_files(root: Path) -> dict[str, str]:
         for path in sorted((root / folder).rglob("*.md")) if (root / folder).is_dir() else []:
             if path.is_file():
                 files[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    if (root / GLOSSARY).is_file():
+        files[GLOSSARY] = (root / GLOSSARY).read_text(encoding="utf-8", errors="replace")
     return files
 
 
@@ -336,10 +383,11 @@ def main(argv: list[str] | None = None, env: dict | None = None, out=print, ask=
     out(f"Advisory review of rule statements by a local model ({model or 'stand-in'}). It never blocks a merge request.")
     out("")
     limit = number(env, "MATRIX_MODEL_MAX_PAIRS", DEFAULT_PAIRS)
-    if argv[:1] == ["--pairs"] and len(argv) == 2:
-        return measure(Path(argv[1]), ask, out)
+    if argv[:1] == ["--pairs"] and len(argv) in (2, 3) and argv[2:] in ([], ["--plain"]):
+        return measure(Path(argv[1]), ask, out, plain=argv[2:] == ["--plain"])
     if argv[:1] == ["--all"] and len(argv) <= 2:
-        return review(read_rules(read_files(Path(argv[1] if len(argv) == 2 else "."))), None, ask, limit, out)
+        files = read_files(Path(argv[1] if len(argv) == 2 else "."))
+        return review(read_rules(files), None, ask, limit, out, terms=read_terms(files.get(GLOSSARY, "")))
     if argv:
         raise SystemExit(__doc__.split("\n\n")[1])
     root = Path(env.get("CI_PROJECT_DIR") or ".")
@@ -351,7 +399,8 @@ def main(argv: list[str] | None = None, env: dict | None = None, out=print, ask=
     except (NoAnswer, urllib.error.URLError, OSError, KeyError, ValueError) as exc:
         out(f"note     The review was not done: which files changed could not be asked from GitLab ({exc}).")
         return NOT_DONE
-    return review(read_rules(read_files(root)), changed, ask, limit, out)
+    files = read_files(root)
+    return review(read_rules(files), changed, ask, limit, out, terms=read_terms(files.get(GLOSSARY, "")))
 
 
 if __name__ == "__main__":

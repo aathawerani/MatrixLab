@@ -125,6 +125,50 @@ class TheQuestionAndTheAnswer(unittest.TestCase):
         self.assertEqual(R.reason("One holds.  The other\nsends again.\nVERDICT: CONTRADICTION"), "One holds. The other sends again.")
 
 
+class TheProductsWords(unittest.TestCase):
+    TERMS = R.read_terms("""terms:
+  - term: no answer
+    means: The partner sent nothing before the time limit. A rejection is an answer.
+    avoid: [timeout]
+  - term: held
+    means: Kept without being sent again.
+  - {term: broken}
+  - just a word
+""")
+
+    def test_the_model_is_told_what_the_words_of_both_rules_mean_here(self):
+        a = {"id": "PAY-FR-0001", "statement": "A debit with no  answer MUST be Held.", "facts": {}}
+        b = {"id": "PAY-FR-0002", "statement": "A debit the partner rejects MUST be reported.", "facts": {}}
+        text = R.question(a, b, self.TERMS)
+        self.assertIn("Words as this product uses them:\n"
+                      "- no answer: The partner sent nothing before the time limit. A rejection is an answer.\n"
+                      "- held: Kept without being sent again.\n\nRule PAY-FR-0001:", text)
+        # A word to avoid is explained by the term it stands for; a term nobody used is not sent.
+        b["statement"] = "After a timeout the debit MUST be reported."
+        a["statement"] = "A withheld debit MUST be listed."
+        text = R.question(a, b, self.TERMS)
+        self.assertIn("- timeout (the product's term is no answer): The partner sent nothing", text)
+        self.assertNotIn("- held:", text)
+        self.assertEqual([t["term"] for t in self.TERMS], ["no answer", "held"])        # unreadable entries are left out
+        self.assertEqual(R.read_terms("terms: [unclosed"), [])
+
+    def test_without_a_glossary_the_question_is_as_before(self):
+        a = {"id": "A-FR-1", "statement": "A debit MUST be held.", "facts": {}}
+        self.assertNotIn("Words as this product uses them", R.question(a, a))
+        self.assertIn("never meet do not contradict.\n\nRule A-FR-1:", R.question(a, a))
+
+    def test_a_review_reads_the_glossary_of_the_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / FEATURE
+            path.parent.mkdir(parents=True)
+            path.write_text(ReviewOfAMergeRequest.FILES[FEATURE])
+            (Path(tmp) / R.GLOSSARY).write_text("terms:\n  - {term: held, means: Kept without being sent again.}\n")
+            ask = stand_in()
+            R.main(["--all", tmp], {}, lambda line: None, ask=ask)
+        self.assertTrue(all("- held: Kept without being sent again." in prompt for prompt in ask.asked if "held" in prompt))
+        self.assertTrue(any("Words as this product uses them" in prompt for prompt in ask.asked))
+
+
 class ReviewOfAMergeRequest(unittest.TestCase):
     FILES = {FEATURE: spec(rules=[rule("PAY-FR-0001", "A debit without an answer MUST be held. It MUST NOT be retried."),
                                   rule("PAY-FR-0002", "A debit without an answer MUST be sent again once."),
@@ -215,6 +259,16 @@ class PairsWithAKnownAnswer(unittest.TestCase):
             for side in (pair["a"], pair["b"]):
                 self.assertRegex(side["id"], r"^PAY-FR-\d{4}$")
                 self.assertTrue(re.search(r"\bMUST\b|\bMAY\b", side["statement"]), side["id"])
+
+    def test_the_pairs_carry_a_glossary_and_can_be_asked_without_it(self):
+        self.assertEqual([entry["term"] for entry in R.read_terms(PAIRS.read_text())], ["no answer", "rejected", "held", "refused"])
+        with_words, plain = stand_in(), stand_in()
+        lines = []
+        R.measure(PAIRS, with_words, lines.append, clock=lambda: 0)
+        self.assertIn("With the meaning of 4 term(s) from the file's own glossary", lines[0])
+        R.measure(PAIRS, plain, lambda line: None, clock=lambda: 0, plain=True)
+        self.assertTrue(any("Words as this product uses them" in prompt for prompt in with_words.asked))
+        self.assertFalse(any("Words as this product uses them" in prompt for prompt in plain.asked))
 
     def test_a_model_is_measured_against_them(self):
         contradicting = [(p["a"]["id"], p["b"]["id"]) for p in self.pairs if p["expect"] == "contradiction"]

@@ -141,6 +141,28 @@ A customer's differences are deltas in that customer's repository, under
 may modify a rule only inside that rule's `variesBy` bounds. It may not touch an invariant, nor
 remove a rule whose authority is `regulation` or `product-invariant`.
 
+## The glossary
+
+`docs/specs/glossary.yaml` holds the product's words: for each term its one meaning, the words
+to avoid for it, and related terms.
+
+```yaml
+terms:
+  - term: held debit
+    means: A debit that got no answer from the partner in time and waits for reconciliation.
+    avoid: [pending debit, stuck debit]
+    see: [reconciliation]
+```
+
+Two rules can be compared only when they use the same word for the same thing. So write rules
+in the glossary's terms, and add a term before a rule needs it. A change to the glossary is
+approved like a specification. The pipeline refuses a glossary in which a term is defined
+twice or has no meaning, a word is both a term and a word to avoid, a word is to be avoided
+for two different terms, or `see` names a term that is not there.
+
+A rule that uses a word to avoid is not refused: it gets a note naming the term. A word search
+cannot tell "client" the customer from "client certificate", so a person reads the note.
+
 ## Open points
 
 `[NEEDS CLARIFICATION D-<number>: ...]` marks a point a decision owner must settle. The number
@@ -153,6 +175,7 @@ names the entry of `docs/decisions.md` that holds the default until it is settle
   is not that item's, a user story that belongs to another feature, an acceptance test nobody
   defines, a rule replaced without being marked, a delta outside a rule's bounds. The merge
   request cannot merge until nothing is missing. Things only an owner can judge are notes.
+- A rule that uses a word the glossary says to avoid gets a note naming the term to use.
 - The `spec-review` job then gives advice. A model that runs inside the company reads each
   rule you changed next to the rules it could meet and lists the pairs that may contradict,
   with its reason. It ends with a warning and cannot stop the merge request. A model can be

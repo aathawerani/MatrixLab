@@ -95,6 +95,77 @@ def notes(files, path=FEATURE, **more):
     return next(lines for found, _, lines in judge(files, **more)[0] if found == path)
 
 
+def glossary(*entries):
+    return yaml.safe_dump({"terms": list(entries)}, sort_keys=False)
+
+
+HELD = {"term": "held debit", "means": "A debit that got no answer in time and waits for reconciliation.",
+        "avoid": ["pending debit", "stuck debit"], "see": ["reconciliation"]}
+RECON = {"term": "reconciliation", "means": "Comparing our records with the partner's at the end of the day."}
+
+
+class TheGlossary(unittest.TestCase):
+    """The product's words: one meaning each, and the words to avoid for them."""
+
+    def judged(self, text, changed=True, **more):
+        files = repo(**{K.GLOSSARY: text, **more})
+        return K.check_all(files, {K.GLOSSARY} if changed else set(), lambda path: False, TEAMS)
+
+    def test_a_sound_glossary_passes_and_none_at_all_is_no_fault(self):
+        self.assertEqual(self.judged(glossary(HELD, RECON)), ([(K.GLOSSARY, [], [])], []))
+        self.assertEqual(self.judged("terms: []\n"), ([(K.GLOSSARY, [], [])], []))
+        self.assertEqual(judge(repo(**{FEATURE: feature()}))[0][0][1], [])
+
+    def test_what_is_wrong_with_it_is_named_and_stops_the_merge_request(self):
+        found = self.judged(glossary(
+            HELD, RECON,
+            {"term": "Held  Debit", "means": "Something else."},                       # the same term, written differently
+            {"term": "retry", "avoid": ["reconciliation", "pending debit"]},            # no meaning; a term; taken already
+            {"term": "partner", "means": "A bank we send debits to.", "see": ["scheme"], "owner": "ari"},
+            {"means": "A meaning without its term."},
+            {"term": "limit", "means": "The most a customer may send in a day.", "avoid": "cap"}))[0][0][1]
+        self.assertEqual(found, [
+            "Held Debit: is defined twice; one meaning for one term",
+            "retry: means: what the term means, in a sentence",
+            "partner: has owner; an entry is term, means, avoid, see",
+            "entry 6: has no term",
+            "limit: avoid: is a list of words",
+            "retry: avoid: 'reconciliation' is itself a term of the glossary; a word is used or avoided, not both",
+            "retry: avoid: 'pending debit' is already to be avoided for 'held debit'; a reader must be told one term to use",
+            "partner: see: 'scheme' is not a term of the glossary"])
+        lines = []
+        self.assertEqual(K.report(*self.judged(glossary(HELD, {"term": "held debit", "means": "Twice."})), out=lines.append), 1)
+        self.assertIn(f"FAIL  {K.GLOSSARY}", lines)
+        for text in ("terms: [unclosed\n", "- just\n- a list\n", "terms: nothing\n"):
+            self.assertEqual(len(self.judged(text)[0][0][1]), 1, text)
+
+    def test_a_faulty_glossary_nobody_touched_is_reported_and_holds_nothing_up(self):
+        judged, old = self.judged(glossary(HELD, HELD), changed=False)
+        self.assertEqual((judged, old), ([], [(K.GLOSSARY, 2)]))             # twice, and its `see` names no term
+        lines = []
+        self.assertEqual(K.report(judged, old, out=lines.append), 0)
+
+    def test_a_rule_that_uses_a_word_to_avoid_gets_a_note_not_a_refusal(self):
+        words = "A Pending  debit MUST be shown to operations. A stuck debit MUST NOT be retried; pending debits MAY be listed."
+        files = repo(**{K.GLOSSARY: glossary(HELD, RECON), FEATURE: feature(rules=[rule(statement=words)])})
+        self.assertEqual(missing(files), [])
+        self.assertEqual([line for line in notes(files) if "glossary" in line], [
+            "PAY-FR-0001: statement: says 'Pending  debit'; the glossary's term is 'held debit' (docs/specs/glossary.yaml)",
+            "PAY-FR-0001: statement: says 'stuck debit'; the glossary's term is 'held debit' (docs/specs/glossary.yaml)"])
+        # The term itself, a word inside another word and a hyphenated word are not flagged.
+        fine = "A held debit MUST be shown. A non-pending debit-list and a pending debited amount MUST be left alone."
+        files[FEATURE] = feature(rules=[rule(statement=fine)])
+        self.assertEqual([line for line in notes(files) if "glossary" in line], [])
+
+    def test_the_job_judges_a_changed_glossary_and_the_skeleton_starts_with_an_empty_one(self):
+        seeded = (REPO / "gitlab/skeleton/docs/specs/glossary.yaml").read_text()
+        self.assertEqual(K.read_glossary(seeded), ([], {}, []))
+        self.assertIn("wanted = {p for p in changed if is_spec(p) or p in (INDEX, GLOSSARY)}", (REPO / "gitlab/policy/spec_check.py").read_text())
+        guide = (REPO / "gitlab/skeleton/docs/specs/README.md").read_text()
+        example = yaml.safe_load(guide.split("## The glossary", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0])
+        self.assertEqual(K.read_glossary(yaml.safe_dump(example))[2], ["held debit: see: 'reconciliation' is not a term of the glossary"])
+
+
 class FactsOnAFile(unittest.TestCase):
     def test_a_complete_feature_passes(self):
         files = repo(**{FEATURE: feature()})

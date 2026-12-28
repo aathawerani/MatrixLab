@@ -22,11 +22,18 @@ what is missing or does not fit:
     number is that item's and that the story belongs to that feature;
   - the relations between rules: one replaces another only by naming it, what a rule relies
     on is in force, links do not run in circles, every acceptance test a rule names exists;
-  - a customer's delta changes only what a rule lets vary.
+  - a customer's delta changes only what a rule lets vary;
+  - the product's glossary (`docs/specs/glossary.yaml`), when the merge request changes it:
+    every term has a meaning, no term is defined twice, and a word to avoid points at one
+    term only.
 
 Anything missing fails the job, so the merge request cannot merge. Things only an owner can
 judge are listed as notes. A merge request that breaks a specification it does not itself
 touch (it removes an acceptance test a rule relies on) is refused as well.
+
+A rule whose statement uses a word the glossary says to avoid gets a note naming the term to
+use. It is a note and not a refusal: a word search cannot tell "client" the customer from
+"client certificate".
 
 Whether two rules contradict each other in what they say is not decided here.
 
@@ -50,6 +57,8 @@ import yaml
 
 SPEC_DIR, DELTA_DIR = "docs/specs/", "customer/specs/deltas/"
 INDEX, DECISIONS, SUPERSEDED = "docs/specs/work-items.yaml", "docs/decisions.md", "docs/adr/SUPERSEDED.md"
+GLOSSARY = "docs/specs/glossary.yaml"
+GLOSSARY_KEYS = ("term", "means", "avoid", "see")
 FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", re.S)
 YAML_BLOCK = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 STORY = re.compile(r"^###[ \t]+([A-Z][A-Z0-9]*-US-[\d.]+)\b(.*)$", re.M)
@@ -102,6 +111,72 @@ def filled(value) -> bool:
 
 def as_list(value) -> list:
     return value if isinstance(value, list) else ([] if value is None else [value])
+
+
+def whole_words(words) -> re.Pattern | None:
+    """Finds any of the words as whole words, whatever the case and the spacing inside them."""
+    parts = [r"\s+".join(re.escape(part) for part in str(word).split()) for word in words if str(word).split()]
+    return re.compile(r"(?<![\w-])(?:" + "|".join(sorted(parts, key=len, reverse=True)) + r")(?![\w-])", re.I) if parts else None
+
+
+def same(word) -> str:
+    return " ".join(str(word).lower().split())
+
+
+def read_glossary(text: str | None) -> tuple[list[dict], dict[str, str], list[str]]:
+    """The product's words: (terms, {word to avoid: the term to use}, what is wrong with the file).
+    A glossary entry is `term`, `means`, and optionally `avoid` and `see`, both lists."""
+    if text is None:
+        return [], {}, []
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return [], {}, [f"is not readable YAML ({str(exc).splitlines()[0]})"]
+    entries = data.get("terms") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return [], {}, ["has no list of terms; it starts with `terms:` and one entry per term (docs/specs/README.md)"]
+    wrong: list[str] = []
+    terms: list[dict] = []
+    known: dict[str, str] = {}
+    for number, entry in enumerate(entries, 1):
+        name = entry.get("term") if isinstance(entry, dict) else None
+        if not (isinstance(name, str) and name.strip()):
+            wrong.append(f"entry {number}: has no term")
+            continue
+        name = " ".join(name.split())
+        label = f"{name}: "
+        if same(name) in known:
+            wrong.append(f"{label}is defined twice; one meaning for one term")
+            continue
+        known[same(name)] = name
+        if not (isinstance(entry.get("means"), str) and entry["means"].strip()):
+            wrong.append(f"{label}means: what the term means, in a sentence")
+        extra = sorted(set(entry) - set(GLOSSARY_KEYS))
+        if extra:
+            wrong.append(f"{label}has {', '.join(extra)}; an entry is {', '.join(GLOSSARY_KEYS)}")
+        for field in ("avoid", "see"):
+            value = entry.get(field)
+            if value is not None and not (isinstance(value, list) and all(isinstance(w, str) and w.strip() for w in value)):
+                wrong.append(f"{label}{field}: is a list of words")
+                entry = {**entry, field: []}
+        terms.append({"term": name, "means": " ".join(str(entry.get("means") or "").split()),
+                      "avoid": [" ".join(w.split()) for w in entry.get("avoid") or []],
+                      "see": [" ".join(w.split()) for w in entry.get("see") or []]})
+    avoid: dict[str, str] = {}
+    for entry in terms:
+        label = f"{entry['term']}: "
+        for word in entry["avoid"]:
+            if same(word) in known:
+                wrong.append(f"{label}avoid: {word!r} is itself a term of the glossary; a word is used or avoided, not both")
+            elif same(word) in avoid and avoid[same(word)] != entry["term"]:
+                wrong.append(f"{label}avoid: {word!r} is already to be avoided for {avoid[same(word)]!r}; "
+                             "a reader must be told one term to use")
+            else:
+                avoid[same(word)] = entry["term"]
+        for other in entry["see"]:
+            if same(other) not in known:
+                wrong.append(f"{label}see: {other!r} is not a term of the glossary")
+    return terms, avoid, wrong
 
 
 def is_spec(path: str) -> bool:
@@ -205,6 +280,8 @@ class Repository:
                 data = None
             if self.index is None:
                 self.index_problem = f"{INDEX} is not a roadmap index (it is written by openproject/roadmap.py)"
+        self.glossary, self.avoid, self.glossary_wrong = read_glossary(files.get(GLOSSARY))
+        self.avoided = whole_words(self.avoid)
         self.decisions = set(DECISION.findall(files.get(DECISIONS, "")))
         # Decision records an earlier design made and a later one changed: ID -> what became of it.
         self.changed_records = {m.group(1): m.group(2).strip() for m in re.finditer(
@@ -401,6 +478,11 @@ def check_entry(repo: Repository, spec: Spec, entry: dict, kind: str, teams: dic
         words = [w for w in VAGUE if re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", statement, re.I)]
         if words:
             notes.append(f"{label}statement: says {', '.join(repr(w) for w in words)}: could a test fail it?")
+        said: dict[str, str] = {}
+        for found in repo.avoided.finditer(statement) if repo.avoided else ():
+            said.setdefault(same(found.group(0)), found.group(0))
+        for word, written in said.items():
+            notes.append(f"{label}statement: says {written!r}; the glossary's term is {repo.avoid[word]!r} ({GLOSSARY})")
     for proof in as_list(entry.get("validatedBy")):
         proof = str(proof)
         if "to be written" in proof:
@@ -539,6 +621,10 @@ def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str,
     spec_deleted = any(is_spec(path) for path in deleted)
     index_changed = INDEX in touched
     judged, old = [], []
+    if GLOSSARY in changed:
+        judged.append((GLOSSARY, list(repo.glossary_wrong), []))
+    elif repo.glossary_wrong:
+        old.append((GLOSSARY, len(repo.glossary_wrong)))
     for path, spec in repo.specs.items():
         missing, notes = check_file(repo, spec, teams)
         wrong: list[tuple[str, set[str]]] = []
@@ -652,7 +738,7 @@ def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
     def exists(path: str) -> bool:
         return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
 
-    wanted = {p for p in changed if is_spec(p) or p == INDEX}
+    wanted = {p for p in changed if is_spec(p) or p in (INDEX, GLOSSARY)}
     judged, old = check_all(read_files(root), wanted, exists, teams, deleted)
     return report(judged, old, out)
 

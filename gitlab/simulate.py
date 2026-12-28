@@ -374,8 +374,9 @@ class Simulation:
         return {key: value for key, value in rule.items() if value is not None}
 
     def spec_request(self, number: int, title: str, files: dict) -> int:
-        # A product that already has its roadmap index gets the simulation's own in its place, on the branch only.
-        self.replaces = {path for path in files if path == "docs/specs/work-items.yaml" and self.admin.find(
+        # A product that already has its roadmap index or its glossary gets the simulation's own in its
+        # place, on the branch only.
+        self.replaces = {path for path in files if path in ("docs/specs/work-items.yaml", self.GLOSSARY) and self.admin.find(
             self.project() + "/repository/files/" + quote(path), {"ref": "main"})}
         try:
             return self.spec_open(number, title, files)
@@ -493,6 +494,40 @@ class Simulation:
         said = f"SIM-F-{number}.01 was dropped from the roadmap" in log and "No specification is written for it" in log
         self.record("S16", "the job's log says the feature was dropped from the roadmap, and what to do",
                     "says it was dropped", "says it was dropped" if said else "not said", said)
+
+    GLOSSARY = "docs/specs/glossary.yaml"
+
+    def spec_glossary(self) -> None:
+        """The product's words: a faulty glossary is refused; a rule that uses a word to avoid is told the term."""
+        self.out("\nThe glossary (each waits for a pipeline)")
+        held = {"term": "held", "means": "Kept by the product without being sent again.", "avoid": ["parked"]}
+        number = 9029
+        faulty = yaml.safe_dump({"terms": [held, {"term": "Held", "means": "Something else."},
+                                           {"term": "sent again", "avoid": ["held"]}]}, sort_keys=False)
+        first = self.spec_request(number, "A glossary that defines a term twice",
+                                  self.spec_files(number, extra={self.GLOSSARY: faulty}))
+        jobs = self.jobs(first)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        self.status("S17", "a glossary with a term defined twice, a term without a meaning and a term that is also to be avoided",
+                    SPECS, "failed", specs.get("status", "missing"))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        wanted = ("Held: is defined twice", "sent again: means:", "'held' is itself a term of the glossary")
+        named = [text for text in wanted if text in log]
+        self.record("S18", "the job's log names each of the three faults", "names all three",
+                    "names all three" if len(named) == 3 else f"names {len(named)} of 3", len(named) == 3)
+        number = 9030
+        rule = self.spec_rule(number, statement="A debit that receives no answer in time MUST be parked. It MUST NOT be retried.")
+        second = self.spec_request(number, "A rule that uses a word the glossary says to avoid",
+                                   self.spec_files(number, rules=[rule], extra={
+                                       self.GLOSSARY: yaml.safe_dump({"terms": [held]}, sort_keys=False)}))
+        jobs = self.jobs(second)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        self.status("S19", "a complete rule that says 'parked' where the glossary's term is 'held'", SPECS, "success",
+                    specs.get("status", "missing"))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        told = f"SIM-FR-{number}: statement: says 'parked'; the glossary's term is 'held'" in log
+        self.record("S20", "the job's log has a note naming the word and the term to use", "noted",
+                    "noted" if told else "not noted", told)
 
     def release(self) -> None:
         """One release line from product to a customer's production: release, deliver, fix, patch."""
@@ -699,6 +734,7 @@ class Simulation:
                 self.spec_relations()
                 self.spec_review()
                 self.spec_dropped()
+                self.spec_glossary()
             if only in (None, "release"):
                 self.release()
         finally:

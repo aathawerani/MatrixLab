@@ -339,6 +339,11 @@ and each of its user stories then name their work package, and the `spec-checks`
 them to the index: the number must be that item's, and a user story must belong to the feature
 that specifies it. A number alone is not enough.
 
+Two rules can be compared only when they use the same word for the same thing. Each product
+keeps a glossary (`docs/specs/glossary.yaml`): one meaning for each term, and the words to avoid
+for it. A change to it is approved like a specification. The pipeline refuses a faulty glossary
+and notes, without refusing, a rule that uses a word to avoid.
+
 Whether two rules contradict each other in what they say is not something a check can decide.
 A local model is asked, and its answer is advice (`spec-review`): it lists the pairs of related
 rules that may contradict, with its reason, in the job's log, and the job ends with a warning.

@@ -90,6 +90,13 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   - `spec-checks`: every specification the merge request adds or changes is complete, rule by
     rule, fits the other rules, and names the roadmap items it is written for (the form is in
     `skeleton/docs/specs/README.md`); what is missing is listed by name in the job's log.
+- Each product has a glossary, `docs/specs/glossary.yaml`: for every term its one meaning, the
+  words to avoid for it, and related terms. It is seeded empty and changed through merge
+  requests like a specification. `spec-checks` refuses a faulty glossary (a term defined twice
+  or without a meaning, a word that is both a term and to be avoided, a word to avoid that
+  points at two terms). A rule that uses a word to avoid is not refused; it gets a note naming
+  the term, because a word search cannot tell two uses of a word apart. The `spec-review` job
+  gives the model the meaning of each term the two rules use.
 - One more job gives advice and can stop nothing. `spec-review` runs when a merge request
   changes a specification and `spec-checks` has nothing missing: a local model reads each
   changed rule next to the rules it could meet (the invariants, the rules of its feature, what
