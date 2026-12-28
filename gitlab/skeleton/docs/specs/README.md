@@ -191,6 +191,9 @@ reviews:
         findings: []
 ```
 
+A finding about the specification as a whole, which no single rule answers, names the
+specification's own ID under `rule`.
+
 A correction that alters no meaning needs no reviewers: an entry with `date`, `covers`,
 `kind: wording` and a `note`.
 

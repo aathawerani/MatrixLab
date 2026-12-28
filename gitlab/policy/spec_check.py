@@ -416,9 +416,13 @@ def check_review_entry(spec: Spec, entry, number: int, teams: dict[str, list[str
             if not isinstance(finding, dict):
                 wrong.append(f"{at}is not a finding (rule, situation, decision, decidedBy, note)")
                 continue
+            # A finding is about one rule the review covers, or about the file as a whole (what no
+            # single rule says: how the feature ends, what holds across its rules). Then it names the
+            # specification's own ID, and the file's decision owner decides it.
             rule = finding.get("rule")
-            if not isinstance(rule, str) or rule not in covers:
-                wrong.append(f"{at}rule: names {rule!r}, which this review does not cover")
+            if not isinstance(rule, str) or (rule not in covers and rule != spec.id):
+                wrong.append(f"{at}rule: names {rule!r}, which this review does not cover (a rule under covers, "
+                             f"or {spec.id} for a finding about the specification as a whole)")
             if not isinstance(finding.get("situation"), str) or not finding["situation"].strip():
                 wrong.append(f"{at}situation: the concrete situation in which the rule fails or is unclear")
             if finding.get("decision") not in DECISIONS_ON_A_FINDING:

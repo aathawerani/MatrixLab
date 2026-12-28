@@ -255,7 +255,8 @@ class TheReviewRecord(unittest.TestCase):
         self.assertEqual(self.owed(record(review(finding(), finding(decision="dismissed", note="Out of scope.")))), [])
         bad = finding(rule="PAY-FR-0009", situation=" ", decision="later", note=None, decidedBy="agent-coder", severity="high")
         self.assertEqual(self.owed(record(review(bad))), [
-            "review of 2026-12-29: claude: finding 1: rule: names 'PAY-FR-0009', which this review does not cover",
+            "review of 2026-12-29: claude: finding 1: rule: names 'PAY-FR-0009', which this review does not cover "
+            "(a rule under covers, or PAY-F-01.01 for a finding about the specification as a whole)",
             "review of 2026-12-29: claude: finding 1: situation: the concrete situation in which the rule fails or is unclear",
             "review of 2026-12-29: claude: finding 1: decision: is 'later'; the rule's owner writes changed or dismissed",
             "review of 2026-12-29: claude: finding 1: note: what was changed, or why the finding is dismissed",
@@ -271,6 +272,15 @@ class TheReviewRecord(unittest.TestCase):
         unowned = feature(rules=[rule(decisionOwner="unassigned")])
         self.assertEqual(self.owed(record(review(finding(decidedBy=outsider))), new_spec=unowned), [])
         self.assertEqual(self.owed(record(review(finding(decidedBy="anybody"))), teams={}), [])
+
+    def test_a_finding_about_the_file_as_a_whole_names_the_specification_and_its_owner_decides(self):
+        # What no single rule says: when the feature's work is finished, what holds across its rules.
+        whole = finding(rule="PAY-F-01.01", situation="Nothing says when a held debit is finally closed.",
+                        decidedBy=TEAMS["architects"][0])
+        self.assertEqual(self.owed(record(review(whole))), [])                 # the file's owner is architects
+        found = self.owed(record(review(finding(rule="PAY-F-01.01"))))         # sam owns the rule, not the file
+        self.assertIn("may not decide for PAY-F-01.01", found[0])
+        self.assertIn("which this review does not cover", self.owed(record(review(finding(rule="PAY-F-01.02"))))[0])
 
     def test_a_change_of_wording_needs_a_note_and_no_reviewers(self):
         wording = {"date": "2026-12-29", "covers": ["PAY-FR-0001"], "kind": "wording", "note": "A comma."}

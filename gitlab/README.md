@@ -109,7 +109,8 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   `kind: wording` with a note. Rules nobody touched need no record, and an entry approved
   earlier is not judged again. The reviews themselves are done outside the pipeline; the job
   proves a record is there and complete, not that the review was good. The briefs for the two
-  reviewers: `documentation/runbooks/reviewing-a-specification.md`.
+  reviewers, and a brief for whoever prepares the review and puts the record together:
+  `documentation/runbooks/reviewing-a-specification.md`.
 - One more job gives advice and can stop nothing. `spec-review` runs when a merge request
   changes a specification and `spec-checks` has nothing missing: a local model reads each
   changed rule next to the rules it could meet (the invariants, the rules of its feature, what
