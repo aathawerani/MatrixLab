@@ -42,7 +42,7 @@ class FakeOpenProject:
         self.types = {n: name for n, name in self.instance.items() if name in types}
         self.stuck, self.inside = stuck, []
         self.priorities = {7: "Low", 8: "Normal", 9: "High"}
-        self.statuses = {1: "New", 2: "In progress", 12: "Closed"}
+        self.statuses = {1: "New", 2: "In progress", 12: "Closed", 14: "Rejected"}
         self.versions: dict[int, dict] = {}
         self.packages: dict[int, dict] = {}
         self.relations: list[dict] = []
@@ -53,6 +53,8 @@ class FakeOpenProject:
         link = {"href": f"/api/v3/{kind}/{number}" if number else None}
         if kind == "versions" and number:
             link["title"] = self.versions[number]["name"]
+        if kind == "statuses" and number:
+            link["title"] = self.statuses[number]
         return link
 
     def number(self, link):
@@ -508,6 +510,33 @@ class TheIndexFromOpenProject(unittest.TestCase):
             "work_item": made, "type": "User story", "parent": "PAY-F-01.01", "version": "1.0",
             "spec": "docs/specs/PAY-EP-01/PAY-F-01.01.md#PAY-US-01.01.02"})
         self.assertEqual(listing["items"]["PAY-F-01.02"]["version"], "1.0")
+
+    def test_a_rejected_item_and_what_is_under_it_are_left_out_and_nothing_is_deleted(self):
+        before = len(self.server.packages)
+        self.server.by_id("PAY-F-01.01")["status"] = 14                 # the product owner drops the feature
+        self.server.by_id("PAY-US-01.02.01")["status"] = 12             # a closed story is delivered, not dropped
+        listing, warnings, text = self.index()
+        self.assertEqual(warnings, [])                                  # its story is not "under nothing"
+        self.assertEqual(sorted(listing["items"]), ["PAY-EP-01", "PAY-F-01.02", "PAY-US-01.02.01"])
+        feature, story = self.server.by_id("PAY-F-01.01")["id"], self.server.by_id("PAY-US-01.01.01")["id"]
+        self.assertEqual(listing["rejected"], {
+            "PAY-F-01.01": {"work_item": feature, "type": "Feature"},
+            "PAY-US-01.01.01": {"work_item": story, "type": "User story", "under": "PAY-F-01.01"}})
+        self.assertIn("payments: 3 roadmap item(s): 1 Epic, 1 Feature, 1 User story; 2 more left out as Rejected", text)
+        self.assertEqual(len(self.server.packages), before)
+        # The ID stays taken: a new item cannot be given it.
+        again = self.by_hand("Feature", "A new feature with the dropped ID", author="pam", customField8="PAY-F-01.01",
+                             parent=self.server.by_id("PAY-EP-01")["id"])
+        listing, warnings, _ = self.index()
+        self.assertIn(f"#{again} Feature", warnings[0])
+        self.assertIn("has the roadmap ID PAY-F-01.01, which", warnings[0])
+        self.assertNotIn("PAY-F-01.01", listing["items"])
+        # Taken back into the roadmap by its status, it is an item again.
+        self.server.packages.pop(again)
+        self.server.by_id("PAY-F-01.01")["status"] = 1
+        listing, _, _ = self.index()
+        self.assertNotIn("rejected", listing)
+        self.assertEqual(len(listing["items"]), 5)
 
     def test_what_is_wrong_with_the_roadmap_itself_is_said_with_who_made_it(self):
         feature, epic = self.server.by_id("PAY-F-01.01")["id"], self.server.by_id("PAY-EP-01")["id"]

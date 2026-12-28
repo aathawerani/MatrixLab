@@ -105,7 +105,10 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
     of the owning team for each protected path (`.gitlab/protected-paths.yml`, read from the
     target branch). Run it again after approving. `policy.own_approval` in the platform file can
     name one person whose approval of their own merge request counts, for the paths it lists
-    (operating policy, section 7).
+    (operating policy, section 7). A repository that already exists is never brought up to a
+    newer skeleton by the tool; whoever does that by hand changes `AGENTS.md` and
+    `.gitlab/merge_request_templates/**` as well as `docs/**`, so a sole architect needs those
+    paths listed too for that merge request.
 - With "pipelines must succeed", a merge request cannot merge until both are green.
 - Each repository gets a read-only project token (`MATRIX_GATE_TOKEN`) for the gate. It can read
   only its own project, and OpenTofu rotates it before it expires, so apply at least every few

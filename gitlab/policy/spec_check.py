@@ -193,11 +193,14 @@ class Repository:
                 self.places.setdefault(name, []).append(spec.path)
         index = files.get(INDEX)
         self.index: dict | None = None
+        self.rejected: dict = {}                 # items dropped from the roadmap: ID -> its entry
         self.index_problem: str | None = None
         if index is not None:
             try:
                 data = yaml.safe_load(index)
                 self.index = data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), dict) else None
+                if self.index is not None and isinstance(data.get("rejected"), dict):
+                    self.rejected = data["rejected"]
             except yaml.YAMLError:
                 data = None
             if self.index is None:
@@ -218,6 +221,15 @@ class Repository:
 
 # ------------------------------------------------------------------ one file
 
+def dropped(repo: Repository, name: str) -> str:
+    entry = repo.rejected.get(name)
+    entry = entry if isinstance(entry, dict) else {}
+    above = f", because {entry['under']} was" if entry.get("under") else ""
+    number = f" (OP#{entry['work_item']})" if entry.get("work_item") else ""
+    return (f"was dropped from the roadmap{number}: it is Rejected in OpenProject{above}. No specification is written "
+            "for it. Take it out of this change, or have its status changed in OpenProject and the index written again")
+
+
 def check_roadmap(repo: Repository, spec: Spec, missing: list[str], notes: list[str]) -> None:
     """A feature (or an epic) names its work package, and the index agrees it is that item's."""
     facts, kind = spec.facts, spec.kind
@@ -233,7 +245,9 @@ def check_roadmap(repo: Repository, spec: Spec, missing: list[str], notes: list[
         missing.append("work_item: the work package of this " + kind + ", as OP#<number>"
                        + (f" (the roadmap says OP#{entry['work_item']})" if isinstance(entry, dict) and entry.get("work_item") else ""))
     if not isinstance(entry, dict):
-        if spec.id:
+        if spec.id and spec.id in repo.rejected:
+            missing.append(f"roadmap: {spec.id} {dropped(repo, spec.id)}")
+        elif spec.id:
             missing.append(f"roadmap: {spec.id} is not an item of the roadmap ({INDEX}). A specification is written "
                            "for a roadmap item; add the item to the roadmap first")
         return
@@ -251,7 +265,8 @@ def check_roadmap(repo: Repository, spec: Spec, missing: list[str], notes: list[
     for story, found in spec.stories.items():
         item = repo.index.get(story)
         if not isinstance(item, dict):
-            missing.append(f"{story}: is not an item of the roadmap; a user story is added to the roadmap first")
+            missing.append(f"{story}: {dropped(repo, story)}" if story in repo.rejected else
+                           f"{story}: is not an item of the roadmap; a user story is added to the roadmap first")
             continue
         if item.get("type") != "User story":
             missing.append(f"{story}: is a {item.get('type')} in the roadmap, not a user story")

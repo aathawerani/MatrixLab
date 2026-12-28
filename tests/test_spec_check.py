@@ -168,6 +168,25 @@ class HeldToTheRoadmap(unittest.TestCase):
         found = missing(repo(**{other: feature(fid="PAY-F-01.09", work_item="OP#52", rules=[])}), other)
         self.assertTrue(any(line.startswith("roadmap: PAY-F-01.09 is not an item of the roadmap") for line in found))
 
+    def test_an_item_dropped_from_the_roadmap_gets_no_specification_and_is_told_why(self):
+        index = copy.deepcopy(INDEX)
+        gone = {"PAY-F-01.01": index.pop("PAY-F-01.01"), "PAY-US-01.01.01": {**index.pop("PAY-US-01.01.01"), "under": "PAY-F-01.01"}}
+        files = repo(**{FEATURE: feature()})
+        files[K.INDEX] = yaml.safe_dump({"items": index, "rejected": gone})
+        self.assertEqual(missing(files), [
+            "roadmap: PAY-F-01.01 was dropped from the roadmap (OP#52): it is Rejected in OpenProject. No specification "
+            "is written for it. Take it out of this change, or have its status changed in OpenProject and the index written again"])
+        # Only a story was dropped: the feature stands, and the story is named with what dropped it.
+        index = copy.deepcopy(INDEX)
+        story = {**index.pop("PAY-US-01.01.01"), "under": "PAY-EP-01"}
+        files[K.INDEX] = yaml.safe_dump({"items": index, "rejected": {"PAY-US-01.01.01": story}})
+        self.assertEqual([line for line in missing(files) if line.startswith("PAY-US-01.01.01")], [
+            "PAY-US-01.01.01: was dropped from the roadmap (OP#53): it is Rejected in OpenProject, because PAY-EP-01 was. "
+            "No specification is written for it. Take it out of this change, or have its status changed in OpenProject "
+            "and the index written again"])
+        # An index written before this existed has no such list, and reads as before.
+        self.assertEqual(missing(repo(**{FEATURE: feature()})), [])
+
     def test_the_roadmap_and_the_file_agree_on_where_the_feature_is(self):
         index = copy.deepcopy(INDEX)
         index["PAY-F-01.01"].update(parent="PAY-EP-02", spec="docs/specs/PAY-EP-02/PAY-F-01.01.md", type="Epic")

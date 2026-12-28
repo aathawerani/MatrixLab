@@ -39,7 +39,7 @@ Whoever writes the file, a person or a model, these are the rules the tools hold
 | A user story is under a feature, a feature under an epic. Nothing else is under an epic or a feature | The index reports a story that is not under a feature, and no specification can be written for it |
 | A task or a bug is under a **user story**, never under a feature or an epic | Its compulsory field "Belongs to" must name a user story |
 | Every `subject` starts with the item's ID and a space | That is how an item is found again on a later load |
-| An ID is never changed and never given to another item. A dropped item keeps its ID, unused | Specifications, the index and merge requests name items by ID |
+| An ID is never changed and never given to another item. A dropped item keeps its ID, unused: its work package is given the status **Rejected**, never deleted | Specifications, the index and merge requests name items by ID |
 | Parents come before their children in the file; every `version` is in the file's `versions`, every `type` in its `types` | The file is refused otherwise |
 | An epic is a lasting part of the product, not a phase or a milestone. Releases are `versions` | "What is left for 1.0" is read by version across all epics |
 | `status` is used only when an item is created. Assignee, dates and progress are not in the file | Once loaded, those belong to the people who work in OpenProject |
@@ -48,6 +48,23 @@ A second file for the same product **adds**: new IDs are created, and where an e
 title, description, version or parent differs, OpenProject is kept and the difference listed.
 So a new release is written as new items with new IDs, not as a rewrite of the old ones.
 An item missing from a later file is not removed from OpenProject.
+
+**Loading into a project that already holds a roadmap.** Load in place. Do not empty the
+project first: the loader finds every item again by its ID, creates only the IDs that are new
+and never makes a second copy, while emptying a project deletes every work package and changes
+every number that specifications and merge requests name. Preview with `plan`, and read the
+list of items that differ from the file. Use `--take-file` only when that list is exactly what
+the new file meant to change; otherwise somebody's work in the browser would be overwritten.
+
+**Dropping an item.** The loader lists every item of the roadmap that the file no longer has
+("looks like a roadmap item but is not in the file") and leaves it as it is. Where the item
+was dropped on purpose, give it the status **Rejected** in OpenProject (whoever keeps the roadmap may give it;
+the work package table can change several selected items at once). Nothing is deleted:
+the number, the ID and the history stay, and so does everything under it. The index then
+leaves the item and whatever is under it out of `items` and lists them under `rejected`, and
+`spec-checks` refuses a specification for them, saying why. An item that is wanted again gets
+another status and is an item again at the next index. Closed is not Rejected: a closed item
+was delivered, and its specification stays in force.
 
 ## 1 and 2. The product exists
 
@@ -112,7 +129,9 @@ ID, or a story that is not under a feature is a fault in the roadmap, to be put 
 
 The file holds no secret. Add it to the product's repository as `docs/specs/work-items.yaml`
 through a merge request; an architect approves it, as for anything under `docs/specs/`.
-Nobody edits it by hand.
+Nobody edits it by hand. It may arrive in the same merge request as the specifications that
+need it: the check reads the index from the branch, so a product's first load is one merge
+request, not two.
 
 When the roadmap has changed, in the browser or by a file, write the index again and replace
 the file the same way. The check then holds every existing specification to the new index and

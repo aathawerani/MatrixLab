@@ -113,8 +113,26 @@ itself, within seconds of the event, and nothing built so far has to change.
   request the tool carries out.
 - **Leads keep OpenProject's Project admin role** until there is a product owner; then they
   become Lead-like members and the product owner holds the roadmap.
+- **Work package numbers in specifications written outside the environment.** Whoever writes a
+  specification elsewhere cannot know the numbers, so every epic, feature and story heading
+  fails `spec-checks` until they are filled in from the index (457 such lines for two products on
+  28 December 2026, filled by a private script). Two ways, neither built: a command next to
+  `index` that fills them in, with a preview; or the check takes the number from the index by
+  the item's ID and the files stop carrying it, which also keeps a specification the same in
+  every environment (the numbers differ between installations, the IDs do not). Not urgent
+  while the script exists; decide when it is in the way.
+- **A repository that exists is never brought up to a newer skeleton.** The tool seeds a
+  repository once. After every change to `gitlab/skeleton/`, existing products are updated by
+  hand through a merge request (`gitlab/README.md`). Nothing lists which products are behind.
+- **The guide that travels with a roadmap file** is written outside this repository. It must
+  say what the runbook says: load in place, never empty a project first
+  (`documentation/runbooks/roadmap-and-specifications.md`, "Loading into a project that already
+  holds a roadmap").
 - **A `product-owners` team** in the platform file, so that rules about business and
-  regulation name a role as decision owner and not a person.
+  regulation name a role as decision owner and not a person. No longer optional: the specifications
+  loaded on the real environment on 28 December 2026 name `product-owners` as decision owner,
+  and `spec-checks` refuses an owner that is no team of the platform file. The starter file
+  has no such team yet.
 - **The checklist "Ready for implementation"** (Handbook, "Writing specifications") is
   guidance. Some points could become checks: a default on every setting, one observation per
   acceptance test.
