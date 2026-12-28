@@ -336,7 +336,7 @@ class Simulation:
                         "shown", "shown" if shown else "NOT SHOWN", shown)
 
     def spec_files(self, number: int, rules: list[dict] | None = None, story_parent: str | None = None,
-                   work_item: bool = True, extra: dict | None = None) -> dict[str, str]:
+                   work_item: bool = True, extra: dict | None = None, dropped: bool = False) -> dict[str, str]:
         """A feature specification in the form of docs/specs/README.md, with the roadmap index
         that goes with it: one epic, one feature, one user story with one acceptance test."""
         epic, feature, story, test = f"SIM-EP-{number}", f"SIM-F-{number}.01", f"SIM-US-{number}.01.01", f"SIM-AT-{number}"
@@ -358,9 +358,13 @@ class Simulation:
                 f"**{test}**\n\n- GIVEN a debit sent to a partner\n- WHEN no answer arrives in time\n"
                 "- THEN the debit is held and is not sent again\n\n## Rules\n\n```yaml\n"
                 + yaml.safe_dump({"rules": rules}, sort_keys=False) + "```\n")
-        return {"docs/specs/work-items.yaml": yaml.safe_dump({"product": "Simulation", "project": "simulation", "items": index},
-                                                             sort_keys=False),
-                path: text, **(extra or {})}
+        listing = {"product": "Simulation", "project": "simulation", "items": index}
+        if dropped:
+            # The index as openproject/roadmap.py writes it once the feature has the status Rejected.
+            listing["items"] = {epic: index[epic]}
+            listing["rejected"] = {feature: {"work_item": number * 10 + 1, "type": "Feature"},
+                                   story: {"work_item": number * 10 + 2, "type": "User story", "under": feature}}
+        return {"docs/specs/work-items.yaml": yaml.safe_dump(listing, sort_keys=False), path: text, **(extra or {})}
 
     def spec_rule(self, number: int, **facts) -> dict:
         rule = {"id": f"SIM-FR-{number}", "statement": "A debit that receives no answer in time MUST be held. It MUST NOT be retried.",
@@ -475,6 +479,20 @@ class Simulation:
                     f"{REVIEW} failed, allowed to fail",
                     f"{REVIEW} {job.get('status', 'missing')}, {'allowed to fail' if allowed else 'NOT allowed to fail'}",
                     job.get("status") == "failed" and allowed)
+
+    def spec_dropped(self) -> None:
+        """A specification for a feature that was dropped from the roadmap (Rejected in OpenProject)."""
+        self.out("\nAn item dropped from the roadmap (waits for a pipeline)")
+        number = 9028
+        gone = self.spec_request(number, "A specification for a feature the roadmap dropped", self.spec_files(number, dropped=True))
+        jobs = self.jobs(gone)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        self.status("S15", "a specification for a feature that is Rejected in the roadmap", SPECS, "failed",
+                    specs.get("status", "missing"))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        said = f"SIM-F-{number}.01 was dropped from the roadmap" in log and "No specification is written for it" in log
+        self.record("S16", "the job's log says the feature was dropped from the roadmap, and what to do",
+                    "says it was dropped", "says it was dropped" if said else "not said", said)
 
     def release(self) -> None:
         """One release line from product to a customer's production: release, deliver, fix, patch."""
@@ -680,6 +698,7 @@ class Simulation:
                 self.specs()
                 self.spec_relations()
                 self.spec_review()
+                self.spec_dropped()
             if only in (None, "release"):
                 self.release()
         finally:

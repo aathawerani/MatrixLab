@@ -601,6 +601,7 @@ class FakePlanning:
         self.items: dict[int, str] = {}          # work package -> project
         self.work: dict[int, dict] = {}          # work packages of the roadmap part: type, status, subject, project
         self.loose = False                       # an OpenProject whose developers may rewrite and close anything
+        self.forgetful = False                   # an index that goes on listing a Rejected item
         self.signed_in: list[str] = []
         self.closed = False
 
@@ -693,8 +694,36 @@ class FakePlanning:
         return As()
 
     def roadmap_story(self, project, number):
-        self.work[number] = {"project": project, "kind": "User story", "status": "New", "subject": f"SIM-US-{number}.01.01"}
+        # The story keeps the number it always had here; its feature and epic get the next two.
+        self.work[number] = {"project": project, "kind": "User story", "status": "New", "subject": f"SIM-US-{number}.01.01",
+                             "name": f"SIM-US-{number}.01.01"}
+        self.work[number + 1] = {"project": project, "kind": "Feature", "status": "New", "subject": f"SIM-F-{number}.01", "name": f"SIM-F-{number}.01"}
+        self.work[number + 2] = {"project": project, "kind": "Epic", "status": "New", "subject": f"SIM-EP-{number}", "name": f"SIM-EP-{number}"}
+        self.above = {number: number + 1, number + 1: number + 2}
         return number
+
+    def roadmap_number(self, name):
+        return next(n for n, item in self.work.items() if item.get("name") == name)
+
+    def index(self, project):
+        """As openproject/roadmap.py writes it: a Rejected item and what is under it are listed apart.
+        `forgetful` is an index that goes on listing them as items."""
+        def dropped_by(number):
+            while number is not None:
+                if self.work[number]["status"] == "Rejected":
+                    return self.work[number]["name"]
+                number = self.above.get(number)
+            return None
+        items, rejected = {}, {}
+        for number, item in self.work.items():
+            if item["kind"] not in ("Epic", "Feature", "User story"):
+                continue
+            cause, entry = dropped_by(number), {"work_item": number, "type": item["kind"]}
+            if cause is None or self.forgetful:
+                items[item["name"]] = entry
+            else:
+                rejected[item["name"]] = entry if cause == item["name"] else {**entry, "under": cause}
+        return {"items": items, **({"rejected": rejected} if rejected else {})}
 
     def run_tool(self, apply: bool):
         warnings = []
@@ -720,13 +749,15 @@ class PlanningSimulation(unittest.TestCase):
     def test_every_scenario_passes_against_an_openproject_that_follows_the_structure(self):
         sim, code, server, text = self.run_simulation()
         self.assertEqual(code, 0, text)
-        self.assertEqual([r[0] for r in sim.results], [f"W{n}" for n in range(1, 31)])
+        self.assertEqual([r[0] for r in sim.results], [f"W{n}" for n in range(1, 33)])
         self.assertEqual((sim.developer, sim.assigned, sim.manager, sim.assigned_manager, sim.lead, sim.reader),
                          ("dana", "devi", "pete", "pam", "lee", "sam"))
         self.assertEqual(sim.may_see("pete"), {"payments", "wallet", "cust-bank-a"})
         self.assertEqual(sim.may_see("pam"), {"payments", "wallet", "cust-bank-a", "cust-bank-b"})
         self.assertEqual(sorted(server.by_hand), ["sim-1-migration", "sim-1-upgrade"])   # only the two allowed ones
-        self.assertIn("30 of 30", text)
+        self.assertIn("32 of 32", text)
+        # Dropped by its status: the work package is still there.
+        self.assertEqual(server.work[server.roadmap_number("SIM-F-10001.01")]["status"], "Rejected")
 
     def test_a_server_that_shows_everything_or_a_tool_that_does_not_follow_fails_it(self):
         sim, code, _, _ = self.run_simulation(leaky=True)
@@ -742,6 +773,14 @@ class PlanningSimulation(unittest.TestCase):
         sim = SIM.Simulation(cfg, server, out=lines.append, run_id="1")
         self.assertEqual(sim.run(), 1)
         self.assertEqual({r[0] for r in sim.results if not r[4]}, {"W25", "W26"})
+
+    def test_an_index_that_goes_on_listing_a_rejected_item_fails_it(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        server, lines = FakePlanning(cfg), []
+        server.forgetful = True
+        sim = SIM.Simulation(cfg, server, out=lines.append, run_id="1")
+        self.assertEqual(sim.run(), 1)
+        self.assertEqual({r[0] for r in sim.results if not r[4]}, {"W32"})
 
     def test_with_openprojects_own_roles_or_without_tracking_the_roadmap_part_is_left_out(self):
         for change in (lambda c: c["planning"]["roles"]["products"].update(developers="Member"),

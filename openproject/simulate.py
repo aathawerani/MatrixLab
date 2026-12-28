@@ -134,6 +134,7 @@ class Server:
             raise ConfigError("cannot sign in to OpenProject: run openproject/configure.py apply first")
         self.api = self.tool.api
         self.made: list[tuple[str, int]] = []
+        self.roadmap_made: dict[str, int] = {}
         self.token_ids: list[int] = []
         self.views: dict[str, View] = {}
         self.cache: dict = {}
@@ -196,8 +197,20 @@ class Server:
             body.pop("x", None)
             made = self.api.post(f"/projects/{project}/work_packages?notify=false", body)
             self.made.append(("work_packages", made["id"]))
+            self.roadmap_made[name] = made["id"]
             parent = made["id"]
         return parent
+
+    def roadmap_number(self, name: str) -> int:
+        """The work package the simulation made for a roadmap ID (SIM-F-<n>.01)."""
+        return self.roadmap_made[name]
+
+    def index(self, project: str) -> dict:
+        """The roadmap index of a project, written the way `openproject/roadmap.py index` writes it."""
+        spec = importlib.util.spec_from_file_location("matrix_openproject_roadmap", Path(__file__).resolve().parent / "roadmap.py")
+        roadmap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(roadmap)
+        return roadmap.Index(self.api, out=lambda line: None).project(project)
 
     def run_tool(self, apply: bool) -> list[str]:
         """Run the structure tool's accounts, groups and projects steps; returns its warnings.
@@ -300,6 +313,22 @@ class Simulation:
                   master.rename(story, f"SIM-US simulation {self.run_id}, arranged"), True)
         self.does("W29", f"{self.manager} deletes the task", master.delete(task) if task else 0, False)
         self.does("W30", f"{self.lead}, who keeps the roadmap, closes the user story", lead.move_to(story, "Closed"), True)
+
+        # Dropping an item from the roadmap: its status, never a deletion. The index is what
+        # GitLab holds specifications to, so that is where a dropped item must disappear.
+        number = int(self.run_id) % 90000 + 10000
+        epic, feature, kept = f"SIM-EP-{number}", f"SIM-F-{number}.01", f"SIM-US-{number}.01.01"
+        self.does("W31", f"{self.lead} drops the feature {feature} from the roadmap by giving it the status Rejected",
+                  lead.move_to(s.roadmap_number(feature), "Rejected"), True)
+        index = s.index(p)
+        items, rejected = index.get("items") or {}, index.get("rejected") or {}
+        seen = (f"{epic} {'an item' if epic in items else 'NOT an item'}; "
+                f"{feature} {'left out' if feature not in items and feature in rejected else 'NOT left out'}; "
+                f"{kept} {'left out with it' if kept not in items and (rejected.get(kept) or {}).get('under') == feature else 'NOT left out with it'}; "
+                f"its work package {'kept' if (rejected.get(feature) or {}).get('work_item') == s.roadmap_number(feature) else 'NOT kept'}")
+        self.record("W32", "the index then leaves the feature and the story under it out, keeps the epic, and nothing is deleted",
+                    f"{epic} an item; {feature} left out; {kept} left out with it; its work package kept", seen,
+                    "NOT" not in seen)
 
     def run(self) -> int:
         s, rid = self.server, self.run_id

@@ -706,7 +706,7 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 15)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 17)])
         self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
@@ -720,7 +720,7 @@ class SimulationScenarios(unittest.TestCase):
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
                            job_log=lambda pid, job: lab.job_log(job))
         self.assertEqual(sim.run("specs"), 0, "\n".join(lines))
-        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)])
+        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)] + ["S15", "S16"])
         self.assertIn("No local model is configured", "\n".join(lines))
 
     def test_a_review_that_could_stop_a_merge_request_or_finds_nothing_is_caught(self):
