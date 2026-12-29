@@ -35,10 +35,10 @@ An agent given this runbook starts work. It does not ask the owner any of the fo
 | Question | Answer |
 |---|---|
 | Is a review needed at all? | Only for rules a merge request adds or changes. For specifications already merged and unchanged it is the owner's choice; if the owner asked for a pack, make it |
-| How much goes into one pack? | What the owner named. Unasked, one epic: its own file and its features' files |
+| How much goes into one pack? | What the owner named. For a product's first specifications that is the whole product, one pack (section 7). For a later change, the specifications the change touches |
 | What counts as two different reviewers? | Two different models. Two models of one maker count; two makers are better. The same model twice does not count, whatever names are written. `by` is the model's real name and version |
 | Which chat may review? | A new one, given the pack and one line naming the brief. Never the chat that wrote the specifications, and never one chat for both briefs |
-| May a reviewer split the work? | Yes. A reviewer that can start other agents gives each one specification, and returns one answer |
+| May a reviewer split the work? | Yes, and for a whole product it must. A reviewer that can start other agents gives each one epic's folder, and returns one answer |
 | What if a reviewer cannot finish a pack? | It lists what it did not review under `notReviewed`. "Continue with the rest" in the same chat is allowed; so is a smaller pack |
 | What does `changed` mean? | The specification was changed because of the finding: the rule, its test, a setting, the text around it, the glossary or a root specification |
 | Who is `decidedBy`? | Ask the owner once for the GitLab username; until then a placeholder |
@@ -67,7 +67,7 @@ One zip, the same for both reviewers:
 | `GAPS.md` | Section 3, as it stands |
 | `CONTRADICTIONS.md` | Section 4, as it stands |
 | `REVIEW.md` | The specifications to review, in order, and under each the IDs of the rules and invariants to review. Also what was left out of the pack, and why |
-| `specs/` | The specification files to review, as they would be merged, under their own names |
+| `specs/` | The specification files to review, as they would be merged, under their own names, one folder for each epic (`specs/PAY-EP-01/`), the root specifications that hold invariants under `specs/root/` |
 | `context/` | The glossary, the root specifications, and the files holding rules that the reviewed rules name under `dependsOn`. Read, not reviewed |
 
 Nothing else goes in: not the other reviewer's answer, not the conversation in which the
@@ -104,10 +104,12 @@ specifications were written, not an earlier review.
 > is an acceptable result: then its list is empty.
 >
 > **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
-> each the same attention.** Read each file in full before writing about it. If you can
-> start other agents, give each one specification with this brief and `context/`, and
-> collect their findings. Do not sample, and do not write about the pack as a whole. If you
-> cannot finish, stop and list under `notReviewed` every specification you did not review:
+> each the same attention.** Read each file in full before writing about it. If the pack
+> holds more than one folder under `specs/` and you can start other agents, give each agent
+> one folder with this brief, `REVIEW.md` and `context/`, and collect their findings; an
+> agent that has read one folder must not go on to the next. Do not sample, and do not
+> write about the pack as a whole. If you cannot finish, stop and list under `notReviewed`
+> every specification you did not review:
 > an honest list is useful, a specification passed without being read is not.
 >
 > Start at once; ask no questions. Return one file, `gaps.answer.yaml`, exactly in this
@@ -160,10 +162,12 @@ specifications were written, not an earlier review.
 > is an acceptable result: then its list is empty.
 >
 > **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
-> each the same attention.** Read each file in full before writing about it. If you can
-> start other agents, give each one specification with this brief and `context/`, and
-> collect their findings. Do not sample, and do not write about the pack as a whole. If you
-> cannot finish, stop and list under `notReviewed` every specification you did not review:
+> each the same attention.** Read each file in full before writing about it. If the pack
+> holds more than one folder under `specs/` and you can start other agents, give each agent
+> one folder with this brief, `REVIEW.md` and `context/`, and collect their findings; an
+> agent that has read one folder must not go on to the next. Do not sample, and do not
+> write about the pack as a whole. If you cannot finish, stop and list under `notReviewed`
+> every specification you did not review:
 > an honest list is useful, a specification passed without being read is not.
 >
 > Start at once; ask no questions. Return one file, `contradictions.answer.yaml`, exactly in this
@@ -246,7 +250,9 @@ Hand this to the preparer together with sections 2 to 5.
 > words apart from your own.
 >
 > **Making the pack.** Make one zip as section 2 describes, for the specifications the
-> owner named. Copy sections 3 and 4 into `GAPS.md` and `CONTRADICTIONS.md` word for word.
+> owner named: the whole product the first time, one folder for each epic. Put each
+> specification in once and the glossary and root specifications once; a pack that repeats
+> them beside every specification is several times too big to read. Copy sections 3 and 4 into `GAPS.md` and `CONTRADICTIONS.md` word for word.
 > In `REVIEW.md` list each specification and the IDs of its rules and invariants that are
 > added or changed (all of them, for a specification not merged yet). Put the glossary and
 > the root specifications into `context/` once. Hand over the zip with these two lines and
@@ -268,6 +274,9 @@ Hand this to the preparer together with sections 2 to 5.
 >   no record for one that was not reviewed by both; say which are missing.
 > - Every finding names a rule the review covers (or the specification's own ID) and one
 >   concrete situation. Report a finding that does not; do not repair it.
+>
+> **The sheet of suggestions** for a whole product is one sheet for each epic, the epics
+> ordered by what a mistake would cost.
 >
 > **The draft record.** One record for each specification, as section 5 shows, with that
 > specification's findings from each answer under its reviewer. Copy the findings in exactly as returned: do not reword, merge, drop
@@ -297,23 +306,41 @@ Hand this to the preparer together with sections 2 to 5.
 > **Report** in this order: what blocks the record from being merged, what you need from the
 > owner, then the counts. Do not change a specification before the owner has decided.
 
-## 7. How much to review, and in what order
+## 7. A product's first specifications, and changes afterwards
 
-A review produces a great deal. The first one done this way, on one group of nine related
-specifications with 45 rules, returned 98 findings, about two a rule, and nearly all of them
-named a real situation the rules did not settle. Every finding needs a person's decision.
+**The first time, the whole product is reviewed in one pack.** Its roadmap and its
+specifications are written together and proposed together, so they are reviewed together:
+one pack, two reviews, two steps by hand. Afterwards a pack holds only what a change touches.
 
-- **Only added and changed rules need a review.** Specifications that are already in the
-  repository are not held up, and nothing obliges anybody to review them all. Reviewing what
-  exists is a choice, to be made where it pays.
-- **Start where a mistake costs most:** money that moves, limits a regulator sets, who may see
-  what. Leave screens and reports for later, or for when they change.
-- **One epic is a good pack.** A model reads it properly in one go, and many findings are
-  the same matter seen from two of its files, decided once. A bigger pack is allowed, but
-  a reviewer that cannot split the work reads the later files less well, or stops.
-- **Decide before reviewing more.** Go through one group's findings before the next group is
-  sent out; the decisions change the rules the next reviewer reads.
-- **Expect fewer findings the second time.** A group that was just rewritten is at its worst.
+What that asks of a reviewer, measured on two real products on 29 December 2026:
+
+| | Specifications | Rules | Text to read, once | Largest epic |
+|---|---|---|---|---|
+| One product | 143 | 963 | about 420,000 tokens | about 47,000 tokens |
+| Another | 59 | 473 | about 160,000 tokens | about 41,000 tokens |
+
+No model reads a whole product of that size in one go and still reads the last file as
+well as the first. So the brief tells a reviewer to split a pack by epic: **a reviewer that
+can start other agents does a whole product in one step**; every epic is read by an agent
+that has read nothing else. A reviewer that cannot split works through the epics in order
+and lists what it did not reach under `notReviewed`; "continue with the rest" then takes
+more steps, and the later epics get a tired reader. For a whole product, choose reviewers
+that can split.
+
+What to expect back: the one epic reviewed so far (nine specifications, 45 rules) returned
+98 findings, about two a rule, nearly all naming a real situation the rules did not settle.
+A product of a thousand rules may return two thousand. Every finding needs a person's
+decision, and that, not the reviewing, is the long part:
+
+- **Decide epic by epic**, starting where a mistake costs most: money that moves, limits a
+  regulator sets, who may see what. The sheet of suggestions is ordered that way.
+- **Merge epic by epic.** An epic whose findings are decided is changed and proposed with
+  its records; the others wait. Nothing obliges the whole product to be decided at once.
+- **A decision can make later findings stale.** Changing a root invariant or a glossary term
+  answers, or reopens, findings in other epics. The preparer marks those on the sheet; a
+  rule changed by more than its finding asked is reviewed again, in a small pack.
+- **Later changes are small.** The pack then holds the specifications the change touches,
+  and `REVIEW.md` lists only the rules added or changed.
 
 ## 8. What the pipeline checks
 
