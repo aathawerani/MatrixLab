@@ -441,6 +441,11 @@ class TheReviewRunbook(unittest.TestCase):
             self.assertIn("> specifications:\n>   - id: <", asked)       # one answer for a whole pack
             self.assertIn("> notReviewed: []", asked)
         self.assertIn("policy.review_record: true", text)
+        # The line a person pastes names its brief's file, forbids the other, and asks for no questions.
+        lines = [line for line in text.split("## Settled", 1)[0].splitlines() if line.startswith("Open the file ")]
+        self.assertEqual([re.findall(r"[A-Z]+\.md", line) for line in lines],
+                         [["GAPS.md", "REVIEW.md", "CONTRADICTIONS.md"], ["CONTRADICTIONS.md", "REVIEW.md", "GAPS.md"]])
+        self.assertTrue(all("Ask no questions" in line for line in lines))
 
 
 class TheGlossaryRunbook(unittest.TestCase):
