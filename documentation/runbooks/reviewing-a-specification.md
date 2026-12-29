@@ -5,25 +5,43 @@ it, and what they found is recorded beside the specification. Where the platform
 `policy.review_record: true`, the pipeline refuses a merge request whose changed rules have no
 complete record.
 
-The reviews are done outside the pipeline, today by two different models, started by hand.
-The pipeline checks that the record is there and complete. **It cannot check that a review
-was good**: two reviewers who both write "nothing found" pass. The record makes the review
-visible and names who decided; the quality is for the rule's owner to judge.
+The reviews are done outside the pipeline, by two different models. The pipeline checks that
+the record is there and complete. **It cannot check that a review was good**: two reviewers
+who both write "nothing found" pass. The record makes the review visible and names who
+decided; the quality is for the rule's owner to judge.
 
-Sections 3 and 4 are briefs to hand, as they stand, to the two reviewers. Section 6 is a brief
-for whoever prepares the review and puts the record together, which is usually the model
-that wrote the specifications.
+## In short: three things to do by hand
 
-The steps, and who does each:
+Everything to be reviewed travels as **one pack**, a single zip. A review is one step: give
+the pack to a model and name the brief.
 
-| Step | Who | Section |
+| Step | What the person does | What comes back |
 |---|---|---|
-| Make one packet for each specification and each brief | The preparer | 2, 6 |
-| Review one packet, in a chat that has seen nothing else | Each reviewer | 3, 4 |
-| Put the two answers into a draft record and suggest a decision for each finding | The preparer | 6 |
-| Decide every finding | The rule's decision owner, a person | 5 |
-| Change the specifications as decided and make the record final | The preparer | 6 |
-| Check that the record is complete | The pipeline | 7 |
+| 1 | Asks the chat that wrote the specifications: "Make the review pack for PAY-EP-01, as the review runbook says" | `review-pack-PAY-EP-01.zip` |
+| 2 | Opens a new chat with one model, attaches the pack, types: "Follow GAPS.md" | `gaps.answer.yaml` |
+| 3 | Opens a new chat with a **different** model, attaches the same pack, types: "Follow CONTRADICTIONS.md" | `contradictions.answer.yaml` |
+| 4 | Gives both answers back to the chat that made the pack | A draft record for each specification, and one sheet of suggested decisions |
+
+Then the decision owner decides the findings (section 5), the specifications are changed, and
+the records go into the merge request with them.
+
+Sections 3 and 4 are the two briefs; they go into the pack as they stand. Section 6 is the
+brief for whoever makes the pack and puts the records together.
+
+## Settled, so nobody has to ask
+
+An agent given this runbook starts work. It does not ask the owner any of the following.
+
+| Question | Answer |
+|---|---|
+| Is a review needed at all? | Only for rules a merge request adds or changes. For specifications already merged and unchanged it is the owner's choice; if the owner asked for a pack, make it |
+| How much goes into one pack? | What the owner named. Unasked, one epic: its own file and its features' files |
+| What counts as two different reviewers? | Two different models. Two models of one maker count; two makers are better. The same model twice does not count, whatever names are written. `by` is the model's real name and version |
+| Which chat may review? | A new one, given the pack and one line naming the brief. Never the chat that wrote the specifications, and never one chat for both briefs |
+| May a reviewer split the work? | Yes. A reviewer that can start other agents gives each one specification, and returns one answer |
+| What if a reviewer cannot finish a pack? | It lists what it did not review under `notReviewed`. "Continue with the rest" in the same chat is allowed; so is a smaller pack |
+| What does `changed` mean? | The specification was changed because of the finding: the rule, its test, a setting, the text around it, the glossary or a root specification |
+| Who is `decidedBy`? | Ask the owner once for the GitLab username; until then a placeholder |
 
 ## 1. Why two reviewers with different briefs
 
@@ -40,27 +58,32 @@ asked twice, which shares its blind spots with itself.
 A reviewer proposes; it decides nothing. Only the rule's decision owner changes a rule or
 dismisses a finding.
 
-## 2. What each reviewer is given
+## 2. The pack
 
-One **packet**: a single file that holds everything below, the brief first. One packet for
-each specification and each brief, so a specification has two. A reviewer gets one packet in
-a **new chat** and nothing else. A reviewer handed a whole folder, or several specifications
-at once, writes an essay about all of them and not findings about each rule.
+One zip, the same for both reviewers:
 
-- the specification file under review, as it would be merged;
-- the product's glossary (`docs/specs/glossary.yaml`), if there is one;
-- the root specifications (the invariants hold for every feature);
-- the rules the changed rules depend on, and other rules of the same feature;
-- its brief (section 3 or 4), and nothing else: not the other reviewer's output, not the
-  conversation in which the specification was written.
+| In the pack | What it is |
+|---|---|
+| `GAPS.md` | Section 3, as it stands |
+| `CONTRADICTIONS.md` | Section 4, as it stands |
+| `REVIEW.md` | The specifications to review, in order, and under each the IDs of the rules and invariants to review. Also what was left out of the pack, and why |
+| `specs/` | The specification files to review, as they would be merged, under their own names |
+| `context/` | The glossary, the root specifications, and the files holding rules that the reviewed rules name under `dependsOn`. Read, not reviewed |
+
+Nothing else goes in: not the other reviewer's answer, not the conversation in which the
+specifications were written, not an earlier review.
 
 ## 3. The brief for the first reviewer: gaps
 
-> You are reviewing a product specification before it is accepted. Your brief is **gaps**:
+> You are reviewing product specifications before they are accepted. Your brief is **gaps**:
 > what the rules leave open. You are not asked whether the rules contradict each other;
-> somebody else is.
+> somebody else is. Do not open `CONTRADICTIONS.md`.
 >
-> For each rule listed under "Rules to review", look for:
+> `REVIEW.md` lists the specifications to review, and for each the rules to review. The
+> files are under `specs/`. Read `context/` first: the glossary and the root specifications
+> hold for every one of them.
+>
+> For each rule listed in `REVIEW.md`, look for:
 >
 > - a situation the rule does not decide: a boundary value (exactly at a limit), an empty or
 >   repeated input, something arriving late, twice or out of order, a restart in the middle;
@@ -77,27 +100,42 @@ at once, writes an essay about all of them and not findings about each rule.
 > ends the feature's work, what must hold across its rules), names the specification's own
 > ID in place of a rule's.
 >
-> Do not rewrite the rules and do not propose wording. Finding nothing is an acceptable
-> result: then return an empty list.
+> Do not rewrite the rules and do not propose wording. Finding nothing in a specification
+> is an acceptable result: then its list is empty.
 >
-> Return exactly this, and nothing else: no introduction, no summary, no table, no advice
-> about the review itself. An answer in any other form cannot be used.
+> **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
+> each the same attention.** Read each file in full before writing about it. If you can
+> start other agents, give each one specification with this brief and `context/`, and
+> collect their findings. Do not sample, and do not write about the pack as a whole. If you
+> cannot finish, stop and list under `notReviewed` every specification you did not review:
+> an honest list is useful, a specification passed without being read is not.
+>
+> Start at once; ask no questions. Return one file, `gaps.answer.yaml`, exactly in this
+> form, and nothing else: no introduction, no summary, no table, no advice about the review
+> itself. An answer in any other form cannot be used.
 >
 > ```yaml
-> by: <your name or model>
+> by: <your model and version>
 > brief: gaps
-> findings:
->   - rule: <ID>
->     situation: <one concrete situation>
+> specifications:
+>   - id: <specification ID>
+>     findings:
+>       - rule: <ID>
+>         situation: <one concrete situation>
+> notReviewed: []
 > ```
 
 ## 4. The brief for the second reviewer: contradictions
 
-> You are reviewing a product specification before it is accepted. Your brief is
+> You are reviewing product specifications before they are accepted. Your brief is
 > **contradictions**: what the rules say that cannot hold. You are not asked what they leave
-> out; somebody else is.
+> out; somebody else is. Do not open `GAPS.md`.
 >
-> For each rule listed under "Rules to review", look for:
+> `REVIEW.md` lists the specifications to review, and for each the rules to review. The
+> files are under `specs/`. Read `context/` first: the glossary and the root specifications
+> hold for every one of them.
+>
+> For each rule listed in `REVIEW.md`, look for:
 >
 > - another rule or invariant that cannot be obeyed together with it in one situation. Read
 >   the root specifications and the rules it depends on, not only its own file;
@@ -118,18 +156,29 @@ at once, writes an essay about all of them and not findings about each rule.
 > parts of the feature that cannot both happen, an ending no rule allows), names the
 > specification's own ID in place of a rule's.
 >
-> Do not rewrite the rules and do not propose wording. Finding nothing is an acceptable
-> result: then return an empty list.
+> Do not rewrite the rules and do not propose wording. Finding nothing in a specification
+> is an acceptable result: then its list is empty.
 >
-> Return exactly this, and nothing else: no introduction, no summary, no table, no advice
-> about the review itself. An answer in any other form cannot be used.
+> **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
+> each the same attention.** Read each file in full before writing about it. If you can
+> start other agents, give each one specification with this brief and `context/`, and
+> collect their findings. Do not sample, and do not write about the pack as a whole. If you
+> cannot finish, stop and list under `notReviewed` every specification you did not review:
+> an honest list is useful, a specification passed without being read is not.
+>
+> Start at once; ask no questions. Return one file, `contradictions.answer.yaml`, exactly in this
+> form, and nothing else: no introduction, no summary, no table, no advice about the review
+> itself. An answer in any other form cannot be used.
 >
 > ```yaml
-> by: <your name or model>
+> by: <your model and version>
 > brief: contradictions
-> findings:
->   - rule: <ID>
->     situation: <one concrete situation>
+> specifications:
+>   - id: <specification ID>
+>     findings:
+>       - rule: <ID>
+>         situation: <one concrete situation>
+> notReviewed: []
 > ```
 
 ## 5. The record
@@ -196,27 +245,32 @@ Hand this to the preparer together with sections 2 to 5.
 > and you do not decide: the reviewers find, the decision owner decides, and you keep their
 > words apart from your own.
 >
-> **Before the review.** For each specification make two packets, one per brief, each a
-> single file: the brief exactly as written, then "Rules to review" (the IDs of the rules and
-> invariants that were added or changed), the specification, the glossary, the root
-> specifications, and any rule in another file that these rules depend on. Make a record
-> template with those IDs under `covers`. Say which files you left out and why. Tell the
-> person to give each packet to a reviewer in a new chat, one packet per chat, and to use two
-> different reviewers.
+> **Making the pack.** Make one zip as section 2 describes, for the specifications the
+> owner named. Copy sections 3 and 4 into `GAPS.md` and `CONTRADICTIONS.md` word for word.
+> In `REVIEW.md` list each specification and the IDs of its rules and invariants that are
+> added or changed (all of them, for a specification not merged yet). Put the glossary and
+> the root specifications into `context/` once. Hand over the zip with these two lines and
+> nothing more: "New chat, one model, attach the pack, type: Follow GAPS.md. New chat, a
+> different model, attach the pack, type: Follow CONTRADICTIONS.md." Do not review the pack
+> yourself, in this chat or through agents you start: you wrote what is being reviewed.
 >
 > **When the answers come back.** Check each one before using it:
 >
-> - It is in the form: `by`, `brief`, `findings`, and on each finding `rule` and `situation`.
+> - It is in the form: `by`, `brief`, `specifications` (each with `id` and `findings`, each
+>   finding with `rule` and `situation`) and `notReviewed`.
 >   An essay, a table or a list of general concerns is not an answer. Do not turn it into
 >   findings yourself: that would make you the reviewer. Say that it cannot go into the
->   record, and ask for the same reviewer to return it in the form, or for the packet to be
+>   record, and ask for the same reviewer to return it in the form, or for the pack to be
 >   run again. You may list its points for the decision owner, clearly apart from the record.
 > - The two reviewers have different names. If both answers carry the same name, stop and
 >   say so: one brief has to be run again by a different reviewer. Do not rename one.
+> - Every specification of the pack is either answered or listed under `notReviewed`. Make
+>   no record for one that was not reviewed by both; say which are missing.
 > - Every finding names a rule the review covers (or the specification's own ID) and one
 >   concrete situation. Report a finding that does not; do not repair it.
 >
-> **The draft record.** Copy the findings in exactly as returned: do not reword, merge, drop
+> **The draft record.** One record for each specification, as section 5 shows, with that
+> specification's findings from each answer under its reviewer. Copy the findings in exactly as returned: do not reword, merge, drop
 > or reorder them, even where two say the same thing. Mark the file as a draft. Leave
 > `decidedBy` as a placeholder that cannot be mistaken for a name.
 >
@@ -254,8 +308,9 @@ named a real situation the rules did not settle. Every finding needs a person's 
   exists is a choice, to be made where it pays.
 - **Start where a mistake costs most:** money that moves, limits a regulator sets, who may see
   what. Leave screens and reports for later, or for when they change.
-- **Review a group of related specifications together**, one packet each, in the same week.
-  Many findings are the same matter seen from two files, and are decided once.
+- **One epic is a good pack.** A model reads it properly in one go, and many findings are
+  the same matter seen from two of its files, decided once. A bigger pack is allowed, but
+  a reviewer that cannot split the work reads the later files less well, or stops.
 - **Decide before reviewing more.** Go through one group's findings before the next group is
   sent out; the decisions change the rules the next reviewer reads.
 - **Expect fewer findings the second time.** A group that was just rewritten is at its worst.
@@ -291,6 +346,6 @@ The two reviewers with separate briefs, and the adversaries that try to break a 
 it is built, are from PDD Kit (Proof-Driven Development Kit, a research prototype from
 Microsoft Research and GitHub Next, MIT licence, `github.com/githubnext/pdd-kit`, read at
 commit `b5f39dd`). There the reviewers are sub-agents of one coding agent and their result is
-not kept. Here they are run by hand, may be two different models, and their findings and the
+not kept. Here they may be two different models, and their findings and the
 owner's decisions are recorded with the specification and checked by the pipeline. Reviewing
 a result after code exists (the adversaries) is not built.

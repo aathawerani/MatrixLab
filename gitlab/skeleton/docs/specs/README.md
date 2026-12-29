@@ -169,8 +169,8 @@ cannot tell "client" the customer from "client certificate", so a person reads t
 Before a rule is proposed, two reviewers challenge it, without seeing each other's findings:
 one looks for **gaps** (what the rule leaves open), one for **contradictions** (what it says
 that cannot hold). Every finding names a rule and one concrete situation. The rule's decision
-owner then decides each finding: the rule is `changed`, or the finding is `dismissed`, with a
-note. All of it is kept beside the specification, in a file of the same name ending in
+owner then decides each finding: the specification is `changed` because of it (the rule, its
+test, a setting, the text around it), or the finding is `dismissed`, with a note. All of it is kept beside the specification, in a file of the same name ending in
 `.review.yaml`:
 
 ```yaml

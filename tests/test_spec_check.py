@@ -363,7 +363,9 @@ class TheReviewRunbook(unittest.TestCase):
         for brief in K.BRIEFS:
             asked = text.split(f"> brief: {brief}", 1)[0].rsplit("```yaml", 1)[1] + text.split(f"> brief: {brief}", 1)[1].split("```", 1)[0]
             self.assertIn("> by: <", asked)
-            self.assertIn(">   - rule: <ID>\n>     situation: <", asked)
+            self.assertIn(">       - rule: <ID>\n>         situation: <", asked)
+            self.assertIn("> specifications:\n>   - id: <", asked)       # one answer for a whole pack
+            self.assertIn("> notReviewed: []", asked)
         self.assertIn("policy.review_record: true", text)
 
 
