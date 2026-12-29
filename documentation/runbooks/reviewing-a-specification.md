@@ -10,32 +10,45 @@ the record is there and complete. **It cannot check that a review was good**: tw
 who both write "nothing found" pass. The record makes the review visible and names who
 decided; the quality is for the rule's owner to judge.
 
+## If you were sent here to do a review
+
+Somebody attached a review pack and asked you to do "the gaps part" or "the contradictions
+part" as this runbook says. That is the whole instruction; you have what you need.
+
+- **The gaps part** is section 3. **The contradictions part** is section 4. The pack holds
+  the same text as `GAPS.md` and `CONTRADICTIONS.md`. Do the one you were asked for and
+  leave the other; somebody else does it.
+- What to review is listed in the pack's `REVIEW.md`; the files are under `specs/`, and
+  `context/` is to be read first.
+- Start at once and ask no questions. The brief says what to do when a pack is too large
+  to finish.
+- Return only the answer file the brief describes. No introduction, no summary, no essay.
+- If more than one pack is attached, review each by itself, one after the other, and
+  return one answer file for each, with the pack's name in the file's name. Do not compare
+  the packs with each other.
+- The rest of this runbook is for the person who decides and the model that prepares the
+  records. It is not your work.
+
 ## In short: three things to do by hand
 
 Everything to be reviewed travels as **one pack**, a single zip. A review is one step: give
-the pack to a model and name the brief.
+the pack to a model and say which part.
 
 | Step | What the person does | What comes back |
 |---|---|---|
 | 1 | Asks the chat that wrote the specifications: "Make the review pack for PAY-EP-01, as the review runbook says" | `review-pack-PAY-EP-01.zip` |
-| 2 | Opens a new chat with one model, attaches **one** pack, pastes the gaps line below | `gaps.answer.yaml` |
-| 3 | Opens a new chat with a **different** model, attaches the same pack, pastes the contradictions line below | `contradictions.answer.yaml` |
+| 2 | Opens a new chat with one model, attaches the pack, asks for the gaps part | `gaps.answer.yaml` |
+| 3 | Opens a new chat with a **different** model, attaches the same pack, asks for the contradictions part | `contradictions.answer.yaml` |
 | 4 | Gives both answers back to the chat that made the pack | A draft record for each specification, and one sheet of suggested decisions |
 
-The two lines, to paste as they stand. A shorter one is taken for a question about the
-subject and answered with a question:
+What to type in steps 2 and 3, with "gaps" or "contradictions":
 
 ```text
-Open the file GAPS.md in the attached zip and carry out the review it describes, on every specification listed in REVIEW.md. Do not open CONTRADICTIONS.md. Ask no questions; return only the answer file it asks for.
+Read the specification review instructions in the MatrixLab repository, https://github.com/aathawerani/MatrixLab/blob/main/documentation/runbooks/reviewing-a-specification.md, and do the contradictions part on the attached pack.
 ```
 
-```text
-Open the file CONTRADICTIONS.md in the attached zip and carry out the review it describes, on every specification listed in REVIEW.md. Do not open GAPS.md. Ask no questions; return only the answer file it asks for.
-```
-
-One pack to a chat. Two products are two packs and two chats for each brief: a reviewer
-given both starts comparing them, which no brief asks for, and one answer file cannot hold
-both.
+A model that cannot open the address is given the line without it: "Do the contradictions
+part on the attached pack, as CONTRADICTIONS.md in it says."
 
 Then the decision owner decides the findings (section 5), the specifications are changed, and
 the records go into the merge request with them.
@@ -52,7 +65,7 @@ An agent given this runbook starts work. It does not ask the owner any of the fo
 | Is a review needed at all? | Only for rules a merge request adds or changes. For specifications already merged and unchanged it is the owner's choice; if the owner asked for a pack, make it |
 | How much goes into one pack? | What the owner named. For a product's first specifications that is the whole product, one pack (section 7). For a later change, the specifications the change touches |
 | What counts as two different reviewers? | Two different models. Two models of one maker count; two makers are better. The same model twice does not count, whatever names are written. `by` is the model's real name and version |
-| Which chat may review? | A new one, given one pack and the line for its brief ("In short"). Never the chat that wrote the specifications, and never one chat for both briefs |
+| Which chat may review? | A new one, given the pack and told which part ("In short"). Never the chat that wrote the specifications, and never one chat for both briefs |
 | May a reviewer split the work? | Yes, and for a whole product it must. A reviewer that can start other agents gives each one epic's folder, and returns one answer |
 | What if a reviewer cannot finish a pack? | It lists what it did not review under `notReviewed`. "Continue with the rest" in the same chat is allowed; so is a smaller pack |
 | What does `changed` mean? | The specification was changed because of the finding: the rule, its test, a setting, the text around it, the glossary or a root specification |
@@ -92,7 +105,7 @@ specifications were written, not an earlier review.
 
 > You are reviewing product specifications before they are accepted. Your brief is **gaps**:
 > what the rules leave open. You are not asked whether the rules contradict each other;
-> somebody else is. Do not open `CONTRADICTIONS.md`.
+> somebody else is, from `CONTRADICTIONS.md`; leave that one.
 >
 > `REVIEW.md` lists the specifications to review, and for each the rules to review. The
 > files are under `specs/`. Read `context/` first: the glossary and the root specifications
@@ -146,7 +159,7 @@ specifications were written, not an earlier review.
 
 > You are reviewing product specifications before they are accepted. Your brief is
 > **contradictions**: what the rules say that cannot hold. You are not asked what they leave
-> out; somebody else is. Do not open `GAPS.md`.
+> out; somebody else is, from `GAPS.md`; leave that one.
 >
 > `REVIEW.md` lists the specifications to review, and for each the rules to review. The
 > files are under `specs/`. Read `context/` first: the glossary and the root specifications
@@ -270,9 +283,8 @@ Hand this to the preparer together with sections 2 to 5.
 > them beside every specification is several times too big to read. Copy sections 3 and 4 into `GAPS.md` and `CONTRADICTIONS.md` word for word.
 > In `REVIEW.md` list each specification and the IDs of its rules and invariants that are
 > added or changed (all of them, for a specification not merged yet). Put the glossary and
-> the root specifications into `context/` once. Hand over the zip with the two lines to
-> paste, word for word as "In short" gives them, and say: one new chat for each line, a
-> different model for each, one pack to a chat. Do not review the pack
+> the root specifications into `context/` once. Hand over the zip and what to type, as "In short" gives
+> it: one new chat for each part, a different model for each. Do not review the pack
 > yourself, in this chat or through agents you start: you wrote what is being reviewed.
 >
 > **When the answers come back.** Check each one before using it:
