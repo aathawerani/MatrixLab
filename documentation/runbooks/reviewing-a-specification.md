@@ -71,6 +71,7 @@ An agent given this runbook starts work. It does not ask the owner any of the fo
 | May a reviewer split the work? | Yes, and for a whole product it must. A reviewer that can start other agents gives each one epic's folder, and returns one answer |
 | Must a reviewer be able to start other agents? | No. One that can does a pack in one step. One that cannot works through it in rounds: it returns the answer so far with the rest under `notReviewed`, the person types "continue", and it goes on in the same chat until that list is empty |
 | What is the least a round must do? | One whole folder of `specs/` (one epic). A round that reviewed one specification of a large pack is told "continue" like any other |
+| What becomes of an earlier review when the same rules are reviewed again? | If it counted as a review, its entry stays in the record and the new one is added. If it did not (one chat for both briefs, the same model twice), it is set aside: its findings are not entered, and the preparer keeps the file in case the owner asks |
 | What does `changed` mean? | The specification was changed because of the finding: the rule, its test, a setting, the text around it, the glossary or a root specification |
 | Who is `decidedBy`? | Ask the owner once for the GitLab username; until then a placeholder |
 
@@ -97,9 +98,13 @@ One zip, the same for both reviewers:
 |---|---|
 | `GAPS.md` | Section 3, as it stands |
 | `CONTRADICTIONS.md` | Section 4, as it stands |
-| `REVIEW.md` | The specifications to review, in order, and under each the IDs of the rules and invariants to review. Also what was left out of the pack, and why |
-| `specs/` | The specification files to review, as they would be merged, under their own names, one folder for each epic (`specs/PAY-EP-01/`), the root specifications that hold invariants under `specs/root/` |
-| `context/` | The glossary, the root specifications, and the files holding rules that the reviewed rules name under `dependsOn`. Read, not reviewed |
+| `REVIEW.md` | What to read first; then the specifications to review, and under each the IDs of the rules and invariants to review. The folders are in the order of what a mistake would cost: what holds everywhere, then money that moves and limits a regulator sets, then who may see and change what, and reports last. Also what was left out of the pack, and why |
+| `specs/` | The specification files to review, as they would be merged, under their own names, one folder for each epic (`specs/PAY-EP-01/`). A root specification that holds invariants is reviewed, so it is here, under `specs/root/`, and not in `context/` |
+| `context/` | Read, not reviewed: the glossary; the root specifications that hold no invariants; each epic's own page (`context/epics/PAY-EP-01.md`), because features cite its conditions; and the files holding rules that the reviewed rules name under `dependsOn` |
+
+Every reviewer, and every agent a reviewer starts, reads `context/` and `specs/root/` before
+anything else: the invariants hold for every feature, and a reader of one epic's folder
+would otherwise never see them.
 
 Nothing else goes in: not the other reviewer's answer, not the conversation in which the
 specifications were written, not an earlier review.
@@ -112,7 +117,8 @@ specifications were written, not an earlier review.
 >
 > `REVIEW.md` lists the specifications to review, and for each the rules to review. The
 > files are under `specs/`. Read `context/` first: the glossary and the root specifications
-> hold for every one of them.
+> hold for every one of them. So do the invariants in `specs/root/`: read that folder
+> first too, whichever folder you then review.
 >
 > For each rule listed in `REVIEW.md`, look for:
 >
@@ -137,7 +143,7 @@ specifications were written, not an earlier review.
 > **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
 > each the same attention.** Read each file in full before writing about it. If the pack
 > holds more than one folder under `specs/` and you can start other agents, give each agent
-> one folder with this brief, `REVIEW.md` and `context/`, and collect their findings; an
+> one folder with this brief, `REVIEW.md`, `context/` and `specs/root/`, and collect their findings; an
 > agent that has read one folder must not go on to the next. Do not sample, and do not
 > write about the pack as a whole.
 >
@@ -145,7 +151,7 @@ specifications were written, not an earlier review.
 > large on purpose; its size is not a reason to stop or to ask. Keep the answer in a file,
 > not in your head. For each specification in turn: open that one file, review its rules,
 > add its findings to the answer file, then let the file go and open the next. Read
-> `context/` once at the start, and again only where a rule points into it. Go on like this
+> `context/` and `specs/root/` once at the start, and again only where a rule points into it. Go on like this
 > until you reach a real limit of the turn, and finish at least one whole folder of `specs/`
 > before you hand anything back. Then return the answer file as it stands, with every
 > specification you have not reached listed under `notReviewed`. When you are then told
@@ -176,7 +182,8 @@ specifications were written, not an earlier review.
 >
 > `REVIEW.md` lists the specifications to review, and for each the rules to review. The
 > files are under `specs/`. Read `context/` first: the glossary and the root specifications
-> hold for every one of them.
+> hold for every one of them. So do the invariants in `specs/root/`: read that folder
+> first too, whichever folder you then review.
 >
 > For each rule listed in `REVIEW.md`, look for:
 >
@@ -205,7 +212,7 @@ specifications were written, not an earlier review.
 > **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
 > each the same attention.** Read each file in full before writing about it. If the pack
 > holds more than one folder under `specs/` and you can start other agents, give each agent
-> one folder with this brief, `REVIEW.md` and `context/`, and collect their findings; an
+> one folder with this brief, `REVIEW.md`, `context/` and `specs/root/`, and collect their findings; an
 > agent that has read one folder must not go on to the next. Do not sample, and do not
 > write about the pack as a whole.
 >
@@ -213,7 +220,7 @@ specifications were written, not an earlier review.
 > large on purpose; its size is not a reason to stop or to ask. Keep the answer in a file,
 > not in your head. For each specification in turn: open that one file, review its rules,
 > add its findings to the answer file, then let the file go and open the next. Read
-> `context/` once at the start, and again only where a rule points into it. Go on like this
+> `context/` and `specs/root/` once at the start, and again only where a rule points into it. Go on like this
 > until you reach a real limit of the turn, and finish at least one whole folder of `specs/`
 > before you hand anything back. Then return the answer file as it stands, with every
 > specification you have not reached listed under `notReviewed`. When you are then told
