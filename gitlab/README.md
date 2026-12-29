@@ -111,6 +111,9 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   proves a record is there and complete, not that the review was good. The briefs for the two
   reviewers, and a brief for whoever prepares the review and puts the record together:
   `documentation/runbooks/reviewing-a-specification.md`.
+- Outside a pipeline, `python3 gitlab/policy/spec_check.py --all <folder>` judges every specification of a
+  folder as new, with no GitLab: for whoever writes specifications, before handing them over
+  (`documentation/runbooks/starting-a-products-specifications.md`).
 - One more job gives advice and can stop nothing. `spec-review` runs when a merge request
   changes a specification and `spec-checks` has nothing missing: a local model reads each
   changed rule next to the rules it could meet (the invariants, the rules of its feature, what

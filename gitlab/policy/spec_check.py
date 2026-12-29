@@ -2,6 +2,14 @@
 """Specification checks, run by the central pipeline on every merge request.
 
     python3 spec_check.py        inside a merge request pipeline, in a checkout of the repository
+    python3 spec_check.py --all <folder> [--roadmap <roadmap.json>] [--review]
+                                 anywhere, with no GitLab: every specification under
+                                 <folder>/docs/specs is judged as if it were new. For whoever
+                                 writes specifications, before they are handed over.
+                                 --roadmap  the roadmap file, while it is not loaded yet and
+                                            there is no index: the specifications are held to
+                                            its items, and work package numbers are not asked for
+                                 --review   every rule must have a complete review record
 
 Specifications live in `docs/specs/` and are written at three levels:
 
@@ -952,5 +960,63 @@ def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
     return report(judged, old, out)
 
 
+# ------------------------------------------------------------------ outside a pipeline
+
+def index_of_roadmap(text: str) -> str:
+    """A roadmap file (openproject/roadmap.example.json) as an index without work package
+    numbers: what the index will say once the roadmap is loaded, except for the numbers."""
+    try:
+        data = json.loads(text)
+        items = {item["id"]: {key: value for key, value in (("work_item", None), ("type", item.get("type")),
+                                                             ("parent", item.get("parent_id") or None), ("spec", item.get("spec") or None))
+                              if value is not None or key == "work_item"}
+                 for item in data["items"] if item.get("type") in ("Epic", "Feature", "User story")}
+    except (ValueError, KeyError, TypeError):
+        raise SystemExit("specification check: --roadmap is not a roadmap file (see openproject/roadmap.example.json)") from None
+    return yaml.safe_dump({"items": items}, sort_keys=False)
+
+
+def check_folder(argv: list[str], out=print) -> int:
+    """Every specification of a folder, judged as new, with no GitLab. Owners are not held to
+    the platform's teams, which are not known here."""
+    review = "--review" in argv
+    rest = [word for word in argv if word not in ("--all", "--review")]
+    roadmap = None
+    if "--roadmap" in rest:
+        at = rest.index("--roadmap")
+        if at + 1 >= len(rest):
+            raise SystemExit("specification check: --roadmap needs the roadmap file")
+        roadmap, rest = Path(rest[at + 1]), rest[:at] + rest[at + 2:]
+    root = Path(rest[0]) if rest else Path(".")
+    if not (root / SPEC_DIR).is_dir():
+        raise SystemExit(f"specification check: {root / SPEC_DIR} is not a folder. Name the folder that holds docs/specs")
+    files = read_files(root)
+    numbers = INDEX in files            # the roadmap is loaded: the index holds the work package numbers
+    if not numbers and roadmap is not None:
+        files[INDEX] = index_of_roadmap(roadmap.read_text(encoding="utf-8"))
+    changed = {path for path in files if is_spec(path)} | ({GLOSSARY} & set(files))
+    before = {path: None for path in files} if review else None
+
+    def exists(path: str) -> bool:
+        return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
+
+    judged, old = check_all(files, changed, exists, {}, before=before)
+    waiting = 0
+    if not numbers and roadmap is not None:
+        kept = []
+        for path, missing, notes in judged:
+            rest_of = [line for line in missing if not (line.startswith("work_item:") or "OP#" in line)]
+            waiting += len(missing) - len(rest_of)
+            kept.append((path, rest_of, notes))
+        judged = kept
+    code = report(judged, old, out)
+    if waiting:
+        out(f"{waiting} work package number(s) are still to be written in. They exist once the roadmap is loaded: "
+            f"take them from {INDEX} and run this again without --roadmap.")
+    if not review:
+        out("Review records were not asked for (--review).")
+    return code
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(check_folder(sys.argv[1:]) if "--all" in sys.argv[1:] else main())

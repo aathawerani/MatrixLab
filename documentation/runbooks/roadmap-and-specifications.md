@@ -7,6 +7,9 @@ Proven on the lab on 14 December 2026 with the example product `payments`: the r
 and re-run with nothing to change, and the specification scenarios S1 to S11 of
 `gitlab/simulate.py`.
 
+How the roadmap file and the specifications are written in the first place, by a model that
+checks its own work before handing it over: `starting-a-products-specifications.md`.
+
 ## The order, and why
 
 | # | Step | Tool | Why here |

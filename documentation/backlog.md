@@ -4,7 +4,7 @@ The list of what was decided but not built yet, kept so that nothing agreed on t
 by the time its turn comes. Each item says what exists today, so that the later piece replaces
 a manual step and does not reinvent it. Newest decisions are added here when they are made.
 
-Last brought up to date: 28 December 2026.
+Last brought up to date: 29 December 2026.
 
 Built since this list was started, and so no longer on it: roles and status rules in OpenProject,
 stories and features placed by their ID, the compulsory fields in the same place on every form
@@ -113,7 +113,7 @@ itself, within seconds of the event, and nothing built so far has to change.
   request the tool carries out.
 - **Leads keep OpenProject's Project admin role** until there is a product owner; then they
   become Lead-like members and the product owner holds the roadmap.
-- **Work package numbers in specifications written outside the environment.** Whoever writes a
+- **Work package numbers in specifications written outside the environment.** Whoever writes a Since 29 December 2026 the writing model is told to leave the numbers out, check its work with `spec_check.py --all --roadmap` (numbers not asked for), and fill them in from the index when it is brought back (`documentation/runbooks/starting-a-products-specifications.md`); that is still a hand-carried step, and `stamp` would remove it.
   specification elsewhere cannot know the numbers, so every epic, feature and story heading
   fails `spec-checks` until they are filled in from the index (457 such lines for two products on
   28 December 2026, filled by a private script). Two ways, neither built: a command next to

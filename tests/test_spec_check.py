@@ -346,6 +346,80 @@ class TheReviewRecord(unittest.TestCase):
             K.changed_paths, K.texts_before = originals
 
 
+class AFolderOutsideAPipeline(unittest.TestCase):
+    """--all: whoever writes specifications checks them before handing them over, with no GitLab."""
+
+    ROADMAP = json.dumps({"format": "matrixlab-roadmap/1", "items": [
+        {"id": "PAY-EP-01", "type": "Epic", "parent_id": "", "spec": EPIC},
+        {"id": "PAY-F-01.01", "type": "Feature", "parent_id": "PAY-EP-01", "spec": FEATURE},
+        {"id": "PAY-US-01.01.01", "type": "User story", "parent_id": "PAY-F-01.01", "spec": FEATURE + "#PAY-US-01.01.01"},
+        {"id": "PAY-TK-01.01.01.01", "type": "Task", "parent_id": "PAY-US-01.01.01", "spec": ""}]})
+
+    def run_on(self, files, *words, roadmap=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            for path, body in files.items():
+                (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / path).write_text(body)
+            if roadmap:
+                (Path(tmp) / "roadmap.json").write_text(roadmap)
+                words = (*words, "--roadmap", str(Path(tmp) / "roadmap.json"))
+            lines = []
+            return K.check_folder(["--all", tmp, *words], lines.append), "\n".join(lines)
+
+    def test_with_the_index_everything_is_judged_and_no_gitlab_is_asked(self):
+        code, said = self.run_on(repo(**{FEATURE: feature()}))
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"PASS  {FEATURE}", said)
+        self.assertIn("Review records were not asked for", said)
+        code, said = self.run_on(repo(**{FEATURE: feature(rules=[rule(statement="A debit is held.")])}))
+        self.assertEqual(code, 1)
+        self.assertIn("MUST", said)
+
+    def test_before_the_roadmap_is_loaded_the_roadmap_file_stands_in_and_numbers_wait(self):
+        files = repo(**{FEATURE: feature(work_item=None, stories=[("PAY-US-01.01.01", None, ["PAY-AT-0001"])])})
+        del files[K.INDEX]
+        code, said = self.run_on(dict(files))
+        self.assertEqual(code, 1)                                    # no index and no roadmap: the roadmap comes first
+        self.assertIn("The roadmap comes first", said)
+        code, said = self.run_on(dict(files), roadmap=self.ROADMAP)
+        self.assertEqual(code, 0, said)
+        self.assertIn("2 work package number(s) are still to be written in", said)
+        stray = feature(work_item=None, stories=[("PAY-US-01.01.09", None, ["PAY-AT-0001"])])
+        code, said = self.run_on({**files, FEATURE: stray}, roadmap=self.ROADMAP)
+        self.assertEqual(code, 1)                                    # a story the roadmap does not have is still refused
+        self.assertIn("PAY-US-01.01.09: is not an item of the roadmap", said)
+        with self.assertRaises(SystemExit):
+            self.run_on(dict(files), roadmap="[]")
+
+    def test_review_asks_a_record_for_every_rule(self):
+        code, said = self.run_on(repo(**{FEATURE: feature()}), "--review")
+        self.assertEqual(code, 1)
+        self.assertIn("PAY-FR-0001: review:", said)
+        code, said = self.run_on(repo(**{FEATURE: feature(), RECORD: record(review(finding()))}), "--review")
+        self.assertIn(f"PASS  {FEATURE}", said)
+        self.assertIn("PAY-INV-001: review:", said)                  # the root's invariant owes one too
+        self.assertEqual(code, 1)
+
+    def test_a_folder_without_specifications_is_said_so(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(SystemExit) as stopped:
+            K.check_folder(["--all", tmp])
+        self.assertIn("is not a folder", str(stopped.exception))
+
+
+class TheWritingRunbook(unittest.TestCase):
+    def test_it_names_files_and_commands_that_exist(self):
+        text = (REPO / "documentation/runbooks/starting-a-products-specifications.md").read_text()
+        for path in set(re.findall(r"`((?:gitlab|openproject|documentation)/[\w./-]+\.(?:py|md|json))`", text)):
+            self.assertTrue((REPO / path).is_file(), path)
+        for name in set(re.findall(r"`([a-z-]+\.md)`", text)):
+            self.assertTrue((REPO / "documentation/runbooks" / name).is_file(), name)
+        source = (POLICY / "spec_check.py").read_text()
+        for flag in set(re.findall(r"spec_check\.py[^\n]*?(--[a-z]+)", text)) | {"--review", "--roadmap", "--all"}:
+            self.assertIn(f'"{flag}"', source)
+        self.assertIn("What a roadmap file must look like", (REPO / "documentation/runbooks/roadmap-and-specifications.md").read_text())
+        self.assertIn("## Ready for implementation", (REPO / "gitlab/skeleton/docs/specs/README.md").read_text())
+
+
 class TheReviewRunbook(unittest.TestCase):
     def test_its_examples_are_records_the_pipeline_accepts_and_the_guide_shows_the_same_form(self):
         text = (REPO / "documentation/runbooks/reviewing-a-specification.md").read_text()
