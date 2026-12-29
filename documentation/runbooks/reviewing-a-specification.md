@@ -20,8 +20,10 @@ part" as this runbook says. That is the whole instruction; you have what you nee
   leave the other; somebody else does it.
 - What to review is listed in the pack's `REVIEW.md`; the files are under `specs/`, and
   `context/` is to be read first.
-- Start at once and ask no questions. The brief says what to do when a pack is too large
-  to finish.
+- Start at once and ask no questions. A pack may hold a whole product. That is intended:
+  if you cannot start other agents you work through it in rounds, as the brief says, and
+  the person types "continue" until nothing is left under `notReviewed`.
+- If the brief in the pack and the brief in this runbook differ, this runbook is right.
 - Return only the answer file the brief describes. No introduction, no summary, no essay.
 - If more than one pack is attached, review each by itself, one after the other, and
   return one answer file for each, with the pack's name in the file's name. Do not compare
@@ -67,7 +69,8 @@ An agent given this runbook starts work. It does not ask the owner any of the fo
 | What counts as two different reviewers? | Two different models. Two models of one maker count; two makers are better. The same model twice does not count, whatever names are written. `by` is the model's real name and version |
 | Which chat may review? | A new one, given the pack and told which part ("In short"). Never the chat that wrote the specifications, and never one chat for both briefs |
 | May a reviewer split the work? | Yes, and for a whole product it must. A reviewer that can start other agents gives each one epic's folder, and returns one answer |
-| What if a reviewer cannot finish a pack? | It lists what it did not review under `notReviewed`. "Continue with the rest" in the same chat is allowed; so is a smaller pack |
+| Must a reviewer be able to start other agents? | No. One that can does a pack in one step. One that cannot works through it in rounds: it returns the answer so far with the rest under `notReviewed`, the person types "continue", and it goes on in the same chat until that list is empty |
+| What is the least a round must do? | One whole folder of `specs/` (one epic). A round that reviewed one specification of a large pack is told "continue" like any other |
 | What does `changed` mean? | The specification was changed because of the finding: the rule, its test, a setting, the text around it, the glossary or a root specification |
 | Who is `decidedBy`? | Ask the owner once for the GitLab username; until then a placeholder |
 
@@ -136,9 +139,19 @@ specifications were written, not an earlier review.
 > holds more than one folder under `specs/` and you can start other agents, give each agent
 > one folder with this brief, `REVIEW.md` and `context/`, and collect their findings; an
 > agent that has read one folder must not go on to the next. Do not sample, and do not
-> write about the pack as a whole. If you cannot finish, stop and list under `notReviewed`
-> every specification you did not review:
-> an honest list is useful, a specification passed without being read is not.
+> write about the pack as a whole.
+>
+> **If you cannot start other agents, you do the same work yourself, in rounds.** The pack is
+> large on purpose; its size is not a reason to stop or to ask. Keep the answer in a file,
+> not in your head. For each specification in turn: open that one file, review its rules,
+> add its findings to the answer file, then let the file go and open the next. Read
+> `context/` once at the start, and again only where a rule points into it. Go on like this
+> until you reach a real limit of the turn, and finish at least one whole folder of `specs/`
+> before you hand anything back. Then return the answer file as it stands, with every
+> specification you have not reached listed under `notReviewed`. When you are then told
+> "continue", take up the first specification of that list, add to the same file, and
+> return the whole file again: everything reviewed so far, and a shorter `notReviewed`.
+> Never mark a specification reviewed that you did not read in full.
 >
 > Start at once; ask no questions. Return one file, `gaps.answer.yaml`, exactly in this
 > form, and nothing else: no introduction, no summary, no table, no advice about the review
@@ -194,9 +207,19 @@ specifications were written, not an earlier review.
 > holds more than one folder under `specs/` and you can start other agents, give each agent
 > one folder with this brief, `REVIEW.md` and `context/`, and collect their findings; an
 > agent that has read one folder must not go on to the next. Do not sample, and do not
-> write about the pack as a whole. If you cannot finish, stop and list under `notReviewed`
-> every specification you did not review:
-> an honest list is useful, a specification passed without being read is not.
+> write about the pack as a whole.
+>
+> **If you cannot start other agents, you do the same work yourself, in rounds.** The pack is
+> large on purpose; its size is not a reason to stop or to ask. Keep the answer in a file,
+> not in your head. For each specification in turn: open that one file, review its rules,
+> add its findings to the answer file, then let the file go and open the next. Read
+> `context/` once at the start, and again only where a rule points into it. Go on like this
+> until you reach a real limit of the turn, and finish at least one whole folder of `specs/`
+> before you hand anything back. Then return the answer file as it stands, with every
+> specification you have not reached listed under `notReviewed`. When you are then told
+> "continue", take up the first specification of that list, add to the same file, and
+> return the whole file again: everything reviewed so far, and a shorter `notReviewed`.
+> Never mark a specification reviewed that you did not read in full.
 >
 > Start at once; ask no questions. Return one file, `contradictions.answer.yaml`, exactly in this
 > form, and nothing else: no introduction, no summary, no table, no advice about the review
@@ -297,6 +320,8 @@ Hand this to the preparer together with sections 2 to 5.
 >   run again. You may list its points for the decision owner, clearly apart from the record.
 > - The two reviewers have different names. If both answers carry the same name, stop and
 >   say so: one brief has to be run again by a different reviewer. Do not rename one.
+> - An answer that came in rounds is the last file returned. If the rounds came as separate
+>   files, join them: a specification counts as reviewed from the round that answered it.
 > - Every specification of the pack is either answered or listed under `notReviewed`. Make
 >   no record for one that was not reviewed by both; say which are missing.
 > - Every finding names a rule the review covers (or the specification's own ID) and one
@@ -347,12 +372,19 @@ What that asks of a reviewer, measured on two real products on 29 December 2026:
 | Another | 59 | 473 | about 160,000 tokens | about 41,000 tokens |
 
 No model reads a whole product of that size in one go and still reads the last file as
-well as the first. So the brief tells a reviewer to split a pack by epic: **a reviewer that
-can start other agents does a whole product in one step**; every epic is read by an agent
-that has read nothing else. A reviewer that cannot split works through the epics in order
-and lists what it did not reach under `notReviewed`; "continue with the rest" then takes
-more steps, and the later epics get a tired reader. For a whole product, choose reviewers
-that can split.
+well as the first. So the brief tells a reviewer to take one specification at a time and
+keep its answer in a file:
+
+- **A reviewer that can start other agents does a whole product in one step.** Every epic
+  is read by an agent that has read nothing else. Seen on 29 December 2026: both products
+  above, every specification answered, about 1.5 findings a rule.
+- **A reviewer that cannot does it in rounds.** It reviews what one turn allows, returns
+  the answer so far, and goes on when told "continue". The review is the same; only the
+  number of times the person types "continue" differs, and that depends on the model. Seen
+  the same day, under an earlier brief that let it stop at once: one specification in the
+  first turn. How many rounds a whole product takes under this brief is not measured.
+
+The preparer takes the last file a reviewer returned, which holds every round.
 
 What to expect back: the one epic reviewed so far (nine specifications, 45 rules) returned
 98 findings, about two a rule, nearly all naming a real situation the rules did not settle.

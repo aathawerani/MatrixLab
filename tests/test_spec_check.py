@@ -448,6 +448,9 @@ class TheReviewRunbook(unittest.TestCase):
             self.assertIn(f"## {number}. The brief for the", text)
             self.assertTrue(text.split(f"## {number}. The brief for the", 1)[1].split("\n", 1)[0].endswith(f": {brief}"))
         self.assertIn("ask no questions", sent)
+        # A reviewer that cannot start agents is not let off: both briefs tell it to work in rounds.
+        self.assertEqual(text.count("**If you cannot start other agents, you do the same work yourself, in rounds.**"), 2)
+        self.assertIn('types "continue" until nothing is left under `notReviewed`', sent)
         self.assertIn("documentation/runbooks/reviewing-a-specification.md, and do the contradictions part", text)
 
 
