@@ -448,6 +448,9 @@ class TheReviewRunbook(unittest.TestCase):
             self.assertIn(f"## {number}. The brief for the", text)
             self.assertTrue(text.split(f"## {number}. The brief for the", 1)[1].split("\n", 1)[0].endswith(f": {brief}"))
         self.assertIn("ask no questions", sent)
+        # Both briefs carry the inventory before the review and the check of the answer after it.
+        for words in ("**Before you begin.**", "**Before you hand back, check your own answer.**", "as a file to\n> download"):
+            self.assertEqual(text.count(words), 2, words)
         # An agent given one epic's folder is also given the invariants, which hold for every feature.
         self.assertEqual(text.count("`REVIEW.md`, `context/` and `specs/root/`"), 2)
         # A reviewer that cannot start agents is not let off: both briefs tell it to work in rounds.

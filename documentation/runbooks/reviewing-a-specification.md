@@ -24,7 +24,10 @@ part" as this runbook says. That is the whole instruction; you have what you nee
   if you cannot start other agents you work through it in rounds, as the brief says, and
   the person types "continue" until nothing is left under `notReviewed`.
 - If the brief in the pack and the brief in this runbook differ, this runbook is right.
-- Return only the answer file the brief describes. No introduction, no summary, no essay.
+- Return only the answer file the brief describes, as a file to download. No introduction,
+  no summary, no essay.
+- The brief is complete. You need no longer prompt than the one line you were given, and
+  you should not ask for one.
 - If more than one pack is attached, review each by itself, one after the other, and
   return one answer file for each, with the pack's name in the file's name. Do not compare
   the packs with each other.
@@ -120,6 +123,12 @@ specifications were written, not an earlier review.
 > hold for every one of them. So do the invariants in `specs/root/`: read that folder
 > first too, whichever folder you then review.
 >
+> **Before you begin.** Unpack the whole zip with your file tools and list what `REVIEW.md`
+> asks for: the specifications in its order, and the rule IDs under each. Judge a
+> specification only from its own file, read in full: never from its file name, its title,
+> an index, a summary or an earlier conversation. Do not ask for the pack to be split or
+> sent in another form.
+>
 > For each rule listed in `REVIEW.md`, look for:
 >
 > - a situation the rule does not decide: a boundary value (exactly at a limit), an empty or
@@ -137,8 +146,10 @@ specifications were written, not an earlier review.
 > ends the feature's work, what must hold across its rules), names the specification's own
 > ID in place of a rule's.
 >
-> Do not rewrite the rules and do not propose wording. Finding nothing in a specification
-> is an acceptable result: then its list is empty.
+> Do not rewrite the rules and do not propose wording. Do not report what belongs to the
+> other brief. Finding nothing in a specification is an acceptable result: then its list is
+> empty. Do not make up a finding so that the review looks thorough, and do not stop after
+> a sample or after the specifications that look most important.
 >
 > **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
 > each the same attention.** Read each file in full before writing about it. If the pack
@@ -159,8 +170,17 @@ specifications were written, not an earlier review.
 > return the whole file again: everything reviewed so far, and a shorter `notReviewed`.
 > Never mark a specification reviewed that you did not read in full.
 >
-> Start at once; ask no questions. Return one file, `gaps.answer.yaml`, exactly in this
-> form, and nothing else: no introduction, no summary, no table, no advice about the review
+> **Before you hand back, check your own answer.** Every specification of `REVIEW.md` has
+> an entry or is under `notReviewed`, in the order of `REVIEW.md`; one with nothing found
+> has an entry with an empty list, which is not the same as not reviewed. Every rule listed
+> was considered. Every `rule` is an ID listed for that specification, or the
+> specification's own ID. The file is valid YAML. Nothing was lost when findings were put
+> together. `notReviewed` is empty only if the whole pack is done.
+>
+> Start at once; ask no questions. Return one file, `gaps.answer.yaml`, as a file to
+> download and not as text in the chat, with the pack's name in the file's name if you were
+> given more than one pack. `by` is the model you really are; do not guess a version.
+> Exactly in this form, and nothing else: no introduction, no summary, no table, no advice about the review
 > itself. An answer in any other form cannot be used.
 >
 > ```yaml
@@ -185,6 +205,12 @@ specifications were written, not an earlier review.
 > hold for every one of them. So do the invariants in `specs/root/`: read that folder
 > first too, whichever folder you then review.
 >
+> **Before you begin.** Unpack the whole zip with your file tools and list what `REVIEW.md`
+> asks for: the specifications in its order, and the rule IDs under each. Judge a
+> specification only from its own file, read in full: never from its file name, its title,
+> an index, a summary or an earlier conversation. Do not ask for the pack to be split or
+> sent in another form.
+>
 > For each rule listed in `REVIEW.md`, look for:
 >
 > - another rule or invariant that cannot be obeyed together with it in one situation. Read
@@ -206,8 +232,10 @@ specifications were written, not an earlier review.
 > parts of the feature that cannot both happen, an ending no rule allows), names the
 > specification's own ID in place of a rule's.
 >
-> Do not rewrite the rules and do not propose wording. Finding nothing in a specification
-> is an acceptable result: then its list is empty.
+> Do not rewrite the rules and do not propose wording. Do not report what belongs to the
+> other brief. Finding nothing in a specification is an acceptable result: then its list is
+> empty. Do not make up a finding so that the review looks thorough, and do not stop after
+> a sample or after the specifications that look most important.
 >
 > **Work through the specifications one at a time, in the order of `REVIEW.md`, and give
 > each the same attention.** Read each file in full before writing about it. If the pack
@@ -228,8 +256,17 @@ specifications were written, not an earlier review.
 > return the whole file again: everything reviewed so far, and a shorter `notReviewed`.
 > Never mark a specification reviewed that you did not read in full.
 >
-> Start at once; ask no questions. Return one file, `contradictions.answer.yaml`, exactly in this
-> form, and nothing else: no introduction, no summary, no table, no advice about the review
+> **Before you hand back, check your own answer.** Every specification of `REVIEW.md` has
+> an entry or is under `notReviewed`, in the order of `REVIEW.md`; one with nothing found
+> has an entry with an empty list, which is not the same as not reviewed. Every rule listed
+> was considered. Every `rule` is an ID listed for that specification, or the
+> specification's own ID. The file is valid YAML. Nothing was lost when findings were put
+> together. `notReviewed` is empty only if the whole pack is done.
+>
+> Start at once; ask no questions. Return one file, `contradictions.answer.yaml`, as a file to
+> download and not as text in the chat, with the pack's name in the file's name if you were
+> given more than one pack. `by` is the model you really are; do not guess a version.
+> Exactly in this form, and nothing else: no introduction, no summary, no table, no advice about the review
 > itself. An answer in any other form cannot be used.
 >
 > ```yaml
@@ -388,8 +425,11 @@ keep its answer in a file:
 - **A reviewer that cannot does it in rounds.** It reviews what one turn allows, returns
   the answer so far, and goes on when told "continue". The review is the same; only the
   number of times the person types "continue" differs, and that depends on the model. Seen
-  the same day, under an earlier brief that let it stop at once: one specification in the
-  first turn. How many rounds a whole product takes under this brief is not measured.
+  the same day: a chat model without agents answered both products, every specification,
+  in three prompts. Its first try, under a brief that let it stop at once, was one
+  specification. Its second, in rounds, returned 17 findings. Its third, given a long prompt
+  that added an inventory of the pack before the review and a check of its own answer
+  after, returned 78. Those additions are now part of both briefs.
 
 The preparer takes the last file a reviewer returned, which holds every round.
 
