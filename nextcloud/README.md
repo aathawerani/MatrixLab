@@ -33,7 +33,7 @@ see an isolated customer, list the person under that customer's `members`.
 ```
 Engineering
   Handbook      how we work: access, the GitLab manual, repository structure, writing specifications
-  Policies      approved policies: planning and tracking work
+  Policies      approved policies: planning and tracking work, branching and releases
   Products/<product>/Overview, Roadmap, v2.3
   Customers/<customer>/Profile, Deliverables, Evidence, Support
   Projects      <customer>-<project>-<year>

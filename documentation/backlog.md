@@ -158,6 +158,11 @@ itself, within seconds of the event, and nothing built so far has to change.
   for the ones named. Still by hand: somebody has to read the list and decide. An edit made
   in Nextcloud and a change in the repository to the same document cannot be merged; the
   repository is where these documents are changed.
+- **The GitLab manual has no steps for upgrading a customer.** The policy "Branching and
+  releases" states the rule (start from the clean new version on `upgrade/<line>`, reapply
+  only what is still needed, then open `customer/<new line>` and close the old one), and
+  says that a release manager leads each upgrade until the manual has the steps. A test
+  ties the two: when the manual gains them, that sentence has to go.
 - **The policy page and the tool must say the same.** `Policies/Planning and tracking work.md`
   in the documents is what people read about OpenProject: the two compulsory fields, who may
   do what, which role gives which status. A test holds its status table to the roles in

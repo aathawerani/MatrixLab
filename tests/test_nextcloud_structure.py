@@ -147,6 +147,8 @@ class FakeNextcloud:
 
 
 def run(fake, cfg, apply, replace=None):
+    token = str((cfg.get("documents") or {}).get("publish", {}).get("token_file", SCRATCH.name))
+    assert token.startswith(SCRATCH.name), f"a test must never use the real token path ({token}); start from example_cfg()"
     structure = N.Structure(cfg, fake, apply, out=lambda line: None, replace=replace)
     structure.run()
     if not replace:
@@ -494,6 +496,7 @@ class StarterStructure(unittest.TestCase):
         self.assertIn("Templates/Root-cause report.md", names)       # templates, yes
         self.assertIn("Handbook/GitLab manual.md", names)            # and the manual
         self.assertIn("Policies/Planning and tracking work.md", names)   # and the policy on OpenProject
+        self.assertIn("Policies/Branching and releases.md", names)       # and the one on branches
         self.assertFalse([n for n in names if "fictional" in fake.files[f"{DATA}/__groupfolders/1/{n}"]])  # examples, no
         self.assertNotIn("publishers", fake.groups)                   # publishing is switched on later
 
@@ -549,6 +552,41 @@ class Validation(unittest.TestCase):
             self.assertTrue((REPO / "nextcloud" / "readme" / f"{area}.md").exists(), area)
 
 
+class BranchingPolicyPage(unittest.TestCase):
+    """The policy people read names the branches the platform file protects and the manual's
+    own sections, so that the reason and the steps cannot drift apart unnoticed."""
+
+    def setUp(self):
+        self.text = (REPO / "nextcloud/content/common/Policies/Branching and releases.md").read_text()
+        self.manual = (REPO / "nextcloud/content/common/Handbook/GitLab manual.md").read_text()
+
+    def test_it_names_every_protected_branch_and_the_work_branch_kinds(self):
+        cfg = yaml.safe_load(EXAMPLE.read_text())
+        patterns = {rule["pattern"] for kind in ("product", "customer") for rule in cfg["branches"][kind]}
+        self.assertEqual(patterns, {"main", "release/*", "customer/*"})
+        for pattern in patterns:
+            self.assertIn(f"`{pattern}`", self.text, pattern)
+        for kind in ("feature/", "fix/", "chore/", "patch/", "change/", "upgrade/"):
+            self.assertIn(f"`{kind}", self.text, kind)
+        for kind in ("feature/", "fix/", "chore/", "patch/", "change/"):     # the manual has no upgrade steps yet
+            self.assertIn(kind, self.manual, kind)
+        self.assertIn("v2.3.1+bank-a.1", self.text)
+        self.assertNotIn("backend/settlement", self.manual)                  # the layout before 1 January 2027
+
+    def test_the_sections_of_the_manual_it_points_to_are_those_sections(self):
+        for number, words in ((3, "one change from start to merge"), (6, "Fixing a defect"),
+                              (9, "releasing a product"), (10, "delivering to a customer")):
+            self.assertRegex(self.manual, rf"(?m)^## {number}\. .*{words}")
+            self.assertIn(f"| section {number} |", self.text)
+        self.assertEqual("upgrade/" in self.manual, "does not yet have the steps for an upgrade" not in self.text)
+
+    def test_it_carries_the_header_every_policy_carries(self):
+        for page in ("Branching and releases.md", "Planning and tracking work.md"):
+            text = (REPO / "nextcloud/content/common/Policies" / page).read_text()
+            for field in ("**Owner**", "**Status**", "**Classification**", "**Last reviewed**"):
+                self.assertIn(field, text, (page, field))
+
+
 class DocumentsThatChanged(unittest.TestCase):
     """A document that already exists is left alone, reported when it differs, and replaced
     only when it is named."""
@@ -556,7 +594,7 @@ class DocumentsThatChanged(unittest.TestCase):
     MANUAL, POLICY = "Handbook/GitLab manual.md", "Policies/Planning and tracking work.md"
 
     def setUp(self):
-        self.cfg = N.load_config(EXAMPLE)
+        self.cfg = example_cfg()                 # never the example file itself: it names the real token path
         self.fake = FakeNextcloud()
         run(self.fake, self.cfg, apply=True)
         self.root = f"{DATA}/__groupfolders/1"
@@ -613,9 +651,12 @@ class DocumentsThatChanged(unittest.TestCase):
         self.assertEqual(self.fake.overwritten, [])
 
     def test_the_command_line_says_what_differs_and_takes_the_option_several_times(self):
+        config = Path(tempfile.mkdtemp(dir=SCRATCH.name)) / "platform.yml"
+        config.write_text(yaml.safe_dump(self.cfg))
+
         def command(*args):
             with mock.patch.object(N, "Occ", lambda prefix: self.fake), contextlib.redirect_stdout(io.StringIO()) as printed:
-                code = N.main([*args, "--config", str(EXAMPLE)])
+                code = N.main([*args, "--config", str(config)])
             return code, printed.getvalue()
 
         code, text = command("plan")

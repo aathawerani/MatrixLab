@@ -304,7 +304,7 @@ a person.
   the merge request block:
 
   ```yaml
-  allowed_paths: ["backend/settlement/**", "tests/unit/settlement/**"]
+  allowed_paths: ["settlement-backend/**", "tests/acceptance/PAY-F-01.02/**"]
   ```
   The pipeline then fails the merge request if a file outside those folders changed.
 - An assistant never changes a protected test to make it pass, and never approves or merges.
