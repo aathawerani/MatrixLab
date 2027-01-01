@@ -120,6 +120,10 @@ class RequestChecks(unittest.TestCase):
         self.assertEqual(failures(C.check_request(facts(labels=old.labels + ["ai::assisted"]))), [])
 
     def test_database_changes_are_declared(self):
+        for place in ("settlement-backend/db/changelog/0042-hold.xml", "ledger-database/db/changelog/a/0001.yaml"):
+            self.assertEqual(failures(C.check_request(facts(changed=[place]))), ["database change is declared"], place)
+            self.assertEqual(C.matching([place], next(r["paths"] for r in RULES if "Forward-only" in r["reason"])), [place])
+        self.assertEqual(C.matching(["docs/db/changelog.md", "src/db/changelogs/x"], C.DB_PATHS), [])
         hidden = facts(changed=["db/changelog/0042-hold.xml"])
         self.assertEqual(failures(C.check_request(hidden)), ["database change is declared"])
         declared = facts(changed=["db/changelog/0042-hold.xml"], description=description(db="additive"),
@@ -474,6 +478,45 @@ class Skeleton(unittest.TestCase):
         names = sorted(re.findall(r'"([^"]+)"', listed))
         on_disk = sorted(str(p.relative_to(SKELETON)) for p in SKELETON.rglob("*") if p.is_file())
         self.assertEqual(names, on_disk)
+
+    def test_the_three_places_that_describe_the_repository_say_the_same(self):
+        agents = (SKELETON / "AGENTS.md").read_text()
+        handbook = (GITLAB.parent / "nextcloud/content/common/Handbook/Repository structure.md").read_text()
+        policy = (GITLAB.parent / "documentation/gitlab-operating-policy.md").read_text()
+        components = ["backend", "worker", "web", "mobile", "adapter", "shared", "database"]
+        for text in (agents, handbook):
+            found = re.findall(r"^\| `(\w+)` \| (?:a|the) ", text, re.M)
+            self.assertEqual([c for c in found if c in components], components)
+            for inside in ("`src/`", "`tests/`", "`db/changelog/`", "`contract/`"):
+                self.assertIn(f"| {inside} |", text)
+        for text in (agents, handbook, policy):
+            self.assertIn("<module>-<component>", text)
+            for place in ("docs/specs/", "docs/adr/", "docs/fitness/", "docs/decisions.md", "tests/acceptance/",
+                          "tests/architecture/", "flags.yml"):
+                self.assertIn(place.rstrip("/"), text, place)
+            self.assertNotIn("backend/settlement", text.split("Until 1 January 2027")[0])     # the earlier layout
+
+    def test_a_product_writes_only_below_the_platforms_rules_in_the_agents_file(self):
+        agents = (SKELETON / "AGENTS.md").read_text()
+        rules, product = agents.split("\n## This product\n")
+        self.assertIn('Everything above "This product" is the platform\'s text', rules)
+        for heading in ("## Before changing anything", "## Never", "## Where things live", "## Done means"):
+            self.assertIn(heading, rules)
+        for rule in ("Never push to `main`, `release/*` or `customer/*`", "whose status is `accepted`",
+                     "Never choose a tool, a library or a version yourself", "working notes"):
+            self.assertIn(rule, rules)
+        self.assertTrue(product.strip().startswith("<!--") and product.strip().endswith("-->"))   # nothing of any product
+
+    def test_every_cited_record_and_the_rejected_section_are_asked_for(self):
+        guide = (SKELETON / "docs/adr/README.md").read_text()
+        for phrase in ("<PRODUCT>-ADR-<number>-<short-name>.md", "**Rejected**", "Every record that is cited is in this folder",
+                       "never the origin of a rule here"):
+            self.assertIn(phrase, guide)
+        example = (SKELETON / "docs/adr/ADR-000-example.md").read_text()
+        facts_block = yaml.safe_load(example.split("---")[1])
+        self.assertEqual(sorted(facts_block), ["date", "decisionOwner", "id", "narrows", "status", "supersedes", "title"])
+        for section in ("## Context", "## Decision", "## Rejected", "## Consequences"):
+            self.assertIn(section, example)
 
     def test_templates_start_with_a_valid_block(self):
         templates = sorted((SKELETON / ".gitlab" / "merge_request_templates").glob("*.md"))
@@ -1421,7 +1464,7 @@ class Manual(unittest.TestCase):
     def test_it_names_the_real_folders_templates_and_jobs(self):
         for rule in RULES:
             for path in rule["paths"]:
-                self.assertTrue(path.split("/**")[0].rstrip("/") in self.text, path)
+                self.assertTrue(path.removeprefix("**/").split("/**")[0].rstrip("/") in self.text, path)
         for word in ("merge-request-checks", "approval-gate", "publish-documents", "announce-release", "release.py sync",
                      "Guardrail-change", "Customer-change", "Patch", "v2.3.1+bank-a.1", "WP-123", "OP#123"):
             self.assertIn(word, self.text, word)

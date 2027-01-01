@@ -1,5 +1,12 @@
 # Planning and tracking work
 
+| | |
+|---|---|
+| **Owner** | the leads |
+| **Status** | Approved |
+| **Classification** | Internal |
+| **Last reviewed** | 2027-01-01 |
+
 **Policy.** Applies to everybody who works in OpenProject on a product. Kept by the leads; it
 changes only when this page changes.
 

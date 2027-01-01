@@ -1,8 +1,17 @@
-# ADR-000: Example decision record
+---
+id: PAY-ADR-000
+title: Example decision record
+status: proposed
+date: 2026-01-01
+decisionOwner: architects
+supersedes: []
+narrows: []
+---
 
-> An example of the form. Delete it when the first real decision is recorded.
+# PAY-ADR-000: Example decision record
 
-**Status:** example · **Date:** — · **Decided by:** the product's architect
+> An example of the form (`README.md` in this folder). Delete it with the merge request that
+> adds the first real record.
 
 ## Context
 What forced a decision: the constraint, the incident, the requirement.

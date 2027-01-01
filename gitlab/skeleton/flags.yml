@@ -1,4 +1,9 @@
-# Feature flags. Every flag has an owner and a removal date; a flag past its date fails review.
+# Feature flags: switches for code that is merged but not yet released. Every flag has an owner
+# and a removal date; a flag past its date fails review.
+#
+# This is not the place for a setting a customer may choose (a limit, a period, a default).
+# Such a setting is specified in a feature, with its bounds, and lives in the product's
+# configuration. A product that allows no unreleased code paths keeps this list empty.
 #
 # flags:
 #   - name: hold-timed-out-debits

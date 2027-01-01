@@ -52,6 +52,36 @@ then measure it there on the 22 pairs before it is trusted: `configuration/roles
 "Choosing the model for an environment". Where the model's machine goes and when it may be
 switched off: `documentation/cost-and-availability.md`.
 
+### Checks the repository standard still needs
+
+The structure every product's repository follows was settled on 1 January 2027 and is written
+down in three places that say the same: `gitlab/skeleton/AGENTS.md` ("Where things live"), the
+handbook page "Repository structure", and `documentation/gitlab-operating-policy.md`, section 3.
+It is a written standard so far. These checks would hold a product to it; none is built, and
+they are listed in the order they would catch the most:
+
+1. **A cited decision record exists.** A rule's `origin` that names a record of the product
+   fails when `docs/adr/` has no such record; another product's record as `origin` fails.
+2. **The platform's part of `AGENTS.md` is the platform's.** Everything above "This product"
+   equals the skeleton's text; the check fails when it differs.
+3. **Code only for an accepted specification.** A merge request that changes a module names
+   its specification, and fails while that specification, or a record it rests on, is
+   `proposed`. (Part of item 6 above.)
+4. **A module's folder is in the module table**, and is named `<module>-<component>`.
+5. **Acceptance tests and specifications agree**: every acceptance test ID in a
+   specification has exactly one test under `tests/acceptance/`, and the reverse.
+6. **No example file beside a real one; no stray document** at the top of `docs/`.
+7. **A decision record has its facts and its four sections**, "Rejected" among them.
+8. **The index of settings is generated** from the rules' `variesBy`, into the product's own
+   repository, like `work-items.yaml`. The tool lives here; no product's settings do.
+9. **The data model and the changelogs agree**: a table or column the changelogs produce
+   that the data model does not have fails the build.
+
+Also undecided: a skeleton file cannot be added to a product that already exists (its main
+branch is closed to pushes), and a changed skeleton file does not reach one either. So an
+existing product is brought to a new standard by its own merge requests, and a project
+README cannot be seeded; the standard says what it holds, and somebody writes it.
+
 ## 2. What the automation tool (n8n) takes over
 
 Each of these works today as a command somebody runs, or not at all. With n8n it happens by

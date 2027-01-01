@@ -123,7 +123,13 @@ listing the version of each repository that makes up a product release.
 
 - Lowercase, words separated by hyphens, no unexplained abbreviations, except the work-item ID.
 - Product repository: the product name (`payments`).
-- Folders inside follow `<module>/<component>` (`backend/settlement`, `web/portal`, `mobile`).
+- Each module of the product is one folder at the top of the repository, named
+  `<module>-<component>` (`settlement-backend`, `backoffice-web`, `customer-mobile`). The
+  component is one of `backend`, `worker`, `web`, `mobile`, `adapter`, `shared`, and
+  `database` for a database several modules share. Names that could mean anything
+  (`core-backend`, `service-backend`) are not used.
+- The list of modules is the module table of the product's root specification: each module,
+  its folder, and what it may depend on. A module is added by changing that table first.
 - Customer subgroup: the customer's short name, the same as in the documentation system.
 
 ### 3.3 Product repository layout
@@ -131,25 +137,38 @@ listing the version of each repository that makes up a product release.
 ```text
 payments/
 ├── AGENTS.md                     rules every agent reads first (section 11)
-├── README.md
-├── backend/  web/  mobile/  shared/
-├── db/changelog/                 Liquibase (section 9)
+├── README.md                     what the product is, the current release, where to start
+├── settlement-backend/           one folder per module, <module>-<component>
+│   ├── src/
+│   ├── tests/                    the module's unit tests
+│   ├── db/changelog/             Liquibase: the schema this module owns (section 9)
+│   └── contract/                 what it publishes for others to rely on
+├── backoffice-web/  customer-mobile/  switch-adapter/  ledger-shared/
 ├── docs/
-│   ├── specs/                    SPEC-nnn: what must be true
-│   ├── adr/                      ADR-nnn: why, and what was rejected
-│   ├── fitness/                  FF-nnn: the rule that enforces an ADR or spec
+│   ├── specs/                    root/ (boundary, module table, data model), one folder per epic
+│   ├── adr/                      <PRODUCT>-ADR-nnn-short-name: why, and what was rejected
+│   ├── fitness/                  FF-nnn: a rule about the code's structure, checked by the build
 │   ├── architecture/             diagrams as code (Mermaid, C4)
+│   ├── support/                  what the support desk gets with every release
 │   └── decisions.md              open assumptions awaiting confirmation
 ├── tests/
-│   ├── unit/
-│   ├── acceptance/               derived from specs; protected
-│   ├── architecture/             fitness functions; protected
-│   └── contract/
+│   ├── acceptance/               <feature>/<user story>: one test per acceptance test; protected
+│   └── architecture/             one test per fitness function; protected
+├── db/changelog/                 only for a database several modules share; usually empty
 ├── flags.yml                     feature flags with owner and removal date (section 10)
 └── .gitlab/
     ├── merge_request_templates/
     └── protected-paths.yml       protected paths and who approves them (section 7)
 ```
+
+Until 1 January 2027 this section grouped code by kind first (`backend/settlement`,
+`web/portal`) with one `db/changelog/` and `tests/unit/` for the whole product. A module is
+now one folder that holds everything of its own, so that a task, its allowed paths and its
+owner name one place. The people's version of this section is the handbook page "Repository
+structure"; the repository's own is `AGENTS.md`, "Where things live".
+
+No working notes, plans or lists for approval are kept in a repository: a decision becomes a
+record in `docs/adr/`, an open question an entry in `docs/decisions.md`.
 
 Each customer fork adds:
 
@@ -428,6 +447,10 @@ per group (scoped labels) is a paid feature, so the pipeline checks it instead.
 ## 9. Database changes
 
 - Liquibase, for every product and customer, on every supported database.
+- A module that stores data owns its schema and changes it only in its own
+  `<module>-<component>/db/changelog/`. No module changes another's schema. The top-level
+  `db/changelog/` is for a database several modules share, whose owner the root specification names.
+- The data model is a root specification; the changelogs implement it.
 - Changesets are incremental, never edited once applied, and forward only.
 - Product changesets are never modified in a customer fork.
 - Customer changesets live in `db/changelog/customer/`, prefixed with the customer, and carry a

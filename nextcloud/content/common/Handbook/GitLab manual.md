@@ -218,7 +218,7 @@ git branch -d feature/WP-123-hold-debits
 | `fix is classified` | For `type: fix` or `hotfix`, add `signal:` to the block (section 6). |
 | `label signal::…` | Add the matching `signal::` label. |
 | `changes stay within the allowed paths` | A file outside `allowed_paths` changed. Take that change out, or widen the list if the task really includes it. |
-| `database change is declared` | Something under `db/changelog/` changed but the block says `db: none`. Say what kind of change it is, and set the matching label. |
+| `database change is declared` | Something under a `db/changelog/` folder (a module's own or the shared one) changed but the block says `db: none`. Say what kind of change it is, and set the matching label. |
 | `change to … carries its record` | You changed a guardrail (`docs/fitness/` or `tests/architecture/`) without the decision that allows it. Add or change a file under `docs/adr/` in the same merge request. |
 | `pipeline file leaves the policy jobs alone` | `.gitlab-ci.yml` defines a job with a name that belongs to the policy pipeline. Rename your job. |
 
@@ -247,7 +247,7 @@ repository.
 | `docs/fitness/`, `tests/architecture/` | architects, **and** a change under `docs/adr/` in the same merge request | A guardrail is relaxed only with a recorded reason |
 | `tests/acceptance/` | architects or leads | Tests are never changed to make code pass |
 | `docs/support/` | leads | This folder is published to support with every release |
-| `db/changelog/` | leads | Database changes only go forwards |
+| any `db/changelog/` folder | leads | Database changes only go forwards |
 | `.gitlab-ci.yml`, `.gitlab/` | leads | The pipeline is the control |
 
 To find who is in a team: **Groups > teams > (the team) > Manage > Members**.

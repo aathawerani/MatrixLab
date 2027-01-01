@@ -27,7 +27,8 @@ rules:
     approvers: [leads]
     reason: This folder is published to support with every release.
 
-  - paths: ["db/changelog/**"]
+  # A module's own changes (<module>-<component>/db/changelog/) and the shared folder alike.
+  - paths: ["**/db/changelog/**"]
     approvers: [leads]
     reason: Forward-only schema evolution.
 
