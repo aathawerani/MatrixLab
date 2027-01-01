@@ -41,8 +41,16 @@ From this repository, and nothing else from it:
 | `documentation/runbooks/product-glossary.md`, section 6 | The brief for the glossary |
 | `documentation/runbooks/reviewing-a-specification.md`, sections 2 and 6 | The review pack and the records |
 | `gitlab/policy/spec_check.py` | The check the pipeline runs, to run before handing over. Needs Python 3 and PyYAML |
+| `gitlab/skeleton/AGENTS.md` | What every product's repository starts with: the platform's rules, and under "Where things live" the layout of a repository and how a module's folder is named |
+| `gitlab/skeleton/docs/adr/README.md`, `gitlab/skeleton/docs/fitness/README.md` | The form of a decision record and of a fitness function, and when each is needed |
 
-A model that cannot fetch them asks the person for these six files once.
+A model that cannot fetch them asks the person for these files once.
+
+The last two rows are there because a delivery is more than specifications. The first
+products were delivered as a pack of `docs/` written from memory of the form, and lacked
+what the form says beside the specifications: the decision records that rules cite, the
+module table with the folders code goes into, the fitness functions, a README. Work from
+these files, one by one, and add to what a repository starts with; do not replace it.
 
 From the person: the source material; the product's short name and ID prefix; the releases
 and what belongs in the first one; the teams that own decisions, if they are known.
@@ -50,24 +58,39 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 ## 3. The brief for the writing model
 
 > You write a product's roadmap, specifications and glossary from the material you are given.
-> Read the six files of section 2 first; they are the form, and the form is checked by a
+> Read the files of section 2 first; they are the form, and the form is checked by a
 > program, not by taste.
 >
 > **Ask once, then work.** If the product's short name, its ID prefix, the releases or the
-> source material is missing, ask for all of them in one message. Ask nothing that the six
+> source material is missing, ask for all of them in one message. Ask nothing that those
 > files or this brief answer. Everything else you are unsure of is an open point (below),
 > not a question.
 >
 > **The order.**
 >
 > 1. The root specifications: what the product is and is not, its structure, and the
->    invariants. Features name the invariants they depend on, so these come first.
+>    invariants. Features name the invariants they depend on, so these come first. Two
+>    things are always among them ("What the root specifications always hold" in the guide):
+>    the **module table**, one row per module with its folder `<module>-<component>` and
+>    what it may depend on, and the **data model**, as a root specification of its own.
 > 2. The roadmap file: epics, features and user stories with their IDs, in the form of
 >    `roadmap.example.json`. An epic is a lasting part of the product, never a phase.
 > 3. One page for each epic and one file for each feature, at the paths the roadmap gives.
 > 4. The glossary, from the finished specifications, by its own brief. Then read the rules
 >    again and replace every word the glossary says to avoid.
 > 5. `docs/decisions.md`: one numbered entry for each open point.
+> 6. The decision records, in `docs/adr/`: one for every decision a rule names as its
+>    `origin`, in the form of that folder's guide, with what was rejected. A decision the
+>    material brings from an earlier design is written as a short record with its present
+>    status. Never cite a record you do not deliver.
+> 7. The fitness functions, in `docs/fitness/`: one for each rule that is about how the
+>    code is put together and that no behaviour can show (what a module may depend on, the
+>    one place something may be done from). The rule names it under `validatedBy`.
+> 8. `README.md` with three headings (what the product is; what the first release
+>    contains; where to start reading), and the text for "This product" in `AGENTS.md`: the
+>    build tool, the commands to build and test, where versions are recorded, the root
+>    specification that has the module table, and the product's own rules. The rest of
+>    `AGENTS.md` is the platform's and is delivered word for word as the skeleton has it.
 >
 > **Rules of the content.**
 >
@@ -84,6 +107,11 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 > - Leave `work_item` and the `(OP#...)` on user stories out. The numbers exist only once the
 >   roadmap is loaded; you fill them in from `work-items.yaml` when the person brings it.
 > - Nothing of a real customer, person or system the person did not put in the material.
+> - Nothing that is not the product: no plan, no list waiting for approval, no record of
+>   this conversation. A decision is a decision record; an open point is an entry in
+>   `docs/decisions.md`. No index produced by a script of your own either: what is
+>   generated is generated by the platform.
+> - A tool, a library or a version is named only where a decision record decides it.
 >
 > **Check before you hand over.** Put the files in a folder as they will lie in the
 > repository and run:
@@ -114,7 +142,12 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 ```text
 <product>-specifications.zip
   roadmap.json                       for openproject/roadmap.py; not kept in the repository
+  README.md                          what the product is, the first release, where to start
+  AGENTS.md                          the skeleton's text, with "This product" filled in
   docs/decisions.md                  the open points and their defaults
+  docs/adr/<PREFIX>-ADR-001-<short-name>.md                   every record a rule cites
+  docs/fitness/FF-001-<short-name>.md                         every structural rule
+  docs/specs/root/<PREFIX>-ROOT-0n-data-model.md
   docs/specs/glossary.yaml
   docs/specs/root/<PREFIX>-ROOT-01-<name>.md
   docs/specs/<PREFIX>-EP-01/README.md
@@ -124,7 +157,10 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 <product>-review-pack.zip            reviewing-a-specification.md, section 2
 ```
 
-Everything under `docs/` goes into the product's repository as it is. `docs/specs/work-items.yaml`
+Everything but `roadmap.json` and `CHECK.txt` goes into the product's repository as it is,
+and the same merge request deletes the example files the repository started with
+(`SPEC-000-example.md`, `ADR-000-example.md`, `FF-000-example.md`). No module folder and no
+code is delivered: the module table says where code will go. `docs/specs/work-items.yaml`
 is not in the delivery: `openproject/roadmap.py index` writes it once the roadmap is loaded.
 
 ## 5. A change afterwards
