@@ -37,6 +37,13 @@ nodes:
     - nextcloud
     - mattermost
     - sonarqube
+  # The support desk has a machine of its own: customers reach it, so it shares nothing with
+  # the machines that hold the code and the databases.
+  vm06:
+    hostname: matrix-dev-vm-06
+    private_ip: 10.20.0.7
+    applications:
+    - zammad
 # Public hostnames. {public_domain} is a placeholder; the real domain is supplied
 # at render time with MATRIX_PUBLIC_DOMAIN and never committed.
 public_domain: alitech.example
@@ -70,6 +77,15 @@ app_settings:
       listener_port: 443
   mattermost:
     site_url: https://chat.{public_domain}
+  zammad:
+    # Self-contained on its machine: its own PostgreSQL, Redis, memcached and Elasticsearch;
+    # the database password is generated there. It answers on the machine itself only.
+    database: bundled
+    fqdn: support.{public_domain}
+    https: true
+    search: true
+    bootstrap:
+      generate_secrets: true
   gitlab_runner:
     tls_ca_path: /etc/gitlab-runner/certs/gitlab.matrix-dev.internal.crt
     hostname: gitlab.matrix-dev.internal

@@ -962,7 +962,20 @@ class HyperVLab(unittest.TestCase):
         res, _, _ = render_topology(copy.deepcopy(REFERENCE))
         flags = {h: v["matrix_docker_required"] for h, v in res["host_vars"].items()}
         self.assertEqual(flags, {"matrix-dev-vm-01": False, "matrix-dev-vm-02": True,
-                                 "matrix-dev-vm-03": True})
+                                 "matrix-dev-vm-03": True, "matrix-dev-vm-06": True})
+
+    def test_reference_support_desk_has_a_machine_of_its_own(self):
+        """Customers reach the support desk, so it shares no machine and no path with the rest:
+        nothing of it is published on the private network, and the shared proxy does not route to it."""
+        res, _, _ = render_topology(copy.deepcopy(REFERENCE))
+        desk = res["host_vars"]["matrix-dev-vm-06"]
+        self.assertEqual(desk["matrix_applications"], ["zammad"])
+        self.assertEqual(desk["matrix_binds"]["zammad"]["http"]["addresses"], ["127.0.0.1"])
+        self.assertEqual(desk["matrix_endpoints"], {})
+        self.assertEqual(desk["matrix_settings"]["zammad"]["database"], "bundled")
+        self.assertGreaterEqual(desk["matrix_sysctls"]["vm.max_map_count"], 262144)
+        self.assertNotIn("zammad", REFERENCE["routes"].values())
+        self.assertFalse([rule for rule in res["rules"] if "vm06" in str(rule) or "matrix-dev-vm-06" in str(rule)])
 
     def test_local_access_with_two_nodes_is_rejected(self):
         topo = copy.deepcopy(LAB)

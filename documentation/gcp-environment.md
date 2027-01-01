@@ -74,7 +74,7 @@ VM01 and VM02 have no external IP. VM03 has one (not recorded here).
 | `projects.<domain>` | OpenProject | `127.0.0.1:8080` |
 | `cloud.<domain>` | Nextcloud | `127.0.0.1:8081` |
 | `chat.<domain>` | Mattermost | `127.0.0.1:8065` |
-| `support.<domain>` | reserved for a future helpdesk (Zammad, planned on a separate VM04); not configured | — |
+| `support.<domain>` | Zammad on a machine of its own (VM06), which has its own public address; not served by Caddy on VM03. See "Support desk on its own machine" below | — |
 | `demo.<domain>` | demos under path prefixes; DNS record requested, not configured | — |
 
 Caddy binds `10.20.0.4:80/443` and uses Let's Encrypt. The former internal
@@ -203,3 +203,18 @@ role).
 6. Outgoing email (SMTP) for all applications; password-reset emails do not work today.
 7. SonarQube placement (stays on VM03 until capacity is measured).
 8. Apply package holds and the security baseline through Ansible; restrict GitLab's status page.
+
+## Support desk on its own machine (1 January 2027)
+
+Customers reach the support desk, so it does not share a machine or a network path with the
+code and the databases. `environments/gcp/reference/topology.yml` places `zammad` alone on
+VM06 (`e2-standard-4`, 100 GB, Ubuntu 24.04) with its own PostgreSQL, Redis, memcached and
+Elasticsearch. It is published on the machine itself only (`127.0.0.1:8087`).
+
+- VM06 cannot reach GitLab, PostgreSQL or SSH on the other machines (checked from VM06). It
+  reaches VM03 on 443 only, the same port the internet reaches.
+- No machine reaches VM06 except through Identity-Aware Proxy on 22.
+- The installation is run on VM06 itself (`runbooks/install-on-the-machine-itself.md`), since
+  no control machine reaches it.
+- Not done yet: the public entry on VM06 (this repository describes one proxy per
+  environment, on VM03), email, and a backup of the support desk's own database.
