@@ -2,7 +2,7 @@
 """Specification checks, run by the central pipeline on every merge request.
 
     python3 spec_check.py        inside a merge request pipeline, in a checkout of the repository
-    python3 spec_check.py --all <folder> [--roadmap <roadmap.json>] [--review]
+    python3 spec_check.py --all <folder> [--roadmap <roadmap.json>] [--review] [--agents <AGENTS.md>]
                                  anywhere, with no GitLab: every specification under
                                  <folder>/docs/specs is judged as if it were new. For whoever
                                  writes specifications, before they are handed over.
@@ -10,6 +10,12 @@
                                             there is no index: the specifications are held to
                                             its items, and work package numbers are not asked for
                                  --review   every rule must have a complete review record
+                                 --agents   the platform's AGENTS.md (gitlab/skeleton/AGENTS.md), to
+                                            compare the product's with, above "This product"
+                                 What the repository standard still asks for (decision records,
+                                 fitness functions, the module table and the data model, README
+                                 and AGENTS.md) is listed under "Before this can be accepted" and
+                                 fails nothing here: proposed work can be handed over with it.
 
 Specifications live in `docs/specs/` and are written at three levels:
 
@@ -79,6 +85,26 @@ GLOSSARY_KEYS = ("term", "means", "avoid", "see")
 REVIEW_SUFFIX = ".review.yaml"
 BRIEFS = ("gaps", "contradictions")          # what each of the two reviewers looked for
 DECISIONS_ON_A_FINDING = ("changed", "dismissed")
+ADR_DIR, FITNESS_DIR, README, AGENTS = "docs/adr/", "docs/fitness/", "README.md", "AGENTS.md"
+REPOSITORY = "the repository"            # what is asked of the repository as a whole, not of one file
+EXAMPLES = {"specification": SPEC_DIR + "SPEC-000-example.md", "decision record": ADR_DIR + "ADR-000-example.md",
+            "fitness function": FITNESS_DIR + "FF-000-example.md"}
+ADR_ID = re.compile(r"\b[A-Z][A-Z0-9]*-ADR-[A-Z0-9]+(?:-[A-Z0-9]+)*\b")
+FF_ID = re.compile(r"\bFF-(\d+)\b")
+ADR_STATUSES = ("proposed", "accepted", "superseded")
+ADR_FACTS = {"id": "the record's ID (<PRODUCT>-ADR-<number>)", "title": "what was decided, in a few words",
+             "status": "one of " + ", ".join(ADR_STATUSES), "date": "the day it was decided",
+             "decisionOwner": "the team or person who decides"}
+ADR_LINKS = ("supersedes", "narrows")      # present on every record, empty when it replaces and limits nothing
+ADR_SECTIONS = ("Context", "Decision", "Rejected", "Consequences")
+COMPONENTS = ("backend", "worker", "web", "mobile", "adapter", "shared", "database")
+VAGUE_MODULES = ("core", "service", "common", "app")
+DATA_MODEL = "data-model"                  # the fact `holds: data-model` on the root specification that is the data model
+DOCS_TOP = ("decisions.md", "specs", "adr", "fitness", "architecture", "support", "guides")
+README_HEADINGS = ("What it is", "This release", "Where to start")
+GITLAB_README = "To make it easy for you to get started with GitLab"
+PRODUCT_PART = "## This product"
+NEVER_A_RECORD = "never a record"          # a row of SUPERSEDED.md that names something that was never a record here
 FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", re.S)
 YAML_BLOCK = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
 STORY = re.compile(r"^###[ \t]+([A-Z][A-Z0-9]*-US-[\d.]+)\b(.*)$", re.M)
@@ -218,6 +244,7 @@ class Spec:
         self.problems: list[str] = []
         self.rules: list[dict] = []
         self.invariants: list[dict] = []
+        self.modules: list = []                  # the module table, in the root specification that has one
         self.stories: dict[str, dict] = {}       # story ID -> {"work_item": number or None, "tests": [...]}
         self.tests: list[str] = []
         found = FRONT.match(text)
@@ -243,6 +270,7 @@ class Spec:
             if isinstance(data, dict):
                 self.rules += [r for r in as_list(data.get("rules")) if isinstance(r, dict)]
                 self.invariants += [r for r in as_list(data.get("invariants")) if isinstance(r, dict)]
+                self.modules += as_list(data.get("modules"))
         self.tests = TEST.findall(body)
         heads = list(STORY.finditer(body))
         for index, head in enumerate(heads):
@@ -265,6 +293,36 @@ class Spec:
 
     def markers(self) -> list[str]:
         return MARKER.findall(self.text)
+
+
+class Record:
+    """One decision record: its facts and the sections it has."""
+
+    def __init__(self, path: str, text: str):
+        self.path, self.name, self.text = path, path.rsplit("/", 1)[-1], text
+        self.facts: dict = {}
+        self.problems: list[str] = []
+        found = FRONT.match(text)
+        try:
+            facts = yaml.safe_load(found.group(1)) if found else None
+        except yaml.YAMLError:
+            facts = None
+        if isinstance(facts, dict):
+            self.facts = facts
+        else:
+            self.problems.append("the record does not start with a valid block of facts between two --- lines")
+        self.sections = {name for name in ADR_SECTIONS
+                         if re.search(rf"^#{{2,3}}[ \t]+{name}\b", found.group(2) if found else text, re.M | re.I)}
+
+    @property
+    def id(self) -> str | None:
+        value = self.facts.get("id")
+        return value if isinstance(value, str) else None
+
+    @property
+    def status(self) -> str | None:
+        value = self.facts.get("status")
+        return value if isinstance(value, str) else None
 
 
 class Repository:
@@ -307,6 +365,21 @@ class Repository:
         self.changed_records = {m.group(1): m.group(2).strip() for m in re.finditer(
             r"^\|[ \t]*([A-Z][A-Z0-9]*-ADR-[A-Z0-9-]+)[ \t]*\|.*\|[ \t]*([^|]+?)[ \t]*\|[ \t]*$", files.get(SUPERSEDED, ""), re.M)}
         self.used_tests = {str(name) for _, entry, _ in self.items.values() for name in as_list(entry.get("validatedBy"))}
+        # Decision records and fitness functions: what a rule's origin and proof may name.
+        self.record_files = [Record(path, text) for path, text in sorted(files.items())
+                             if path.startswith(ADR_DIR) and path.endswith(".md") and path.count("/") == 2
+                             and path.rsplit("/", 1)[-1] not in ("README.md", "SUPERSEDED.md") and path != EXAMPLES["decision record"]]
+        self.records: dict[str, Record] = {}
+        for record in self.record_files:
+            if record.id:
+                self.records.setdefault(record.id, record)
+        self.fitness: dict[str, str] = {}        # number -> file
+        for path in sorted(files):
+            found = re.match(r"^FF-(\d+)-.+\.md$", path.rsplit("/", 1)[-1]) if path.startswith(FITNESS_DIR) else None
+            if found and path != EXAMPLES["fitness function"]:
+                self.fitness.setdefault(found.group(1), path)
+        self.superseded_text = files.get(SUPERSEDED, "")
+        self.prefixes = {spec.id.split("-")[0] for spec in self.specs.values() if spec.id}
 
     def status(self, name: str) -> str | None:
         found = self.items.get(name)
@@ -790,14 +863,327 @@ def check_delta(repo: Repository, spec: Spec) -> list[tuple[str, set[str]]]:
 
 # ------------------------------------------------------------------ the whole repository
 
+# ------------------------------------------------------------------ the repository standard
+#
+# What a specification rests on before it can be accepted: the decision records it cites, the
+# fitness functions it names, the root specifications with the module table and the data
+# model, and a repository laid out as AGENTS.md says. None of this stops work that is still
+# `proposed`; it is listed under "Before this can be accepted". It is asked for when a merge
+# request sets something to `accepted`.
+
+Item = tuple[str, set]                    # (what is not in place, the files or folders it involves)
+
+
+def platform_part(text: str) -> str | None:
+    """AGENTS.md above "This product", without the differences an editor makes."""
+    found = re.search(rf"^{re.escape(PRODUCT_PART)}[ \t]*$", text, re.M)
+    if not found:
+        return None
+    return "\n".join(line.rstrip() for line in text[:found.start()].strip().splitlines())
+
+
+def check_record(repo: Repository, record: Record, teams: dict[str, list[str]]) -> list[Item]:
+    """A decision record has its facts, its four sections and its name (docs/adr/README.md)."""
+    wrong, mine = [], {record.path}
+    for problem in record.problems:
+        wrong.append((problem, mine))
+    if not record.facts:
+        return wrong
+    facts = record.facts
+    for field, meaning in ADR_FACTS.items():
+        if not filled(facts.get(field)):
+            wrong.append((f"{field}: {meaning}", mine))
+    for field in ADR_LINKS:
+        if field not in facts:
+            wrong.append((f"{field}: the records this one {'replaces' if field == 'supersedes' else 'limits'}; [] when none", mine))
+    if record.status and record.status not in ADR_STATUSES:
+        wrong.append((f"status: is {record.status!r}; use one of {', '.join(ADR_STATUSES)}", mine))
+    if record.id:
+        if not ADR_ID.fullmatch(record.id):
+            wrong.append((f"id: {record.id!r} is not the ID of a decision record (<PRODUCT>-ADR-<number>)", mine))
+        elif not re.fullmatch(re.escape(record.id) + r"-[a-z0-9]+(?:-[a-z0-9]+)*\.md", record.name):
+            wrong.append((f"file: the record {record.id} is in a file named {record.id}-<short-name>.md", mine))
+        twins = sorted(r.path for r in repo.record_files if r.id == record.id and r.path != record.path)
+        if twins:
+            wrong.append((f"id: {record.id} is also the ID of {', '.join(twins)}", mine | set(twins)))
+    for section in ADR_SECTIONS:
+        if section not in record.sections:
+            wrong.append((f"section: has no \"## {section}\""
+                          + (": what else was considered, and why not" if section == "Rejected" else ""), mine))
+    for field in ADR_LINKS:
+        for name in as_list(facts.get(field)):
+            if name not in repo.records:
+                wrong.append((f"{field}: {name!r} has no record in {ADR_DIR}", mine | {ADR_DIR}))
+            elif not re.search(rf"\b{re.escape(str(name))}\b", repo.superseded_text):
+                wrong.append((f"{field}: {SUPERSEDED} does not list {name}", mine | {SUPERSEDED}))
+    owner: list[str] = []
+    check_owner(facts, teams, "", owner)
+    return wrong + [(message, mine) for message in owner]
+
+
+def check_modules(spec: Spec) -> tuple[list[Item], list[str]]:
+    """The module table of a root specification: every module has a folder <module>-<component>/."""
+    wrong, notes, mine = [], [], {spec.path}
+    folders: dict[str, list] = {}
+    for number, module in enumerate(spec.modules, 1):
+        if not isinstance(module, dict):
+            wrong.append((f"modules: entry {number} is not a module (name, folder, component, dependsOn)", mine))
+            continue
+        label = f"module {module.get('name') or number}: "
+        for field in ("name", "folder", "component"):
+            if not filled(module.get(field)):
+                wrong.append((f"{label}{field}: is missing", mine))
+        folder, component = str(module.get("folder") or "").rstrip("/"), module.get("component")
+        if filled(component) and component not in COMPONENTS:
+            wrong.append((f"{label}component: is {component!r}; use one of {', '.join(COMPONENTS)}", mine))
+        if folder:
+            if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+", folder):
+                wrong.append((f"{label}folder: {folder!r} is not <module>-<component>/ in lower case with hyphens", mine))
+            elif component in COMPONENTS and not folder.endswith("-" + component):
+                wrong.append((f"{label}folder: {folder}/ does not end in its component, -{component}/", mine))
+            elif folder.split("-")[0] in VAGUE_MODULES:
+                notes.append(f"{label}folder: {folder}/ says what kind of thing it is, not what it is for")
+            folders.setdefault(folder, []).append(module)
+    for folder, twice in folders.items():
+        if len(twice) > 1:
+            wrong.append((f"modules: {len(twice)} modules share the folder {folder}/", mine))
+    links = {folder: [str(d).rstrip("/") for d in as_list(found[0].get("dependsOn"))] for folder, found in folders.items()}
+    for folder, targets in links.items():
+        for target in targets:
+            if target not in folders:
+                wrong.append((f"module {folders[folder][0].get('name')}: dependsOn: {target}/ is not a folder of the module table", mine))
+    for start in links:                   # following dependsOn must never lead back
+        trail, seen = [(start, [start])], set()
+        while trail:
+            current, way = trail.pop()
+            for target in links.get(current, []):
+                if target == start:
+                    if start == min(way):             # say each circle once
+                        wrong.append((f"modules: a circle of dependencies: {' -> '.join(f'{f}/' for f in [*way, start])}", mine))
+                    trail = []
+                    break
+                if target in links and target not in seen:
+                    seen.add(target)
+                    trail.append((target, [*way, target]))
+    return wrong, notes
+
+
+def check_repository(repo: Repository, files: dict[str, str], agents: str | None) -> list[Item]:
+    """What a product's repository always holds, and what does not belong in it."""
+    wrong: list[Item] = []
+    roots = [spec for spec in repo.specs.values() if spec.kind == "root"]
+    tables = [spec for spec in roots if spec.modules]
+    models = [spec for spec in roots if (spec.facts or {}).get("holds") == DATA_MODEL]
+    if not tables:
+        wrong.append((f"{SPEC_DIR}root/: no root specification has the module table (a yaml block `modules:`, each "
+                      "module with name, folder, component and dependsOn)", {SPEC_DIR + "root/"}))
+    elif len(tables) > 1:
+        wrong.append(("the module table is in " + " and ".join(sorted(s.path for s in tables)) + "; one root specification "
+                      "has it", {s.path for s in tables}))
+    if not models:
+        wrong.append((f"{SPEC_DIR}root/: no root specification is the data model (the fact `holds: {DATA_MODEL}`)",
+                      {SPEC_DIR + "root/"}))
+    elif len(models) > 1:
+        wrong.append(("the data model is " + " and ".join(sorted(s.path for s in models)) + "; one root specification is it",
+                      {s.path for s in models}))
+    readme = files.get(README)
+    if readme is None:
+        wrong.append((f"{README}: is missing. It has the headings " + ", ".join(f'"## {h}"' for h in README_HEADINGS), {README}))
+    elif GITLAB_README in readme:
+        wrong.append((f"{README}: is still the text GitLab starts a project with", {README}))
+    else:
+        lacks = [h for h in README_HEADINGS if not re.search(rf"^#{{1,3}}[ \t]+{re.escape(h)}\b", readme, re.M | re.I)]
+        if lacks:
+            wrong.append((f"{README}: has no heading " + ", ".join(f'"## {h}"' for h in lacks), {README}))
+    ours = files.get(AGENTS)
+    if ours is None:
+        wrong.append((f"{AGENTS}: is missing", {AGENTS}))
+    else:
+        part = platform_part(ours)
+        if part is None:
+            wrong.append((f"{AGENTS}: has no heading \"{PRODUCT_PART}\"; the platform's rules stand above it and the "
+                          "product's own below", {AGENTS}))
+        else:
+            if agents is not None and part != platform_part(agents):
+                wrong.append((f"{AGENTS}: the text above \"{PRODUCT_PART}\" is not the platform's. It is the same in every "
+                              "product: take it word for word from the platform's AGENTS.md", {AGENTS}))
+            below = re.sub(r"<!--.*?-->", "", ours.split(PRODUCT_PART, 1)[1], flags=re.S)
+            if not below.strip():
+                wrong.append((f"{AGENTS}: \"{PRODUCT_PART}\" says nothing yet (the build tool and its commands, where "
+                              "versions are recorded, the root specification with the module table)", {AGENTS}))
+    for path in (DECISIONS, GLOSSARY):
+        if path not in files:
+            wrong.append((f"{path}: is missing", {path}))
+    real = {"specification": bool(repo.specs), "decision record": bool(repo.record_files), "fitness function": bool(repo.fitness)}
+    for kind, path in EXAMPLES.items():
+        if path in files and real[kind]:
+            wrong.append((f"{path}: the example is still there beside a real {kind}; delete it", {path}))
+    strays = sorted({path.split("/")[1] for path in files if path.startswith("docs/") and path.split("/")[1]} - set(DOCS_TOP))
+    for name in strays:
+        wrong.append((f"docs/{name}: does not belong at the top of docs/ ({', '.join(DOCS_TOP)}). What was decided is a "
+                      f"decision record in {ADR_DIR}; what is open is an entry in {DECISIONS}", {"docs/" + name}))
+    for path, text in sorted(files.items()):
+        first = next((line for line in text.splitlines() if line.strip()), "")
+        if path.startswith("docs/") and path != INDEX and first.lstrip().startswith(("#", "<!--")) \
+                and re.search(r"\bgenerated\b", first, re.I):
+            wrong.append((f"{path}: says it is generated, and nothing in the platform generates it (today only {INDEX})", {path}))
+    for line in repo.superseded_text.splitlines():
+        if not line.lstrip().startswith("|") or NEVER_A_RECORD in line.lower():
+            continue
+        for name in dict.fromkeys(ADR_ID.findall(line)):
+            if name.split("-ADR-")[0] in repo.prefixes and name not in repo.records:
+                wrong.append((f"{SUPERSEDED}: names {name}, which has no record in {ADR_DIR}. Write the record, or say in "
+                              f"the row that it was \"{NEVER_A_RECORD}\" of this product", {SUPERSEDED, ADR_DIR}))
+    return wrong
+
+
+def entry_standard(repo: Repository, spec: Spec, entry: dict, kind: str) -> list[Item]:
+    """One rule or invariant: the records its origin cites and the fitness functions it names exist."""
+    wrong, mine = [], {spec.path}
+    name = entry.get("id") if isinstance(entry.get("id"), str) else None
+    label = f"{name or 'a ' + kind + ' without an id'}: "
+    prefix = (spec.id or name or "").split("-")[0]
+    for origin in as_list(entry.get("origin")):
+        for cited in dict.fromkeys(ADR_ID.findall(str(origin))):
+            if cited.split("-ADR-")[0] != prefix:
+                wrong.append((f"{label}origin: {cited} is another product's record. Write this product's own record of the "
+                              f"decision and name {cited} in it as \"see also\"", mine))
+            elif cited not in repo.records:
+                wrong.append((f"{label}origin: {cited} has no record in {ADR_DIR} (a file whose facts say id: {cited})",
+                              mine | {ADR_DIR}))
+    for proof in map(str, as_list(entry.get("validatedBy"))):
+        for number in dict.fromkeys(FF_ID.findall(proof)):
+            if number not in repo.fitness:
+                wrong.append((f"{label}validatedBy: FF-{number} has no file {FITNESS_DIR}FF-{number}-<short-name>.md",
+                              mine | {FITNESS_DIR}))
+        waits = re.search(r"to be written with[ \t]+([A-Z][A-Z0-9]*-(?:F|EP)-[\d.]*\d)", proof)
+        if waits and waits.group(1) in repo.places:
+            wrong.append((f"{label}validatedBy: says \"to be written with {waits.group(1)}\", and {waits.group(1)} is "
+                          "specified now: name the acceptance test or the fitness function that holds it",
+                          mine | set(repo.places[waits.group(1)])))
+    return wrong
+
+
+class Standard:
+    """Everything that is not in place yet, by the file it is said of."""
+
+    def __init__(self, repo: Repository, files: dict[str, str], teams: dict[str, list[str]], agents: str | None):
+        self.repo = repo
+        self.own: dict[str, list[tuple[str, set, str | None]]] = {}      # path -> [(message, involved, rule ID or None)]
+        self.notes: dict[str, list[str]] = {}
+        for record in repo.record_files:
+            self.own[record.path] = [(m, i, None) for m, i in check_record(repo, record, teams)]
+        for path, spec in repo.specs.items():
+            found: list[tuple[str, set, str | None]] = []
+            if spec.modules:
+                wrong, notes = check_modules(spec)
+                found += [(m, i, None) for m, i in wrong]
+                self.notes[path] = notes
+            for kind, entries in (("rule", spec.rules), ("invariant", spec.invariants)):
+                for entry in entries:
+                    found += [(m, i, entry.get("id")) for m, i in entry_standard(repo, spec, entry, kind)]
+            self.own[path] = found
+        self.whole = check_repository(repo, files, agents)
+        named = {number for _, entry, _ in repo.items.values() for proof in as_list(entry.get("validatedBy"))
+                 for number in FF_ID.findall(str(proof))}
+        for number, path in repo.fitness.items():
+            if number not in named:
+                self.notes.setdefault(path, []).append(f"FF-{number}: no rule or invariant names it under validatedBy")
+
+    def of(self, path: str, only: set | None = None) -> list[Item]:
+        return [(m, i) for m, i, rule in self.own.get(path, []) if only is None or rule is None or rule in only]
+
+    def rests_on(self, spec: Spec, only: set | None = None) -> list[Item]:
+        """What must be in place for this specification (or just the rules named) to be accepted:
+        its own points, the records it cites, the invariants it is proved by, the root
+        specifications, and the repository as a whole."""
+        repo, found = self.repo, self.of(spec.path, only)
+        prefix = (spec.id or "").split("-")[0]
+        for entry in [*spec.rules, *spec.invariants]:
+            name = entry.get("id")
+            if only is not None and name not in only:
+                continue
+            for origin in as_list(entry.get("origin")):
+                for cited in dict.fromkeys(ADR_ID.findall(str(origin))):
+                    record = repo.records.get(cited)
+                    if record is None or cited.split("-ADR-")[0] != prefix:
+                        continue
+                    found += [(f"{cited}: {m}", i) for m, i in self.of(record.path)]
+                    if record.status != "accepted":
+                        found.append((f"{name}: origin: {cited} is {record.status or 'without a status'}; a rule is built on "
+                                      "only when its record is accepted", {record.path}))
+            for proof in map(str, as_list(entry.get("validatedBy"))):
+                held = repo.items.get(proof)
+                if not held or held[2] != "invariant":
+                    continue
+                theirs, invariant, _ = held
+                for waiting in [str(v) for v in as_list(invariant.get("validatedBy")) if "to be written" in str(v)]:
+                    found.append((f"{name}: validatedBy: the invariant {proof} has no proof yet ({waiting})", {theirs.path}))
+                found += [(m, i) for m, i in self.of(theirs.path, {proof}) if m.startswith(f"{proof}: ")]
+        if spec.kind == "feature":
+            for path, root in repo.specs.items():
+                if root.kind != "root":
+                    continue
+                if (root.facts or {}).get("status") != "accepted":
+                    found.append((f"the root specification {root.id or path} is {(root.facts or {}).get('status')}; the root "
+                                  "specifications are accepted first", {path}))
+                found += [(f"{root.id or path}: {m}", i) for m, i, rule in self.own.get(path, []) if rule is None]
+        seen, kept = set(), []
+        for message, involved in found + self.whole:
+            if message not in seen:
+                seen.add(message)
+                kept.append((message, involved))
+        return kept
+
+
+def accepted_now(repo: Repository, spec: Spec) -> tuple[bool, set]:
+    """(the file is accepted, the rules and invariants in it that are accepted)."""
+    whole = (spec.facts or {}).get("status") == "accepted"
+    names = {e.get("id") for e in spec.rules if isinstance(e.get("id"), str) and repo.status(e["id"]) == "accepted"}
+    if whole:
+        names |= {e.get("id") for e in spec.invariants if isinstance(e.get("id"), str)}
+    return whole, names
+
+
+def status_changes(repo: Repository, spec: Spec, previous: dict[str, str | None] | None) -> tuple[bool, set, set]:
+    """(the file becomes accepted here, the rules that become accepted here, the ones that were
+    accepted already). With nothing known of the file before, nothing becomes accepted."""
+    whole, names = accepted_now(repo, spec)
+    if previous is None or spec.path not in previous:
+        return False, set(), set()
+    text = previous[spec.path]
+    if text is None:
+        return whole, names, set()
+    earlier = Repository({spec.path: text})
+    was_whole, was = accepted_now(earlier, earlier.specs[spec.path]) if spec.path in earlier.specs else (False, set())
+    return whole and not was_whole, names - was, names & was
+
+
+def broken(item: Item, touched: set, deleted) -> bool:
+    """Whether this merge request is what took the thing away: it changed or deleted a file the
+    point involves, or deleted something from the folder the point looks into."""
+    _, involved = item
+    return bool(involved & touched) or any(folder.endswith("/") and any(path.startswith(folder) for path in deleted)
+                                           for folder in involved)
+
+
 def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str, list[str]],
-              deleted: set[str] | frozenset = frozenset(), before: dict[str, str | None] | None = None):
+              deleted: set[str] | frozenset = frozenset(), before: dict[str, str | None] | None = None,
+              previous: dict[str, str | None] | None = None, agents: str | None = None, waiting: list | None = None):
     """Every specification in the repository is read; the ones this merge request touches are
     judged in full. One it does not touch is judged only for what this merge request did to
     it: an acceptance test it removed, a rule it changed or took away that another relies on.
     Returns [(path, missing, notes)] for those and [(path, count)] for untouched ones that
-    were already incomplete."""
+    were already incomplete.
+
+    The repository standard is held differently. What is not in place is put into `waiting`,
+    [(path, [lines])], and stops nothing. It becomes `missing` for whatever this merge request
+    sets to `accepted`, and for what was accepted already when this merge request is what
+    broke it. `previous` holds the files as they were (None: not there); without it nothing
+    is known to change status, as when a whole folder is judged outside a pipeline."""
     repo = Repository(files, exists)
+    standard = Standard(repo, files, teams, agents)
+    waiting = [] if waiting is None else waiting
     touched = set(changed) | set(deleted)
     spec_deleted = any(is_spec(path) for path in deleted)
     index_changed = INDEX in touched
@@ -816,23 +1202,52 @@ def check_all(files: dict[str, str], changed: set[str], exists, teams: dict[str,
                 notes += more
         if spec.kind == "delta":
             wrong += check_delta(repo, spec)
+        notes += standard.notes.get(path, [])
+        whole, names, were = status_changes(repo, spec, previous)
         if path in changed:
             # The review record is asked for only where the platform requires it (`before` is given).
             owed = check_review(files, spec, before, teams) if before is not None and spec.kind != "delta" else []
-            judged.append((path, missing + [message for message, _ in wrong] + owed, notes))
+            asked = standard.rests_on(spec, None if whole else names) if whole or names else []
+            asked += [item for item in (standard.rests_on(spec, were) if were else [])
+                      if item not in asked and item not in standard.whole and broken((item[0], item[1] - {path}), touched, deleted)]
+            held = [f"cannot be accepted yet: {message}" for message, _ in asked]
+            judged.append((path, missing + [message for message, _ in wrong] + owed + held, notes))
+            rest = [message for message, involved in standard.of(path) if (message, involved) not in asked]
+            if rest:
+                waiting.append((path, rest))
             continue
         caused = [message for message, involved in wrong
                   if (involved - {path}) & touched or ("(gone)" in involved and spec_deleted)]
+        if previous is not None:
+            # It was accepted and is not changed here: what it rests on must not be taken away.
+            mine = accepted_now(repo, spec)
+            caused += [message for message, involved in (standard.rests_on(spec, None if mine[0] else mine[1]) if any(mine) else [])
+                       if (message, involved) not in standard.whole and broken((message, involved - {path}), touched, deleted)]
         if index_changed:      # the roadmap moved under a specification nobody touched
             caused += [message for message in missing if "roadmap" in message or message.startswith("work_item") or "OP#" in message]
         if caused:
             judged.append((path, [f"(not changed here, but this merge request breaks it) {m}" for m in caused], []))
         elif missing or wrong:
             old.append((path, len(missing) + len(wrong)))
+    for record in repo.record_files:
+        if record.path not in changed:
+            continue
+        found = [message for message, _ in standard.of(record.path)]
+        was = Record(record.path, previous[record.path]).status if previous and previous.get(record.path) else None
+        becomes = previous is not None and record.path in previous and record.status == "accepted" and was != "accepted"
+        if becomes:
+            judged.append((record.path, [f"cannot be accepted yet: {message}" for message in found], []))
+        elif found:
+            waiting.append((record.path, found))
+    for path, notes in standard.notes.items():
+        if path in changed and path.startswith(FITNESS_DIR) and notes:
+            judged.append((path, [], notes))
+    if standard.whole and (judged or waiting):
+        waiting.append((REPOSITORY, [message for message, _ in standard.whole]))
     return judged, old
 
 
-def report(judged, old, out=print) -> int:
+def report(judged, old, out=print, waiting=()) -> int:
     if not judged:
         out("No specification is added, changed or broken by this merge request.")
     total = 0
@@ -846,9 +1261,19 @@ def report(judged, old, out=print) -> int:
     for path, count in old:
         out(f"note  {path} is already in the repository with {count} thing(s) missing; "
             "it is judged when a merge request changes it")
+    count = sum(len(lines) for _, lines in waiting)
+    if count:
+        out("")
+        out(f"Before this can be accepted ({count}):")
+        for path, lines in waiting:
+            out(f"  {path}")
+            for line in lines:
+                out(f"      before   {line}")
+        out("  These stop nothing while the work is proposed. They are asked for when a merge request sets a "
+            "specification, a rule or a decision record to accepted.")
     out("")
     if total:
-        out(f"{total} thing(s) missing or wrong in {sum(1 for _, m, _ in judged if m)} specification(s). "
+        out(f"{total} thing(s) missing or wrong in {sum(1 for _, m, _ in judged if m)} file(s). "
             "Put them right, then push again. The form is described in docs/specs/README.md.")
         return 1
     if judged:
@@ -934,10 +1359,25 @@ def read_files(root: Path) -> dict[str, str]:
         for path in sorted((root / folder).rglob("*")) if (root / folder).is_dir() else []:
             if path.is_file() and path.suffix in (".md", ".yaml"):
                 files[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
-    for single in (DECISIONS, SUPERSEDED):
+    for folder in (ADR_DIR, FITNESS_DIR):
+        for path in sorted((root / folder).glob("*.md")) if (root / folder).is_dir() else []:
+            files[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
+    for single in (DECISIONS, SUPERSEDED, README, AGENTS):
         if (root / single).is_file():
             files[single] = (root / single).read_text(encoding="utf-8", errors="replace")
+    # What lies at the top of docs/: a folder is named with a closing slash, a file is read for its first lines.
+    for path in sorted((root / "docs").iterdir()) if (root / "docs").is_dir() else []:
+        name = path.relative_to(root).as_posix()
+        if path.is_dir():
+            files.setdefault(name + "/", "")
+        elif name not in files:
+            files[name] = path.read_text(encoding="utf-8", errors="replace")[:2000]
     return files
+
+
+def is_standard(path: str) -> bool:
+    """A file of the repository standard that is judged when a merge request changes it."""
+    return path.endswith(".md") and path.count("/") == 2 and (path.startswith(ADR_DIR) or path.startswith(FITNESS_DIR))
 
 
 def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
@@ -949,15 +1389,22 @@ def main(env: dict | None = None, root: Path | None = None, out=print) -> int:
     def exists(path: str) -> bool:
         return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
 
-    wanted = {p for p in changed if is_spec(p) or p in (INDEX, GLOSSARY)}
+    wanted = {p for p in changed if is_spec(p) or is_standard(p) or p in (INDEX, GLOSSARY)}
     # A review record changed on its own is judged with the specification it belongs to.
     wanted |= {spec for spec in map(spec_of_review, changed) if spec and (root / spec).is_file()}
-    before = None
-    if (env.get("MATRIX_REVIEW_RECORD") or "").strip() == "required":
+    files = read_files(root)
+    # A file can only become accepted here if it says `accepted` somewhere: only those are asked for as they were.
+    asked = {p for p in wanted if (is_spec(p) or is_standard(p)) and "accepted" in files.get(p, "")}
+    required = (env.get("MATRIX_REVIEW_RECORD") or "").strip() == "required"
+    if required:
         specs = {p for p in wanted if is_spec(p)}
-        before = texts_before(env, specs | {review_path(p) for p in specs})
-    judged, old = check_all(read_files(root), wanted, exists, teams, deleted, before)
-    return report(judged, old, out)
+        asked |= specs | {review_path(p) for p in specs}
+    earlier = texts_before(env, asked) if asked else {}
+    agents = Path(env["MATRIX_AGENTS_FILE"]).read_text(encoding="utf-8") if env.get("MATRIX_AGENTS_FILE") else None
+    waiting: list = []
+    judged, old = check_all(files, wanted, exists, teams, deleted, earlier if required else None,
+                            previous=earlier, agents=agents, waiting=waiting)
+    return report(judged, old, out, waiting)
 
 
 # ------------------------------------------------------------------ outside a pipeline
@@ -981,12 +1428,15 @@ def check_folder(argv: list[str], out=print) -> int:
     the platform's teams, which are not known here."""
     review = "--review" in argv
     rest = [word for word in argv if word not in ("--all", "--review")]
-    roadmap = None
-    if "--roadmap" in rest:
-        at = rest.index("--roadmap")
-        if at + 1 >= len(rest):
-            raise SystemExit("specification check: --roadmap needs the roadmap file")
-        roadmap, rest = Path(rest[at + 1]), rest[:at] + rest[at + 2:]
+    given = {}
+    for option, meaning in (("--roadmap", "the roadmap file"), ("--agents", "the platform's AGENTS.md (gitlab/skeleton/AGENTS.md)")):
+        if option in rest:
+            at = rest.index(option)
+            if at + 1 >= len(rest):
+                raise SystemExit(f"specification check: {option} needs {meaning}")
+            given[option], rest = Path(rest[at + 1]), rest[:at] + rest[at + 2:]
+    roadmap = given.get("--roadmap")
+    agents = given["--agents"].read_text(encoding="utf-8") if "--agents" in given else None
     root = Path(rest[0]) if rest else Path(".")
     if not (root / SPEC_DIR).is_dir():
         raise SystemExit(f"specification check: {root / SPEC_DIR} is not a folder. Name the folder that holds docs/specs")
@@ -994,13 +1444,14 @@ def check_folder(argv: list[str], out=print) -> int:
     numbers = INDEX in files            # the roadmap is loaded: the index holds the work package numbers
     if not numbers and roadmap is not None:
         files[INDEX] = index_of_roadmap(roadmap.read_text(encoding="utf-8"))
-    changed = {path for path in files if is_spec(path)} | ({GLOSSARY} & set(files))
+    changed = {path for path in files if is_spec(path) or is_standard(path)} | ({GLOSSARY} & set(files))
     before = {path: None for path in files} if review else None
+    standing: list = []
 
     def exists(path: str) -> bool:
         return not path.startswith("/") and ".." not in path.split("/") and (root / path).is_file()
 
-    judged, old = check_all(files, changed, exists, {}, before=before)
+    judged, old = check_all(files, changed, exists, {}, before=before, agents=agents, waiting=standing)
     waiting = 0
     if not numbers and roadmap is not None:
         kept = []
@@ -1009,7 +1460,9 @@ def check_folder(argv: list[str], out=print) -> int:
             waiting += len(missing) - len(rest_of)
             kept.append((path, rest_of, notes))
         judged = kept
-    code = report(judged, old, out)
+    code = report(judged, old, out, standing)
+    if agents is None:
+        out("The platform's part of AGENTS.md was not compared (--agents <the platform's AGENTS.md>).")
     if waiting:
         out(f"{waiting} work package number(s) are still to be written in. They exist once the roadmap is loaded: "
             f"take them from {INDEX} and run this again without --roadmap.")

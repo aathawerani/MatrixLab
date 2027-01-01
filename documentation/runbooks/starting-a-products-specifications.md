@@ -71,8 +71,9 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 > 1. The root specifications: what the product is and is not, its structure, and the
 >    invariants. Features name the invariants they depend on, so these come first. Two
 >    things are always among them ("What the root specifications always hold" in the guide):
->    the **module table**, one row per module with its folder `<module>-<component>` and
->    what it may depend on, and the **data model**, as a root specification of its own.
+>    the **module table**, a yaml block `modules:` with each module's name, folder
+>    `<module>-<component>/`, component and `dependsOn`, and the **data model**, as a root
+>    specification of its own with the fact `holds: data-model`.
 > 2. The roadmap file: epics, features and user stories with their IDs, in the form of
 >    `roadmap.example.json`. An epic is a lasting part of the product, never a phase.
 > 3. One page for each epic and one file for each feature, at the paths the roadmap gives.
@@ -86,8 +87,8 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 > 7. The fitness functions, in `docs/fitness/`: one for each rule that is about how the
 >    code is put together and that no behaviour can show (what a module may depend on, the
 >    one place something may be done from). The rule names it under `validatedBy`.
-> 8. `README.md` with three headings (what the product is; what the first release
->    contains; where to start reading), and the text for "This product" in `AGENTS.md`: the
+> 8. `README.md` with three headings, `## What it is`, `## This release` and
+>    `## Where to start`, and the text for "This product" in `AGENTS.md`: the
 >    build tool, the commands to build and test, where versions are recorded, the root
 >    specification that has the module table, and the product's own rules. The rest of
 >    `AGENTS.md` is the platform's and is delivered word for word as the skeleton has it.
@@ -117,10 +118,14 @@ and what belongs in the first one; the teams that own decisions, if they are kno
 > repository and run:
 >
 > ```bash
-> python3 spec_check.py --all <folder> --roadmap <folder>/roadmap.json
+> python3 spec_check.py --all <folder> --roadmap <folder>/roadmap.json --agents <the platform's AGENTS.md>
 > ```
 >
-> Put right everything it lists as missing and run it again, until it lists nothing. Read
+> Put right everything it lists as missing and run it again, until it lists nothing. Then
+> bring the list "Before this can be accepted" to nothing as well: it names every decision
+> record, fitness function and file the delivery still lacks. That list does not fail the
+> check, so that proposed work can be handed over; whatever you leave on it, name in your
+> report with the reason. Read
 > the notes; change what a note is right about. Do not hand over specifications that the
 > check refuses, and do not edit the check. If you cannot run a program, say so plainly in
 > your report: the delivery is then unchecked.
@@ -191,6 +196,8 @@ pipeline runs. It needs no GitLab.
 | Decision owners are teams or people of the platform | Checked | Not checked: the platform's teams are not known there |
 | Review records | Where the company asks for them, for added and changed rules | With `--review`, for every rule |
 | Who decided a finding may decide it | Checked | Not checked |
+| Decision records, fitness functions, the module table, the data model, README, `AGENTS.md`, what lies in `docs/` | Listed under "Before this can be accepted". Refused only when a merge request sets something to `accepted`, or takes away what accepted work rests on | Listed the same way, and never refused: nothing is known to change status there |
+| The platform's part of `AGENTS.md` | Compared with the platform's own text | Compared when `--agents` names that text |
 | Approvals | `approval-gate` | Not there |
 
 So a delivery that passes `--all` can still be refused in the pipeline for an owner nobody

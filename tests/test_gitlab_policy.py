@@ -339,6 +339,7 @@ class GeneratedPipeline(unittest.TestCase):
                   "model_url": "http://10.250.10.11:11434", "model_name": "qwen3.5:4b", "model_max_pairs": "40",
                   "review_record": "required",
                   "spec_script": spec.replace("\n", "\n" + " " * 6),
+                  "agents_text": (SKELETON / "AGENTS.md").read_text().strip().replace("\n", "\n" + " " * 6),
                   "image": "python:3.12-alpine", "agent_team": "agents", "teams_json": json.dumps(TEAMS),
                   "own_approval_json": json.dumps([{"person": "ari", "paths": ["docs/**"]}]),
                   "script": source.replace("\n", "\n" + " " * 6),
@@ -404,6 +405,20 @@ class GeneratedPipeline(unittest.TestCase):
         self.assertEqual(REVIEW.main([], {"MATRIX_MODEL_URL": "", "MATRIX_MODEL_NAME": ""}, lines.append), 0)
         self.assertIn("No local model is configured", lines[0])
 
+    def test_the_specification_job_is_given_the_platforms_rules_for_agents_to_compare_with(self):
+        _, pipeline = self.render()
+        job = pipeline["spec-checks"]
+        body = job["script"][2].split("<<'MATRIX_AGENTS_EOF'\n", 1)[1].rsplit("\nMATRIX_AGENTS_EOF", 1)[0]
+        skeleton = (SKELETON / "AGENTS.md").read_text()
+        self.assertEqual(SPEC.platform_part(body + "\n"), SPEC.platform_part(skeleton))
+        self.assertIsNotNone(SPEC.platform_part(skeleton))
+        self.assertEqual(job["variables"]["MATRIX_AGENTS_FILE"], "/tmp/matrix_agents.md")
+        self.assertIn("cat > /tmp/matrix_agents.md", job["script"][2])
+        self.assertNotIn("MATRIX_AGENTS_EOF", skeleton)
+        main = re.sub(r" +", " ", (REPO / "gitlab/opentofu/main.tf").read_text())
+        self.assertIn('agents_text = indent(6, trimspace(file("${local.skeleton_dir}/AGENTS.md")))', main)
+        self.assertEqual(job["script"][-1], "python3 /tmp/matrix_spec_check.py")
+
     def test_the_specification_job_is_told_whether_a_review_record_is_required(self):
         _, pipeline = self.render()
         self.assertEqual(pipeline["spec-checks"]["variables"]["MATRIX_REVIEW_RECORD"], "required")
@@ -412,7 +427,7 @@ class GeneratedPipeline(unittest.TestCase):
         # Off unless the platform file says true: an environment switches it on when its people know the form.
         self.assertIn('review_record = try(local.cfg.policy.review_record, false) == true ? "required" : ""', main)
         self.assertIn("review_record = local.review_record", main)
-        self.assertIn('if (env.get("MATRIX_REVIEW_RECORD") or "").strip() == "required":',
+        self.assertIn('required = (env.get("MATRIX_REVIEW_RECORD") or "").strip() == "required"',
                       (GITLAB / "policy" / "spec_check.py").read_text())
 
     def test_the_documents_password_is_never_printed_by_a_preview(self):
@@ -596,10 +611,14 @@ class FakeLab:
     def spec_log(self, iid):
         files = self.contents[self.mrs[iid]["source_branch"]]
         lines = []
-        changed = {path for path in files if SPEC.is_spec(path) or path in (SPEC.INDEX, SPEC.GLOSSARY)}
+        changed = {path for path in files if SPEC.is_spec(path) or SPEC.is_standard(path) or path in (SPEC.INDEX, SPEC.GLOSSARY)}
         # None of the simulation's files is on main: every rule is new. Asked for only where the platform requires it.
         before = {path: None for path in files} if (self.cfg.get("policy") or {}).get("review_record") else None
-        code = SPEC.report(*SPEC.check_all(files, changed, lambda path: path in files, self.teams, before=before), out=lines.append)
+        waiting = []
+        judged, old = SPEC.check_all(files, changed, lambda path: path in files, self.teams, before=before,
+                                     previous={path: None for path in files}, agents=(SKELETON / "AGENTS.md").read_text(),
+                                     waiting=waiting)
+        code = SPEC.report(judged, old, lines.append, waiting)
         return code, "\n".join(lines)
 
     def api(self, user):
@@ -645,7 +664,8 @@ class FakeLab:
                     if body["branch"] == "main" or body["branch"].startswith("release/"):
                         lab.deny(403, method, path)
                     lab.files.setdefault(body["branch"], []).extend(a["file_path"] for a in body["actions"])
-                    lab.contents.setdefault(body["branch"], {}).update({a["file_path"]: a["content"] for a in body["actions"]})
+                    lab.contents.setdefault(body["branch"], {}).update(
+                        {a["file_path"]: a["content"] for a in body["actions"] if a["action"] != "delete"})
                     lab.actions += [(a["action"], a["file_path"]) for a in body["actions"]]
                     return {"id": "sha"}
                 if method == "GET" and path.startswith("/projects/1/repository/files/"):
@@ -763,7 +783,7 @@ class SimulationScenarios(unittest.TestCase):
         sim, code, lab, text = self.run_simulation(enforce=True)
         self.assertEqual(code, 0, text)
         ids = [r[0] for r in sim.results]
-        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 26)])
+        self.assertEqual(ids, [f"A{n}" for n in range(0, 11)] + [f"P{n}" for n in range(1, 15)] + [f"S{n}" for n in range(1, 30)])
         self.assertEqual((sim.owner_team, sim.owner), ("leads", "lee"))
         self.assertEqual([mr["merged"] for mr in lab.mrs.values()].count(True), 1)
         self.assertEqual(sorted(lab.closed), sorted(lab.mrs))
@@ -777,7 +797,7 @@ class SimulationScenarios(unittest.TestCase):
         sim = S.Simulation(lab.api("root"), cfg, lab.api, out=lines.append, run_id="1", sleep=lambda s: None,
                            job_log=lambda pid, job: lab.job_log(job))
         self.assertEqual(sim.run("specs"), 0, "\n".join(lines))
-        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)] + [f"S{n}" for n in range(15, 26)])
+        self.assertEqual([r[0] for r in sim.results], ["A0"] + [f"S{n}" for n in range(1, 12)] + [f"S{n}" for n in range(15, 30)])
         self.assertIn("No local model is configured", "\n".join(lines))
 
     def test_a_review_that_could_stop_a_merge_request_or_finds_nothing_is_caught(self):
@@ -799,10 +819,12 @@ class SimulationScenarios(unittest.TestCase):
                                job_log=lambda pid, job: lab.job_log(job))
             self.assertEqual(sim.run(only="specs"), 0, "\n".join(lines))
             # The same holds for the glossary, which the skeleton seeds on main.
-            seeded = ("docs/specs/work-items.yaml", "docs/specs/glossary.yaml")
+            # The same holds for the other files a product has from its start, and the example is taken away.
+            seeded, example = set(S.Simulation.SEEDED) - {"docs/specs/SPEC-000-example.md"}, "docs/specs/SPEC-000-example.md"
             self.assertEqual({a for a, path in lab.actions if path in seeded}, {action})
-            self.assertEqual({path for a, path in lab.actions if path in seeded}, set(seeded))
-            self.assertEqual({a for a, path in lab.actions if path not in seeded}, {"create"})
+            self.assertEqual({path for a, path in lab.actions if path in seeded}, seeded)
+            self.assertEqual({a for a, path in lab.actions if path == example}, {"delete"} if has_index else set())
+            self.assertEqual({a for a, path in lab.actions if path not in seeded and path != example}, {"create"})
 
     def test_it_waits_while_gitlab_works_out_who_may_see_the_product(self):
         cfg = yaml.safe_load(EXAMPLE.read_text())

@@ -163,7 +163,7 @@ class TheGlossary(unittest.TestCase):
         self.assertFalse((REPO / "gitlab/skeleton/docs/specs/glossary.yaml").exists())
         self.assertNotIn("glossary", (REPO / "gitlab/opentofu/main.tf").read_text())
         self.assertEqual(K.read_glossary(None), ([], {}, []))
-        self.assertIn("wanted = {p for p in changed if is_spec(p) or p in (INDEX, GLOSSARY)}", (REPO / "gitlab/policy/spec_check.py").read_text())
+        self.assertIn("wanted = {p for p in changed if is_spec(p) or is_standard(p) or p in (INDEX, GLOSSARY)}", (REPO / "gitlab/policy/spec_check.py").read_text())
         guide = (REPO / "gitlab/skeleton/docs/specs/README.md").read_text()
         example = yaml.safe_load(guide.split("## The glossary", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0])
         self.assertEqual(K.read_glossary(yaml.safe_dump(example))[2], ["held debit: see: 'reconciliation' is not a term of the glossary"])
@@ -344,6 +344,296 @@ class TheReviewRecord(unittest.TestCase):
                 self.assertEqual(asked, [])
         finally:
             K.changed_paths, K.texts_before = originals
+
+
+# ------------------------------------------------------------------ the repository standard
+
+AGENTS_TEXT = (SKELETON / "AGENTS.md").read_text()
+MODULES = [{"name": "Settlement", "folder": "settlement-backend/", "component": "backend", "dependsOn": ["ledger-shared/"]},
+           {"name": "Ledger", "folder": "ledger-shared/", "component": "shared", "dependsOn": []}]
+
+
+def decision(rid="PAY-ADR-003", status="accepted", sections=K.ADR_SECTIONS, **facts):
+    head = {"id": rid, "title": "One ledger", "status": status, "date": "2026-03-02", "decisionOwner": "architects",
+            "supersedes": [], "narrows": [], **facts}
+    return page(head, f"# {rid}\n\n" + "".join(f"## {name}\n\nText.\n\n" for name in sections))
+
+
+def adr(rid="PAY-ADR-003", name="one-ledger"):
+    return f"docs/adr/{rid}-{name}.md"
+
+
+def structure(status="accepted", modules=None, invariants=None):
+    invariants = [{"id": "PAY-INV-001", "statement": "Money MUST NOT move twice for one request.",
+                   "authority": "product-invariant", "origin": ["PAY-ADR-001"], "validatedBy": ["FF-001"]}] \
+        if invariants is None else invariants
+    blocks = {"invariants": invariants, "modules": MODULES if modules is None else modules}
+    return page({"id": "PAY-ROOT-01", "title": "Architecture", "type": "root", "status": status, "decisionOwner": "architects"},
+                "# Architecture\n\n```yaml\n" + yaml.safe_dump(blocks, sort_keys=False) + "```\n")
+
+
+DATA = "docs/specs/root/PAY-ROOT-04-data-model.md"
+FITNESS = "docs/fitness/FF-001-one-posting.md"
+
+
+def product(**files):
+    """A repository with everything the standard asks for; a test takes away or spoils one thing."""
+    base = repo(**{
+        ROOT: structure(),
+        DATA: page({"id": "PAY-ROOT-04", "title": "Data model", "type": "root", "status": "accepted",
+                    "decisionOwner": "architects", "holds": "data-model"}, "# Data model\n"),
+        FEATURE: feature(),
+        adr("PAY-ADR-001", "no-double-posting"): decision("PAY-ADR-001"), adr(): decision(),
+        FITNESS: "# FF-001: One posting\n", K.GLOSSARY: "terms: []\n",
+        "README.md": "# Payments\n\n## What it is\n\nx\n\n## This release\n\nx\n\n## Where to start\n\nx\n",
+        "AGENTS.md": AGENTS_TEXT.split("## This product")[0] + "## This product\n\nBuilt with Maven: `mvn verify`.\n"})
+    base.update(files)
+    return {path: text for path, text in base.items() if text is not None}
+
+
+class TheRepositoryStandard(unittest.TestCase):
+    """Decision records, fitness functions, the module table, the data model, README and AGENTS.md.
+    Proposed work is told what stands in its way; nothing becomes accepted until it is in place."""
+
+    def run_on(self, files, changed=None, previous=None, deleted=frozenset(), agents=AGENTS_TEXT):
+        waiting = []
+        changed = {p for p in files if K.is_spec(p) or K.is_standard(p)} if changed is None else changed
+        judged, old = K.check_all(files, changed, lambda p: p in files, TEAMS, deleted, previous=previous, agents=agents,
+                                  waiting=waiting)
+        return ({path: missing for path, missing, _ in judged}, dict(waiting), {path: notes for path, _, notes in judged})
+
+    def test_a_product_with_everything_in_place_has_nothing_waiting(self):
+        missing, waiting, _ = self.run_on(product())
+        self.assertEqual(waiting, {})
+        self.assertEqual([m for m in missing.values() if m], [])
+
+    def test_a_cited_record_that_is_not_there_waits_and_stops_nothing_while_proposed(self):
+        missing, waiting, _ = self.run_on(product(**{adr(): None}))
+        self.assertEqual(missing[FEATURE], [])
+        self.assertEqual(waiting[FEATURE], ["PAY-FR-0001: origin: PAY-ADR-003 has no record in docs/adr/ "
+                                            "(a file whose facts say id: PAY-ADR-003)"])
+        other = product(**{FEATURE: feature(rules=[rule(origin=["WAL-ADR-007", "SBP circular 4"])])})
+        self.assertIn("WAL-ADR-007 is another product's record", self.run_on(other)[1][FEATURE][0])
+
+    def test_nothing_becomes_accepted_until_what_it_rests_on_is_in_place(self):
+        accepted = feature(rules=[rule(status="accepted")], status="accepted")
+        before = {FEATURE: feature()}
+        self.assertEqual(self.run_on(product(**{FEATURE: accepted}), {FEATURE}, before)[0][FEATURE], [])
+        cases = {
+            "PAY-FR-0001: origin: PAY-ADR-003 has no record": {adr(): None},
+            "PAY-FR-0001: origin: PAY-ADR-003 is proposed; a rule is built on only when its record is accepted":
+                {adr(): decision(status="proposed")},
+            'PAY-ADR-003: section: has no "## Rejected"': {adr(): decision(sections=("Context", "Decision", "Consequences"))},
+            "the root specification PAY-ROOT-01 is proposed; the root specifications are accepted first":
+                {ROOT: structure(status="proposed")},
+            "no root specification is the data model": {DATA: None},
+            "README.md: is still the text GitLab starts a project with": {"README.md": "# p\n\n" + K.GITLAB_README},
+            "docs/plan.md: does not belong at the top of docs/": {"docs/plan.md": "# Plan\n"},
+        }
+        for said, change in cases.items():
+            missing = self.run_on(product(**{FEATURE: accepted, **change}), {FEATURE}, before)[0][FEATURE]
+            self.assertTrue(any(m.startswith("cannot be accepted yet: ") and said in m for m in missing), (said, missing))
+        # One rule set to accepted in a file that stays proposed is held to what that rule rests on.
+        one = feature(rules=[rule(status="accepted")])
+        missing = self.run_on(product(**{FEATURE: one, adr(): None}), {FEATURE}, before)[0][FEATURE]
+        self.assertEqual(len(missing), 1)
+        self.assertIn("cannot be accepted yet: PAY-FR-0001: origin: PAY-ADR-003 has no record", missing[0])
+        # Work that was accepted before and is only edited is not judged as becoming accepted again.
+        same = self.run_on(product(**{FEATURE: accepted, "README.md": None}), {FEATURE}, {FEATURE: accepted})
+        self.assertEqual(same[0][FEATURE], [])
+        self.assertIn("README.md: is missing", same[1][K.REPOSITORY][0])
+
+    def test_an_invariant_without_a_proof_holds_back_the_rule_it_proves(self):
+        waits = structure(invariants=[{"id": "PAY-INV-001", "statement": "Money MUST NOT move twice.", "authority": "product-invariant",
+                                       "origin": ["PAY-ADR-001"], "validatedBy": ["to be written with PAY-F-01.01"]}])
+        proved = feature(rules=[rule(status="accepted", validatedBy=["PAY-AT-0001", "PAY-INV-001"])], status="accepted")
+        files = product(**{ROOT: waits, FEATURE: proved, FITNESS: None})
+        missing, waiting, _ = self.run_on(files, {FEATURE}, {FEATURE: feature()})
+        self.assertTrue(any("the invariant PAY-INV-001 has no proof yet" in m for m in missing[FEATURE]), missing)
+        # Once the feature it waits for is specified, the invariant itself is told to name its proof.
+        self.assertIn('PAY-INV-001: validatedBy: says "to be written with PAY-F-01.01", and PAY-F-01.01 is specified now',
+                      self.run_on(files)[1][ROOT][0])
+        later = structure(invariants=[{"id": "PAY-INV-001", "statement": "Money MUST NOT move twice.", "authority": "product-invariant",
+                                       "origin": ["PAY-ADR-001"], "validatedBy": ["to be written with PAY-F-09.09"]}])
+        self.assertNotIn(ROOT, self.run_on(product(**{ROOT: later, FITNESS: None}))[1])
+
+    def test_taking_away_what_an_accepted_specification_rests_on_is_refused(self):
+        accepted = feature(rules=[rule(status="accepted")], status="accepted")
+        files = product(**{FEATURE: accepted, adr(): None})
+        missing = self.run_on(files, {"src/Main.java"}, {}, deleted={adr()})[0]
+        self.assertEqual(missing[FEATURE], ["(not changed here, but this merge request breaks it) "
+                                            "PAY-FR-0001: origin: PAY-ADR-003 has no record in docs/adr/ "
+                                            "(a file whose facts say id: PAY-ADR-003)"])
+        gone = product(**{FEATURE: accepted, FITNESS: None})
+        self.assertIn("FF-001 has no file", self.run_on(gone, {"src/Main.java"}, {}, deleted={FITNESS})[0][ROOT][0])
+        # Something that was missing all along is not laid at this merge request's door.
+        self.assertEqual(self.run_on(files, {"src/Main.java"}, {})[0], {})
+
+    def test_a_decision_record_has_its_facts_its_sections_and_its_name(self):
+        path = adr()
+        cases = {
+            'section: has no "## Rejected": what else was considered, and why not':
+                decision(sections=("Context", "Decision", "Consequences")),
+            "date: the day it was decided": decision(date=None),
+            "status: is 'draft'; use one of proposed, accepted, superseded": decision(status="draft"),
+            "supersedes: 'PAY-ADR-900' has no record in docs/adr/": decision(supersedes=["PAY-ADR-900"]),
+            "narrows: docs/adr/SUPERSEDED.md does not list PAY-ADR-001": decision(narrows=["PAY-ADR-001"]),
+            "decisionOwner: 'nobody' is neither a team nor a person": decision(decisionOwner="nobody"),
+            "the record does not start with a valid block of facts": "# PAY-ADR-003\n",
+        }
+        for said, text in cases.items():
+            waiting = self.run_on(product(**{path: text}))[1]
+            self.assertTrue(any(said in line for line in waiting.get(path, [])), (said, waiting))
+        named = self.run_on(product(**{path: None, "docs/adr/0003-ledger.md": decision()}))[1]
+        self.assertIn("file: the record PAY-ADR-003 is in a file named PAY-ADR-003-<short-name>.md", named["docs/adr/0003-ledger.md"])
+        # An existing ID is never renumbered: any series is an ID. Other facts are allowed.
+        series = product(**{path: None, adr("PAY-ADR-MVP-01", "ledger"): decision("PAY-ADR-MVP-01", weight="high"),
+                            FEATURE: feature(rules=[rule(origin=["PAY-ADR-MVP-01"])])})
+        self.assertEqual(self.run_on(series)[1], {})
+        listed = product(**{path: decision(narrows=["PAY-ADR-001"]),
+                            K.SUPERSEDED: "| Record | Narrowed by | Now |\n|---|---|---|\n| PAY-ADR-001 | PAY-ADR-003 | applies where 003 is silent |\n"})
+        self.assertEqual(self.run_on(listed)[1], {})
+        # A record set to accepted is refused until it has its form; a proposed one only waits.
+        thin = decision(sections=("Context", "Decision"))
+        missing = self.run_on(product(**{path: thin}), {path}, {path: decision(status="proposed")})[0]
+        self.assertEqual(len(missing[path]), 2)
+        self.assertTrue(all(m.startswith("cannot be accepted yet: section:") for m in missing[path]))
+        self.assertNotIn(path, self.run_on(product(**{path: decision(status="proposed", sections=("Context",))}), {path}, {path: None})[0])
+
+    def test_the_list_of_changed_records_names_records_that_exist(self):
+        table = "| Record | By | Now |\n|---|---|---|\n| PAY-ADR-050 | PAY-ADR-003 | replaced |\n"
+        waiting = self.run_on(product(**{K.SUPERSEDED: table}))[1]
+        self.assertIn("docs/adr/SUPERSEDED.md: names PAY-ADR-050, which has no record in docs/adr/", waiting[K.REPOSITORY][0])
+        never = table.replace("| replaced |", "| never a record of this product: an idea in the first design |")
+        self.assertEqual(self.run_on(product(**{K.SUPERSEDED: never}))[1], {})
+
+    def test_the_module_table_names_folders_that_follow_the_standard(self):
+        def said(modules):
+            result = self.run_on(product(**{ROOT: structure(modules=modules)}))
+            return result[1].get(ROOT, []), result[2].get(ROOT, [])
+
+        good = MODULES[1]
+        self.assertEqual(said(MODULES), ([], []))
+        self.assertIn("module Settlement: folder: 'Settlement_Backend' is not <module>-<component>/ in lower case with hyphens",
+                      said([{**MODULES[0], "folder": "Settlement_Backend/"}, good])[0])
+        self.assertIn("module Settlement: folder: settlement-service/ does not end in its component, -backend/",
+                      said([{**MODULES[0], "folder": "settlement-service/"}, good])[0])
+        self.assertIn("module Settlement: component: is 'service'; use one of backend, worker, web, mobile, adapter, shared, database",
+                      said([{**MODULES[0], "component": "service"}, good])[0])
+        self.assertIn("module Settlement: dependsOn: audit-shared/ is not a folder of the module table",
+                      said([{**MODULES[0], "dependsOn": ["audit-shared/"]}, good])[0])
+        self.assertIn("modules: 2 modules share the folder ledger-shared/", said([good, {**good, "name": "Books"}])[0])
+        circle = said([MODULES[0], {**good, "dependsOn": ["settlement-backend/"]}])[0]
+        self.assertEqual(circle, ["modules: a circle of dependencies: ledger-shared/ -> settlement-backend/ -> ledger-shared/"])
+        self.assertIn("module Core: folder: core-backend/ says what kind of thing it is, not what it is for",
+                      said([{"name": "Core", "folder": "core-backend/", "component": "backend"}])[1])
+        none = self.run_on(product(**{ROOT: root()}))[1][K.REPOSITORY]
+        self.assertIn("no root specification has the module table (a yaml block `modules:`", none[0])
+        two = self.run_on(product(**{DATA: page({"id": "PAY-ROOT-04", "title": "Data model", "type": "root", "status": "accepted",
+                                                 "decisionOwner": "architects", "holds": "data-model"},
+                                                "```yaml\n" + yaml.safe_dump({"modules": MODULES}) + "```\n")}))[1]
+        self.assertTrue(any(line.startswith("the module table is in ") for line in two[K.REPOSITORY]))
+
+    def test_a_fitness_function_that_is_named_exists_and_one_nobody_names_is_noted(self):
+        missing, waiting, _ = self.run_on(product(**{FITNESS: None}))
+        self.assertEqual(waiting[ROOT], ["PAY-INV-001: validatedBy: FF-001 has no file docs/fitness/FF-001-<short-name>.md"])
+        extra = "docs/fitness/FF-002-no-direct-calls.md"
+        notes = self.run_on(product(**{extra: "# FF-002\n"}))[2]
+        self.assertEqual(notes[extra], ["FF-002: no rule or invariant names it under validatedBy"])
+
+    def test_the_repository_holds_what_it_must_and_nothing_else(self):
+        def whole(**change):
+            return self.run_on(product(**change))[1].get(K.REPOSITORY, [])
+
+        self.assertEqual(whole(**{"README.md": "# Payments\n\n## What it is\n\nx\n"}),
+                         ['README.md: has no heading "## This release", "## Where to start"'])
+        self.assertIn("AGENTS.md: is missing", whole(**{"AGENTS.md": None}))
+        replaced = "# Rules\n\nDo as you like.\n\n## This product\n\nMaven.\n"
+        self.assertIn('AGENTS.md: the text above "## This product" is not the platform\'s', whole(**{"AGENTS.md": replaced})[0])
+        self.assertIn('AGENTS.md: "## This product" says nothing yet', whole(**{"AGENTS.md": AGENTS_TEXT})[0])
+        self.assertIn('AGENTS.md: has no heading "## This product"', whole(**{"AGENTS.md": "# Rules\n"})[0])
+        # An editor's trailing blanks are not a difference; without the platform's text there is nothing to compare with.
+        spaced = product()["AGENTS.md"].replace("\n## Never\n", "  \n## Never\n")
+        self.assertEqual(whole(**{"AGENTS.md": spaced}), [])
+        self.assertEqual(self.run_on(product(**{"AGENTS.md": replaced}), agents=None)[1], {})
+        self.assertEqual(whole(**{K.GLOSSARY: None}), ["docs/specs/glossary.yaml: is missing"])
+        for kind, path in K.EXAMPLES.items():
+            self.assertEqual(whole(**{path: "# Example\n"}), [f"{path}: the example is still there beside a real {kind}; delete it"])
+        self.assertIn("docs/notes/: does not belong at the top of docs/", whole(**{"docs/notes/": ""})[0].replace("docs/notes:", "docs/notes/:"))
+        for allowed in ("docs/architecture/", "docs/support/", "docs/guides/"):
+            self.assertEqual(whole(**{allowed: ""}), [])
+        index = "docs/specs/settings.yaml"
+        self.assertEqual(whole(**{index: "# Generated from the specifications. Do not edit.\nsettings: []\n"}),
+                         [f"{index}: says it is generated, and nothing in the platform generates it (today only {K.INDEX})"])
+        self.assertEqual(whole(**{K.INDEX: "# Generated by openproject/roadmap.py\n" + product()[K.INDEX]}), [])
+
+    def test_a_whole_folder_lists_what_stands_in_the_way_and_hands_over_all_the_same(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = product(**{adr(): None, "docs/plan.md": "# Plan\n", "README.md": None})
+            for path, text in files.items():
+                if not path.endswith("/"):
+                    (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / path).write_text(text)
+            (Path(tmp) / "platform.md").write_text(AGENTS_TEXT)
+            lines = []
+            self.assertEqual(K.check_folder(["--all", tmp, "--agents", str(Path(tmp) / "platform.md")], lines.append), 0)
+            said = "\n".join(lines)
+            self.assertIn("Before this can be accepted (3):", said)
+            self.assertIn("      before   PAY-FR-0001: origin: PAY-ADR-003 has no record in docs/adr/", said)
+            self.assertIn(f"  {K.REPOSITORY}\n      before   README.md: is missing", said)
+            self.assertIn("      before   docs/plan.md: does not belong at the top of docs/", said)
+            self.assertIn("These stop nothing while the work is proposed.", said)
+            self.assertNotIn("was not compared", said)
+            lines = []
+            K.check_folder(["--all", tmp], lines.append)
+            self.assertIn("The platform's part of AGENTS.md was not compared (--agents", "\n".join(lines))
+
+    def test_the_job_asks_how_a_file_was_only_when_it_says_accepted(self):
+        asked = []
+
+        def before(env, paths):
+            asked.append(set(paths))
+            return {path: None for path in paths}
+
+        original = (K.changed_paths, K.texts_before)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                files = product(**{FEATURE: feature(rules=[rule(status="accepted")], status="accepted"), adr(): None})
+                for path, text in files.items():
+                    (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / path).write_text(text)
+                (Path(tmp) / "platform.md").write_text(AGENTS_TEXT)
+                env = {"MATRIX_TEAMS": json.dumps(TEAMS), "MATRIX_AGENTS_FILE": str(Path(tmp) / "platform.md")}
+                K.changed_paths, K.texts_before = (lambda env: ({FEATURE, adr("PAY-ADR-001", "no-double-posting")}, set())), before
+                lines = []
+                self.assertEqual(K.main(env, Path(tmp), lines.append), 1)
+                self.assertEqual(asked, [{FEATURE, adr("PAY-ADR-001", "no-double-posting")}])
+                self.assertIn("      missing  cannot be accepted yet: PAY-FR-0001: origin: PAY-ADR-003 has no record", "\n".join(lines))
+                (Path(tmp) / FEATURE).write_text(feature())
+                K.changed_paths = lambda env: ({FEATURE}, set())
+                asked.clear()
+                lines = []
+                self.assertEqual(K.main(env, Path(tmp), lines.append), 0)
+                self.assertEqual(asked, [])
+                self.assertIn("Before this can be accepted (1):", "\n".join(lines))
+        finally:
+            K.changed_paths, K.texts_before = original
+
+    def test_the_guides_say_what_the_check_asks(self):
+        guide = (SKELETON / "docs/specs/README.md").read_text()
+        for phrase in ("modules:", "holds: data-model", "cannot be accepted yet", "Before this can be accepted"):
+            self.assertIn(phrase, guide, phrase)
+        block = yaml.safe_load(guide.split("**The module table**", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0])
+        self.assertEqual(K.check_modules(K.Spec(ROOT, page({"id": "PAY-ROOT-01", "type": "root"},
+                                                           "```yaml\n" + yaml.safe_dump(block) + "```\n"))), ([], []))
+        self.assertIn(K.NEVER_A_RECORD, (SKELETON / "docs/adr/README.md").read_text())
+        runbook = (REPO / "documentation/runbooks/starting-a-products-specifications.md").read_text()
+        for heading in K.README_HEADINGS:
+            self.assertIn(f"`## {heading}`", runbook)
+        self.assertIn("--agents", runbook)
+        handbook = (REPO / "nextcloud/content/common/Handbook/Repository structure.md").read_text()
+        self.assertIn("refuses the change of status", handbook)
+        self.assertEqual(list(K.COMPONENTS), re.findall(r"^\| `(\w+)` \| (?:a|the) ", AGENTS_TEXT, re.M)[:7])
 
 
 class AFolderOutsideAPipeline(unittest.TestCase):
@@ -835,7 +1125,7 @@ class TheGuideAndTheJob(unittest.TestCase):
                 text = "\n".join(lines)
                 self.assertIn(f"FAIL  {FEATURE}", text)
                 self.assertIn("      missing  PAY-FR-0001: decisionOwner: who decides", text)
-                self.assertIn("1 thing(s) missing or wrong in 1 specification(s).", text)
+                self.assertIn("1 thing(s) missing or wrong in 1 file(s).", text)
         finally:
             K.changed_paths = original
         lines = []

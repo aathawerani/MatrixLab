@@ -84,8 +84,9 @@ Inside every module folder:
 | `db/changelog/` | the changes to the database it owns, if it owns one |
 | `contract/` | what it publishes for others to rely on: its interface, its messages, its codes |
 
-The list of modules is a table in the product's root specification: each module, its folder,
-and what it may depend on. A module is added by changing that table first.
+The list of modules is the module table in the product's root specification: each module,
+its folder, its component and the folders it may depend on. It is written as a list the
+pipeline can read, and a module is added by changing that table first.
 
 ## 4. The database
 
@@ -119,6 +120,14 @@ taken over from an earlier design is written down as a short record of its own.
 | proposed | written, under review (a draft) | none |
 | accepted | every review finding decided, merged by its decision owner (approved) | may be written |
 | superseded, retired | replaced, or no longer wanted | removed or left as the replacing rule says |
+
+Work that is proposed may be incomplete and may be merged; each merge request is told what
+still stands between it and `accepted`. The pipeline refuses the change of status until
+everything is in place: the decision records it cites, written and accepted; the fitness
+functions it names; the root specifications accepted, with the module table and the data
+model; a README, the platform's rules in `AGENTS.md` untouched, and nothing in `docs/` that
+does not belong there. So accepted work is complete, and code is written only for accepted
+work.
 
 The build tool, the libraries and their versions are decided in a decision record and named
 in `AGENTS.md`. Nobody, person or assistant, picks their own.

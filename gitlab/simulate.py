@@ -118,9 +118,12 @@ class Simulation:
         return f"/projects/{quote(path)}" if path else f"/projects/{self.pid}"
 
     def commit(self, api, branch: str, files: dict[str, str], message: str, start: str | None = None):
+        there = getattr(self, "replaces", ())
+        # A file given as None is taken away on the branch, if the product has it.
         body = {"branch": branch, "commit_message": message,
-                "actions": [{"action": "update" if p in getattr(self, "replaces", ()) else "create", "file_path": p, "content": c}
-                            for p, c in files.items()]}
+                "actions": [{"action": "update" if p in there else "create", "file_path": p, "content": c}
+                            for p, c in files.items() if c is not None]
+                + [{"action": "delete", "file_path": p} for p, c in files.items() if c is None and p in there]}
         if start:
             body["start_branch"] = start
         return api.request("POST", self.project() + "/repository/commits", body)
@@ -394,7 +397,7 @@ class Simulation:
     def spec_request(self, number: int, title: str, files: dict) -> int:
         # A product that already has its roadmap index or its glossary gets the simulation's own in its
         # place, on the branch only.
-        self.replaces = {path for path in files if path in ("docs/specs/work-items.yaml", self.GLOSSARY) and self.admin.find(
+        self.replaces = {path for path in files if path in self.SEEDED and self.admin.find(
             self.project() + "/repository/files/" + quote(path), {"ref": "main"})}
         try:
             return self.spec_open(number, title, files)
@@ -441,12 +444,41 @@ class Simulation:
         said = "belongs to SIM-F-9023.02 in the roadmap, not to SIM-F-9023.01" in log
         self.record("S7", "the job's log says where the story belongs", "names both features", "named" if said else "not named", said)
 
+    # Files a product may already have on main: the simulation puts its own in their place, on the branch only.
+    SEEDED = ("docs/specs/work-items.yaml", "docs/specs/glossary.yaml", "README.md", "AGENTS.md", "docs/decisions.md",
+              "docs/specs/SPEC-000-example.md")
+
+    def in_place(self, number: int) -> dict:
+        """Everything a rule rests on before it can be accepted, as the repository standard asks: the
+        root specifications with the module table and the data model, a README, the platform's rules
+        with "This product" filled in, and no example beside a real specification."""
+        def root(suffix: int, title: str, body: str, **facts) -> str:
+            head = {"id": f"SIM-ROOT-{number}{suffix}", "title": title, "type": "root", "status": "accepted",
+                    "decisionOwner": "architects", **facts}
+            return "---\n" + yaml.safe_dump(head, sort_keys=False) + f"---\n\n# {title}\n\n{body}"
+
+        modules = {"modules": [{"name": "Simulated", "folder": "simulated-backend/", "component": "backend", "dependsOn": []}]}
+        platform = (Path(__file__).resolve().parent / "skeleton" / "AGENTS.md").read_text().split("## This product")[0]
+        return {
+            f"docs/specs/root/SIM-ROOT-{number}1-structure.md": root(1, "Simulated structure",
+                                                                     "```yaml\n" + yaml.safe_dump(modules) + "```\n"),
+            f"docs/specs/root/SIM-ROOT-{number}2-data-model.md": root(2, "Simulated data model", "One table.\n",
+                                                                      holds="data-model"),
+            "README.md": "# Simulation\n\n## What it is\n\nA simulated product.\n\n## This release\n\nNothing.\n\n"
+                         "## Where to start\n\n`docs/specs/`.\n",
+            "AGENTS.md": platform + "## This product\n\nA simulation; nothing is built.\n",
+            "docs/decisions.md": "# Open points\n\n| # | Decision |\n|---|---|\n",
+            self.GLOSSARY: yaml.safe_dump({"terms": [{"term": "held", "means": "Kept, and not sent again."}]}, sort_keys=False),
+            "docs/specs/SPEC-000-example.md": None,
+        }
+
     def spec_relations(self) -> None:
         self.out("\nHow rules relate (each waits for a pipeline)")
         accepted = {"status": "accepted"}
 
         def pair(number: int, old_status: str) -> dict:
-            return self.spec_files(number, rules=[
+            # A rule is set to accepted here, so everything it rests on is on the branch as well.
+            return self.spec_files(number, extra=self.in_place(number), rules=[
                 self.spec_rule(number, **accepted, supersedes=[f"SIM-FR-{number}9"]),
                 self.spec_rule(number, id=f"SIM-FR-{number}9", status=old_status)])
 
@@ -546,6 +578,55 @@ class Simulation:
                     "names all four" if len(named) == 4 else f"names {len(named)} of 4", len(named) == 4)
         self.status("S25", "a rule recorded as reworded only, with a note and no reviewers", SPECS, "success",
                     self.job_status(wording, SPECS))
+
+    def spec_standard(self) -> None:
+        """What a specification rests on: listed while it is proposed, asked for when it is set to accepted."""
+        self.out("\nThe repository standard (each waits for a pipeline)")
+
+        def files(number: int, status: str) -> dict:
+            rule = self.spec_rule(number, status=status, origin=[f"SIM-ADR-{number}", f"SIM-ADR-{number}9"],
+                                  validatedBy=[f"SIM-AT-{number}", f"FF-{number}"])
+            record = ("---\n" + yaml.safe_dump({"id": f"SIM-ADR-{number}", "title": "A simulated decision", "status": "proposed",
+                                                "date": datetime.date.today().isoformat(), "decisionOwner": "architects",
+                                                "supersedes": [], "narrows": []}, sort_keys=False)
+                      + "---\n\n## Context\n\nx\n\n## Decision\n\nx\n\n## Consequences\n\nx\n")
+            structure = ("---\n" + yaml.safe_dump({"id": f"SIM-ROOT-{number}", "title": "Simulated structure", "type": "root",
+                                                   "status": "proposed", "decisionOwner": "architects"}, sort_keys=False)
+                         + "---\n\n```yaml\n" + yaml.safe_dump({"modules": [
+                             {"name": "Simulated", "folder": "Simulated_Service/", "component": "backend", "dependsOn": []}]})
+                         + "```\n")
+            made = self.spec_files(number, rules=[rule], extra={
+                f"docs/adr/SIM-ADR-{number}-sim-{self.run_id}.md": record,
+                f"docs/specs/root/SIM-ROOT-{number}-structure.md": structure,
+                f"docs/sim-plan-{number}-{self.run_id}.md": "# A working note\n"})
+            path = f"docs/specs/SIM-EP-{number}/SIM-F-{number}.01.md"
+            made[path] = made[path].replace("status: proposed\ndecisionOwner", f"status: {status}\ndecisionOwner", 1)
+            return made
+
+        waits = self.spec_request(9034, "Proposed work with things it rests on still missing", files(9034, "proposed"))
+        asked = self.spec_request(9035, "The same work, set to accepted", files(9035, "accepted"))
+        jobs = self.jobs(waits)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        wanted = ("Before this can be accepted", "SIM-ADR-90349 has no record in docs/adr/", 'section: has no "## Rejected"',
+                  "is not <module>-<component>/ in lower case with hyphens", "FF-9034 has no file docs/fitness/",
+                  f"docs/sim-plan-9034-{self.run_id}.md: does not belong at the top of docs/")
+        named = [text for text in wanted if text in log]
+        self.status("S26", "proposed work that cites a record nobody wrote, with a record that has no Rejected section, a "
+                    "module folder off the standard, a fitness function that is not there and a working note under docs/",
+                    SPECS, "success", specs.get("status", "missing"))
+        self.record("S27", "the job's log lists all of it under \"Before this can be accepted\"", "lists all five",
+                    "lists all five" if len(named) == len(wanted) else f"has {len(named)} of {len(wanted)} phrases",
+                    len(named) == len(wanted))
+        jobs = self.jobs(asked)
+        specs = jobs.get(SPECS, jobs.get("", {}))
+        log = self.job_log(self.pid, specs["id"]) if specs.get("id") else ""
+        said = ("cannot be accepted yet: SIM-FR-9035: origin: SIM-ADR-90359 has no record" in log
+                and "cannot be accepted yet: SIM-FR-9035: origin: SIM-ADR-9035 is proposed" in log)
+        self.status("S28", "the same work with the specification and its rule set to accepted", SPECS, "failed",
+                    specs.get("status", "missing"))
+        self.record("S29", "the job's log says it cannot be accepted yet, and names the record that is missing and the one "
+                    "that is still proposed", "says both", "says both" if said else "not said", said)
 
     GLOSSARY = "docs/specs/glossary.yaml"
 
@@ -788,6 +869,7 @@ class Simulation:
                 self.spec_dropped()
                 self.spec_glossary()
                 self.spec_record()
+                self.spec_standard()
             if only in (None, "release"):
                 self.release()
         finally:

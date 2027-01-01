@@ -206,13 +206,28 @@ request covers that rule and is complete. Rules nobody touched need nothing.
 Whatever else a product puts in `root/`, two things are always there, because code cannot be
 laid out or stored without them.
 
-**The module table**, in the root specification of the product's structure. One row per
-module: what it is, its folder, and what it may depend on.
+**The module table**, in the root specification of the product's structure, as a yaml block
+like the invariants, so that the pipeline can read it. One entry per module: its name, its
+folder, its component, and the folders it may depend on.
 
-| Module | Is | Folder | May depend on |
-|---|---|---|---|
-| Settlement | service | `settlement-backend/` | `ledger-shared/` |
-| Back office | web application | `backoffice-web/` | the published contract of `settlement-backend/` |
+```yaml
+modules:
+  - name: Settlement
+    folder: settlement-backend/
+    component: backend
+    dependsOn: [ledger-shared/]
+  - name: Ledger
+    folder: ledger-shared/
+    component: shared
+    dependsOn: []
+  - name: Back office
+    folder: backoffice-web/
+    component: web
+    dependsOn: [settlement-backend/]       # its published contract
+```
+
+One root specification has the table. No two modules share a folder, `dependsOn` names
+folders of the table, and following it never leads back to where it started.
 
 A folder is named `<module>-<component>`, the component being one of `backend`, `worker`,
 `web`, `mobile`, `adapter`, `shared`, `database` (`AGENTS.md`, "Where things live"). The
@@ -220,7 +235,7 @@ table is the list of modules: code goes nowhere else, and a new module is a chan
 table first.
 
 **The data model**, as a root specification of its own (`PAY-ROOT-04-data-model.md`), with
-the same facts as any other. It says where each kind of data lives, which module owns each
+the same facts as any other and one more, `holds: data-model`, by which the pipeline knows it. It says where each kind of data lives, which module owns each
 schema, and for every table which features and rules it comes from. It is the specification
 of the database; the `db/changelog/` folders of the modules are its implementation.
 
@@ -248,6 +263,28 @@ becomes `accepted` when its review record shows every finding decided, and its d
 owner merges the change of status. The same holds for a decision record. **Code is written
 only for an accepted specification** that rests on accepted records.
 
+Proposed work may be incomplete, and may be merged. The `spec-checks` job lists what still
+stands in its way under "Before this can be accepted", and passes. **The change of status is
+where it is enforced**: a merge request that sets a specification, a rule or a decision
+record to `accepted` is refused, with "cannot be accepted yet" and the reason, until all of
+this is in place:
+
+- every decision record its rules cite is in `docs/adr/`, has its form, and is `accepted`;
+- every fitness function it names is in `docs/fitness/`, and every invariant that proves
+  one of its rules names its own proof (no "to be written");
+- the root specifications are `accepted`, and among them are the module table and the data
+  model;
+- the repository is as `AGENTS.md` describes it: a `README.md` with the headings
+  `## What it is`, `## This release` and `## Where to start`; the platform's part of
+  `AGENTS.md` word for word, and "This product" filled in; `docs/decisions.md` and the
+  glossary; no example file beside a real one; nothing at the top of `docs/` but
+  `decisions.md`, `specs/`, `adr/`, `fitness/`, `architecture/`, `support/` and `guides/`;
+- what the job asks of any specification, with the review record where the company asks
+  for one.
+
+Afterwards, a merge request that takes away what an accepted specification rests on (deletes
+a record it cites, or its fitness function) is refused as well.
+
 ## Open points
 
 `[NEEDS CLARIFICATION D-<number>: ...]` marks a point a decision owner must settle. The number
@@ -260,6 +297,9 @@ names the entry of `docs/decisions.md` that holds the default until it is settle
   is not that item's, a user story that belongs to another feature, an acceptance test nobody
   defines, a rule replaced without being marked, a delta outside a rule's bounds. The merge
   request cannot merge until nothing is missing. Things only an owner can judge are notes.
+- The same job lists, under "Before this can be accepted", what the work still rests on
+  that is not there yet. That list stops nothing until something is set to `accepted`
+  ("From proposed to accepted").
 - A rule that uses a word the glossary says to avoid gets a note naming the term to use.
 - The `spec-review` job then gives advice. A model that runs inside the company reads each
   rule you changed next to the rules it could meet and lists the pairs that may contradict,

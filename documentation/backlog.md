@@ -57,8 +57,22 @@ switched off: `documentation/cost-and-availability.md`.
 The structure every product's repository follows was settled on 1 January 2027 and is written
 down in three places that say the same: `gitlab/skeleton/AGENTS.md` ("Where things live"), the
 handbook page "Repository structure", and `documentation/gitlab-operating-policy.md`, section 3.
-It is a written standard so far. These checks would hold a product to it; none is built, and
-they are listed in the order they would catch the most:
+Built on 1 January 2027, in `spec_check.py`, so in the pipeline and with `--all` alike: checks
+1, 2, 6 and 7, and the part of 4 that needs no code (the module table is a yaml block
+`modules:` and its folders follow the naming; the data model is the root specification with
+`holds: data-model`); also that a named fitness function exists, and that an invariant no
+longer says "to be written with" a feature that is specified. They stop nothing while work is
+`proposed`: the job lists them under "Before this can be accepted". A merge request that sets
+a specification, a rule or a decision record to `accepted` is refused until they hold for it
+and for what it rests on, and so is one that deletes a record or fitness function accepted
+work rests on. Unit-tested and dry-run; scenarios S26 to S29 are written and not yet run on
+the lab. Still to build: 3, 5, 8, 9, and for 4 that a top-level folder is a module of the
+table (which is also what would catch a renamed module folder under accepted work). Not
+decided: a product whose `AGENTS.md` was seeded from an earlier skeleton is told its
+platform part differs every time the platform's text changes, and must copy it by a merge
+request of its own.
+
+The list as it was written:
 
 1. **A cited decision record exists.** A rule's `origin` that names a record of the product
    fails when `docs/adr/` has no such record; another product's record as `origin` fails.
@@ -81,6 +95,23 @@ Also undecided: a skeleton file cannot be added to a product that already exists
 branch is closed to pushes), and a changed skeleton file does not reach one either. So an
 existing product is brought to a new standard by its own merge requests, and a project
 README cannot be seeded; the standard says what it holds, and somebody writes it.
+
+### Decided and not built: a baseline for the roadmap, and an agent that works unattended
+
+- **Baseline of the roadmap's dates (discussed 29 December 2026).** OpenProject's own Baseline compares
+  with yesterday only in the Community edition, and stores no named baseline in any edition. Chosen
+  direction: the dated roadmap file is the baseline; two date fields on each work package, filled once
+  from it and not overwritten; a report of days late or early per epic and feature, as a command of
+  `openproject/roadmap.py`. A second baseline is a new dated file beside the first, never an edit. Not
+  chosen: a plugin, or changing OpenProject's code to open the Enterprise feature. A schedule for the
+  report is a job for n8n later and needs nothing built now.
+- **A coding agent that works while nobody is there (agreed 1 January 2027, to be built last).** It
+  would take tasks marked ready for it, and may do one thing more than read: push its own branches and
+  open merge requests, which pass the same gates and approvals as anybody's. Before it: the
+  specification gate in use and the first epic's findings decided; the code gates (build, tests,
+  scanners, code only for accepted rules); then a pilot of one repository, one weekend and a few tasks.
+  Open: it runs on an API key with a spending limit, not a personal subscription; code leaves the
+  company in bulk, which its owner has to agree to; review on Monday, not writing, is the limit.
 
 ## 2. What the automation tool (n8n) takes over
 

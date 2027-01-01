@@ -76,12 +76,18 @@ spec-checks:
     GIT_DEPTH: "1"
     MATRIX_TEAMS: '${teams_json}'
     MATRIX_REVIEW_RECORD: '${review_record}'
+    # The platform's rules for coding agents, to compare the product's AGENTS.md with.
+    MATRIX_AGENTS_FILE: /tmp/matrix_agents.md
   script:
     - pip install --quiet --disable-pip-version-check --root-user-action=ignore pyyaml
     - |
       cat > /tmp/matrix_spec_check.py <<'MATRIX_SPEC_EOF'
       ${spec_script}
       MATRIX_SPEC_EOF
+    - |
+      cat > /tmp/matrix_agents.md <<'MATRIX_AGENTS_EOF'
+      ${agents_text}
+      MATRIX_AGENTS_EOF
     - python3 /tmp/matrix_spec_check.py
 
 # Advice, never a gate. A local model reads each changed rule next to the rules it could meet

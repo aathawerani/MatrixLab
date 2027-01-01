@@ -111,6 +111,11 @@ GitLab Free does not enforce approvals or code owners, so a pipeline does it.
   proves a record is there and complete, not that the review was good. The briefs for the two
   reviewers, and a brief for whoever prepares the review and puts the record together:
   `documentation/runbooks/reviewing-a-specification.md`.
+- The same job holds a product to the repository standard (`gitlab/skeleton/AGENTS.md`, "Where things live"):
+  cited decision records exist and have their form, named fitness functions exist, a root specification has
+  the module table and one is the data model, README and `AGENTS.md` are in place, nothing stray lies in
+  `docs/`. While work is `proposed` this is listed under "Before this can be accepted" and stops nothing; a
+  merge request that sets something to `accepted` is refused until it holds.
 - Outside a pipeline, `python3 gitlab/policy/spec_check.py --all <folder>` judges every specification of a
   folder as new, with no GitLab: for whoever writes specifications, before handing them over
   (`documentation/runbooks/starting-a-products-specifications.md`).

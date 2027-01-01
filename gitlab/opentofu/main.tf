@@ -460,6 +460,8 @@ resource "gitlab_repository_file" "ci_policy" {
     own_approval_json = jsonencode(local.own_approval)
 
     spec_script     = indent(6, trimspace(file("${local.policy_dir}/spec_check.py")))
+    # The platform's part of AGENTS.md, which every product keeps word for word (spec-checks compares).
+    agents_text     = indent(6, trimspace(file("${local.skeleton_dir}/AGENTS.md")))
     review_script   = indent(6, trimspace(file("${local.policy_dir}/spec_review.py")))
     model_url       = local.model_url
     model_name      = local.model_name

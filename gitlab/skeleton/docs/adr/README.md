@@ -27,7 +27,9 @@ narrows: []                 # records this one limits; they still apply where it
 
 A record is never edited to change its meaning; a new record supersedes or narrows it, and
 `SUPERSEDED.md` in this folder lists every record that was superseded or narrowed and by
-which. Read that list before following any record.
+which. Read that list before following any record. Every record a row names is in this
+folder; a row about something that was never written as a record here says so in these
+words, "never a record", and is then not looked for.
 
 **Every record that is cited is in this folder.** A rule's `origin` names a record of this
 product that exists here. A decision inherited from an earlier design is written down as a
